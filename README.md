@@ -1,10 +1,10 @@
 # dalcy-ui
 
-dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy). It will open a folder of media,
-show the clips on a timeline, play previews, and put the user's own coding agent (Claude Code or Codex) beside them.
-Every `dalcy` command and the agent run inside a bubblewrap sandbox that sees only the opened folder.
+dalcy-ui is planned as a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy). It is meant to open a
+folder of media, show the clips on a timeline, play previews, and put the user's own coding agent (Claude Code or
+Codex) beside them, with `dalcy` and the agent started inside a bubblewrap sandbox.
 
-The command exists but does nothing yet.
+Today `dalcy-ui` prints its usage and exits with status 2. There is no server and no sandbox launcher yet.
 
 ## Requirements
 
