@@ -35,6 +35,16 @@ T.toBase = (steps, i, f, end) => {
   return f;
 };
 
+// toProgram maps base frame f to the program after every step, or null when a cut removed it.
+T.toProgram = (steps, f) => {
+  for (const s of steps) {
+    if (s.op !== "range.cut" || f < s.from_frame) continue;
+    if (f < s.to_frame) return null;
+    f -= s.to_frame - s.from_frame;
+  }
+  return f;
+};
+
 // markers places each step on the base timeline and keeps the frames dalcy listed.
 T.markers = (steps) => steps.map((s, i) => ({
   index: s.index, op: s.op, id: s.id || "",
@@ -239,6 +249,7 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     t = timer(flush, delay);
   };
   send.floor = (n) => { seq = Math.max(seq, n); };
+  send.latest = () => (want ? want.seq : 0);
   return send;
 };
 
@@ -332,7 +343,8 @@ function showProject(p) {
   if (!p || p.rev <= tl.rev) return; // an older project arrived after a newer one
   tl.rev = p.rev;
   tl.project = p;
-  tl.send.floor(p.selection_seq || 0);
+  tl.send.floor(p.seq || 0);
+  document.dispatchEvent(new CustomEvent("project", { detail: p }));
   tl.selClip = null;
   tl.st = { playhead: 0, speed: 0, mark: [null, null] };
   $("new-edit").hidden = p.state !== "none";
@@ -398,10 +410,12 @@ function showChips() {
   }));
 }
 
+// update redraws after the playhead, marks or selection changed, and tells the viewer.
 function update() {
   draw();
   showChips();
   sendSelection();
+  document.dispatchEvent(new Event("timeline"));
 }
 
 function draw() {
