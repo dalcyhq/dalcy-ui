@@ -1,12 +1,15 @@
 package media
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,21 +19,24 @@ import (
 	"github.com/dalcyhq/dalcy-ui/internal/server"
 )
 
-// Job is one dalcy command that writes .dalcy/preview/, as the progress strip shows it. Sheets, drafts, stills and
-// scopes all write there and reuse file names, so the folder runs them one at a time.
+// Job is one dalcy command that writes a sheet, draft, still or scope, as the progress strip shows it. dalcy writes them
+// under fixed names in .dalcy/preview/ or a plan's preview folder; each job has a folder of its own mounted there, so
+// no job writes over another's files. A plan's preview records what it read, so the folder runs jobs one at a time.
 type Job struct {
 	Token   int64             `json:"token"`          // the page token of the request; 0 for a sheet
 	ID      int64             `json:"id"`             // the page's request seq; 0 for a sheet
 	Kind    string            `json:"kind"`           // sheet, draft, still or scope
+	Plan    string            `json:"plan,omitempty"` // the plan a draft or still previews
 	Name    string            `json:"name,omitempty"` // a sheet's file
 	From    int               `json:"from"`           // program frames: a draft's range [from, to), or the frame
 	To      int               `json:"to"`
-	State   string            `json:"state"`     // waiting, running, done, failed, superseded or stopped
+	State   string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
 	Elapsed float64           `json:"elapsed_s"` // seconds it has run, as of this answer
 	Error   string            `json:"error,omitempty"`
 	Files   map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
+	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
 }
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
@@ -42,6 +48,7 @@ var roles = map[string]map[string]string{"sheet": {"output": "image"}, "draft": 
 type view struct {
 	token, seq int64
 	cancel     context.CancelFunc
+	dirs       map[string]string // by kind, the folder of the view's newest done job, which the view owns
 }
 
 // pagePost gives a loading page its token: a number from the session's own counter, above every token before it.
@@ -97,7 +104,7 @@ func (a *App) take(s *server.Session, kind string, token, seq int64) (*view, boo
 	}
 	v := a.views[s][kind]
 	if v == nil {
-		v = &view{}
+		v = &view{dirs: map[string]string{}}
 		a.views[s][kind] = v
 	}
 	if token < v.token || token == v.token && seq <= v.seq {
@@ -140,19 +147,23 @@ func (a *App) setJob(s *server.Session, j *Job, change func()) {
 	_ = s.Publish("jobs", jobs)
 }
 
-// runJob runs the job's dalcy command once the folder's queue is free and registers the files it wrote. It returns
-// dalcy's output when the job is done. When ctx ends first the job is "superseded" (by a newer request of its viewer)
-// or "stopped" (its session ended), and a job that ends while waiting never runs.
-func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, args ...string) ([]byte, bool) {
+// runJob runs the job's dalcy command once the folder's queue is free and registers the files it wrote under out
+// ("" for .dalcy/preview/). It returns dalcy's output when the job is done. When ctx ends first the job is
+// "superseded" (by a newer request of its viewer) or "stopped" (its session ended), and a job that ends while waiting
+// never runs. A plan's preview (out set) runs under the read-set recorder and returns its record; a preview whose read
+// set is not known is "discarded".
+func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string, args ...string) ([]byte, record, bool) {
 	a.setJob(s, j, func() { // the strip keeps the last 12 jobs
 		j.State, a.jobs[s] = "waiting", append(a.jobs[s], j)
 		a.jobs[s] = a.jobs[s][max(len(a.jobs[s])-12, 0):]
+		j.dir = a.jobDir(s)
 	})
-	end := func(state, msg string) ([]byte, bool) {
+	end := func(state, msg string) ([]byte, record, bool) {
 		a.setJob(s, j, func() { j.State, j.Error, j.ended = state, msg, time.Now() })
-		return nil, false
+		_ = a.remove(j.dir) // nothing shows a job that is not done
+		return nil, record{}, false
 	}
-	stopped := func() ([]byte, bool) {
+	stopped := func() ([]byte, record, bool) {
 		if s.Context().Err() != nil {
 			return end("stopped", "the session ended")
 		}
@@ -167,8 +178,26 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, args ...str
 	if ctx.Err() != nil {
 		return stopped()
 	}
+	var dir *os.File
+	if err := a.inRoot(func(r *os.Root) (err error) {
+		if err = r.MkdirAll(j.dir, 0o700); err == nil { // made before the watches, which skip it
+			dir, err = r.Open(j.dir)
+		}
+		return err
+	}); err != nil {
+		return end("failed", err.Error())
+	}
+	defer func() { _ = dir.Close() }()
+	var rec *recorder
+	if j.Plan != "" {
+		var err error
+		if rec, err = watch(a.folder, j.dir); err != nil {
+			return end("discarded", err.Error())
+		}
+		defer rec.close()
+	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
-	res, err := a.run.Run(ctx, sandbox.DalcyRead, a.folder, args...)
+	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, dst, dir, args...)
 	switch {
 	case ctx.Err() != nil:
 		return stopped()
@@ -182,25 +211,58 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, args ...str
 	if err := json.Unmarshal(res.Stdout, &out); err != nil {
 		return end("failed", "dalcy "+j.Kind+" printed an unexpected result")
 	}
+	var r record
+	if rec != nil {
+		if r, err = rec.finish(&a.hashes); err != nil {
+			return end("discarded", err.Error())
+		}
+	}
 	for key, role := range roles[j.Kind] {
 		file, _ := out[key].(string)
-		url, err := a.artifact(s, file)
+		url, err := a.artifact(s, dst, j.dir, file)
 		if err != nil {
 			return end("failed", err.Error())
 		}
 		files[role] = url
 	}
 	a.setJob(s, j, func() { j.State, j.Files, j.ended = "done", files, time.Now() })
-	return res.Stdout, true
+	return res.Stdout, r, true
 }
 
-// artifact registers a file dalcy wrote, which must be under the folder's .dalcy/preview/.
-func (a *App) artifact(s *server.Session, file string) (string, error) {
-	rel, err := filepath.Rel(filepath.Join(a.folder, ".dalcy", "preview"), file)
+// artifact registers a file dalcy wrote, which must be under out, the folder dalcy writes to, where the job's own
+// folder dir was mounted: the file is the one in dir.
+func (a *App) artifact(s *server.Session, out, dir, file string) (string, error) {
+	rel, err := filepath.Rel(filepath.Join(a.folder, out), file)
 	if err != nil || !filepath.IsAbs(file) || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", errors.New("dalcy wrote a preview outside .dalcy/preview/")
+		return "", errors.New("dalcy wrote a preview outside " + out + "/")
 	}
-	return s.Register(filepath.Join(".dalcy", "preview", rel))
+	return s.Register(filepath.Join(dir, rel))
+}
+
+// jobDir names a new folder for a job of the session, in the session's folder under .dalcy/ui/jobs/, which goes when
+// the session ends. a.mu is held.
+func (a *App) jobDir(s *server.Session) string {
+	if a.jobDirs[s] == "" {
+		root := ".dalcy/ui/jobs/" + rand.Text()
+		a.jobDirs[s] = root
+		context.AfterFunc(s.Context(), func() { // once the job holding the queue ends, no job of the session runs
+			a.queue <- struct{}{}
+			_ = a.remove(root)
+			<-a.queue
+		})
+	}
+	a.jobN++
+	return fmt.Sprintf("%s/%d", a.jobDirs[s], a.jobN)
+}
+
+// remove removes the folders dirs ("" is none) with their files, and returns the first error.
+func (a *App) remove(dirs ...string) (err error) {
+	for _, d := range dirs {
+		if d != "" {
+			err = cmp.Or(err, a.inRoot(func(r *os.Root) error { return r.RemoveAll(d) }))
+		}
+	}
+	return err
 }
 
 // viewPost takes a viewer request: a draft of the program around a frame, a still of it, or dalcy's scopes of it.
@@ -249,9 +311,27 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		j.From, j.To = max(req.Frame-p.fps, 0), min(req.Frame+4*p.fps, p.frames)
 		args = []string{"render", "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--draft", "--json"}
 	}
-	a.work.Go(func() {
+	a.work.Go(func() { // the newest request's job replaces the one of its kind before it
 		defer cancel()
-		a.runJob(ctx, s, j, args...)
+		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {
+			a.mu.Lock()
+			old := j.dir
+			if v.token == j.Token && v.seq == j.ID {
+				old, v.dirs[j.Kind] = v.dirs[j.Kind], j.dir
+			}
+			a.mu.Unlock()
+			_ = a.remove(old)
+		}
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// inRoot runs f on the folder's os.Root: every file the server itself writes, reads or removes goes through it.
+func (a *App) inRoot(f func(*os.Root) error) error {
+	root, err := os.OpenRoot(a.folder)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return f(root)
 }

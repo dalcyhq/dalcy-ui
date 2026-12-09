@@ -24,6 +24,8 @@ type Project struct {
 	Error string            `json:"error,omitempty"`
 	Check json.RawMessage   `json:"check,omitempty"`
 	Media map[string]Source `json:"media,omitempty"`
+	// Pinned is true when a clip of the project has at, which dalcy check does not show; the clip shortcuts need it.
+	Pinned bool `json:"pinned"`
 
 	revision    string // the revision in Check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
@@ -76,8 +78,8 @@ func (a *App) check(s *server.Session) Project {
 	if res.ExitCode != 0 || json.Unmarshal(res.Stdout, &out) != nil || out.Revision == "" {
 		return Project{State: "error", Error: diagnostic(res)}
 	}
-	files := mediaFiles(a.folder)
-	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision,
+	files, pinned := mediaFiles(a.folder)
+	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, Pinned: pinned, revision: out.Revision,
 		fps: int(math.Round(out.Fps)), frames: out.Frames}
 	for _, c := range out.Clips {
 		if c.Media == "" {
@@ -96,20 +98,31 @@ func (a *App) check(s *server.Session) Project {
 	return p
 }
 
-// mediaFiles reads only the media map of the project, for display: a file name per key. dalcy-ui reads nothing else
-// of the project file. Any failure returns no names, and the timeline shows the keys.
-func mediaFiles(folder string) map[string]string {
+// mediaFiles reads only the media map of the project, for display (a file name per key), and whether any clip has
+// at. dalcy-ui reads nothing else of the project file. Any failure returns no names, and the timeline shows the keys;
+// it also reports a pin, so no clip shortcut is offered.
+func mediaFiles(folder string) (map[string]string, bool) {
 	root, err := os.OpenRoot(folder)
 	if err != nil {
-		return nil
+		return nil, true
 	}
 	defer func() { _ = root.Close() }()
 	b, err := root.ReadFile(projectFile)
-	var doc struct{ Media map[string]string }
-	if err != nil || yaml.Unmarshal(b, &doc) != nil {
-		return nil
+	var doc struct {
+		Media  map[string]string
+		Tracks []struct{ Clips []map[string]any }
 	}
-	return doc.Media
+	if err != nil || yaml.Unmarshal(b, &doc) != nil {
+		return nil, true
+	}
+	for _, t := range doc.Tracks {
+		for _, c := range t.Clips {
+			if _, ok := c["at"]; ok {
+				return doc.Media, true
+			}
+		}
+	}
+	return doc.Media, false
 }
 
 // newEdit runs `dalcy init` for a folder without a project. The server refuses when the project exists, and dalcy

@@ -204,6 +204,46 @@ T.chips = (sel, check, media) => {
   return out;
 };
 
+// lineDiff lists the lines of x and y, each marked " " (in both), "-" (only x) or "+" (only y), along a longest
+// common subsequence: a plan card's change to the project file.
+T.lineDiff = (x, y) => {
+  const l = Array.from({ length: x.length + 1 }, () => new Array(y.length + 1).fill(0)), out = [];
+  for (let i = x.length - 1; i >= 0; i--) {
+    for (let j = y.length - 1; j >= 0; j--) {
+      l[i][j] = x[i] === y[j] ? l[i + 1][j + 1] + 1 : Math.max(l[i + 1][j], l[i][j + 1]);
+    }
+  }
+  for (let i = 0, j = 0; i < x.length || j < y.length;) {
+    if (i < x.length && j < y.length && x[i] === y[j]) out.push(" " + x[i++]), j++;
+    else if (j < y.length && (i === x.length || l[i][j + 1] >= l[i + 1][j])) out.push("+" + y[j++]);
+    else out.push("-" + x[i++]);
+  }
+  return out;
+};
+
+// stepLabel names a plan step with its coordinate: op times are program times at that step (dalcy docs/design.md#ops).
+T.stepLabel = (s, i) => s.op + ": program frames " + s.from_frame + "–" + s.to_frame + (i ? ", after the " + i +
+  " earlier op" + (i > 1 ? "s" : "") : "") + "; " + s.frames_before + " → " + s.frames_after + " frames";
+
+// shortcut applies the shortcut rule of design section 3.4 to a clip edit (kind delete, head or tail, by n frames):
+// the program cut that gives exactly the clip edit's picture. It returns the cut's frames [from, to), why the clip
+// edit is refused ("" when allowed), and the plan's name. A refused edit is still offered as the plain program cut.
+T.shortcut = (check, pinned, clip, kind, n) => {
+  const [s, e] = [clip.start_frame, clip.end_frame];
+  const [from, to] = kind === "delete" ? [s, e] : kind === "head" ? [s, s + n] : [e - n, e];
+  const next = check.clips.filter((c) => c.track === clip.track && c.start_frame > s)
+    .sort((a, b) => a.start_frame - b.start_frame)[0];
+  const why = check.steps.length ? "the project has ops, so the clip's program pieces are not known yet" :
+    new Set(check.clips.map((c) => c.track)).size > 1 ? "clips are on more than one track" :
+    pinned ? "a clip has at; a cut would move it, a clip edit would not" :
+    clip.transition_frames > 0 || (next && next.transition_frames > 0) ? "the clip touches a transition" :
+    kind !== "delete" && !(n < e - s) ? "a trim leaves at least one frame; removing the whole clip is a delete" : "";
+  const name = why ? "cut program frames " + from + "–" + to + " from every track" : { delete: "delete clip ",
+    head: "trim " + n + " frames from the head of ", tail: "trim " + n + " frames from the tail of " }[kind] +
+    T.clipName(clip) + " (program frames " + from + "–" + to + ")";
+  return { from, to, why, name };
+};
+
 // counter is the page's one source of request numbers, shared by every kind of request (selections, viewer requests,
 // scope checks), so no two requests of a page share a number. It never reads a clock. Requests also carry the page's
 // token, which the server gives each page load, so numbers of different pages never meet.
@@ -391,6 +431,18 @@ const ACTIONS = [
   { name: "answer", run: (b) => // Allow or Decline of a plan request
     chatWrite(() => post("/api/chat/answer", { id: b.dataset.id, allow: b.dataset.allow === "true" })) },
   { name: "drop-chip", run: (b) => dropChip(b.dataset.text) }, // a chip of the drawer or the bar
+  { name: "plan-cut", run: () => makePlan("plan-cut") },
+  { name: "cut key", keys: ["b", "B"], control: "plan-cut", run: () => makePlan("plan-cut") },
+  { name: "delete key", keys: ["Delete"], control: "shortcut-delete", run: () => makePlan("shortcut-delete") },
+  { name: "grade-form", run: () => makePlan("grade-form") },
+  { name: "shortcut-delete", run: () => makePlan("shortcut-delete") },
+  { name: "shortcut-head", run: () => makePlan("shortcut-head") },
+  { name: "shortcut-tail", run: () => makePlan("shortcut-tail") },
+  { name: "plan-apply", run: (b) => planAction(b) }, // the buttons of a plan card
+  { name: "plan-draft", run: (b) => planAction(b) },
+  { name: "plan-preview", run: (b) => planAction(b) },
+  { name: "plan-discard", run: (b) => planAction(b) },
+  { name: "plan-rebuild", run: (b) => planAction(b) },
 ];
 
 // row finds the ACTIONS row of a user event and the element it acts on: the button or form, or none for a key. A key
@@ -483,8 +535,25 @@ function controls() {
     "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? "Claude is not running." : ""),
     "resume": chat || (d.st.resume ? "" : "There is no saved conversation.") });
   why["start-new"] = why.resume;
-  const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk])];
-  for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason }); // Allow, Decline: d.cards
+  // Plans: the user actions from the selection, a refused clip shortcut offered as the plain program cut, and the
+  // card buttons from each card's state.
+  const u = typeof pl === "object" && ready ? userPlans() : {};
+  for (const id of ["plan-cut", "grade-make", "shortcut-delete", "shortcut-head", "shortcut-tail"]) {
+    why[id] = ask || noProject || (u[id === "grade-make" ? "grade-form" : id] || {}).why || "";
+  }
+  for (const k of ["delete", "head", "tail"]) {
+    const b = $("shortcut-" + k), offer = (u["shortcut-" + k] || {}).offer;
+    b.textContent = offer ? "Program cut" : { delete: "Delete clip", head: "Trim head", tail: "Trim tail" }[k];
+    b.className = offer ? "refused" : "";
+    if (offer && !why[b.id]) why[b.id] = "Not a clip edit: " + offer + ". This cuts the same program frames instead.";
+  }
+  const cards = typeof pl === "object" ? pl.buttons.map((b) => [b, planWhy(b, ask, send)]) : [];
+  const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
+    ...cards];
+  for (const [b, reason] of all) {
+    const on = b.className === "refused" && reason.startsWith("Not a clip edit"); // greyed, still a cut
+    Object.assign(b, { disabled: !!reason && !on, title: reason }); // Allow, Decline: d.cards
+  }
 }
 
 // refused handles dalcy-ui refusing the page itself, and reports whether r was such a refusal: a later page took
@@ -670,6 +739,7 @@ function showChips() {
 function update() {
   draw();
   showChips();
+  controls(); // the plan actions follow the selection
   sendSelection();
   document.dispatchEvent(new Event("timeline"));
 }

@@ -37,8 +37,35 @@ conversation keeps the chips it was sent with. When the project revision changes
 are dropped and the drawer says so. Ctrl-K, or / outside a text field, opens a one-line bar over the viewer that sends the same
 way. Right-clicking a clip or the marked range on the timeline offers "Ask about this", which leaves that item as the
 only chip and starts the question. Claude can read the folder, ask for the timeline's selection and propose a plan;
-each plan shows as a card that the user allows or declines. Plans are stubs: an allowed plan changes nothing. Notices
-from dalcy-ui (a refused tool, a hook that ran, a failed start) show in the conversation.
+the user allows or declines each `propose_plan` call. Notices from dalcy-ui (a refused tool, a hook that ran, a failed
+start) show in the conversation.
+
+A plan is a list of dalcy ops at one project revision. Claude's allowed `propose_plan` call makes one, and so do the
+buttons under the timeline: Cut (or B) makes a `range.cut` of the marked range, and Grade the range makes a
+`layer.add` with a `color` effect of the exposure, contrast and saturation typed beside it. Delete clip (or the Delete
+key), Trim head and Trim tail act on the selected clip and trim by the frames typed beside them. Each one becomes a
+`range.cut` of the clip's frames only when that cut gives the same picture as the clip edit: the project has no ops,
+every clip is on one track, no clip has `at`, neither the clip nor the next one has a transition in, and a trim
+leaves at least one frame. Otherwise the button reads Program cut, its tooltip gives the reason, and it makes the
+plain program cut of the same frames. dalcy-ui refuses a plan at a revision that is no longer the project's, before
+dalcy runs, and otherwise runs `dalcy edit plan`.
+
+Each plan shows as a card beside the conversation, with each step's op and program frames (op times are program times
+at that step, after the earlier ops), the frame counts before and after, and the lines the plan changes in the project
+file. dalcy-ui then makes a still of the project and one of the plan at the playhead, which the card shows split, with
+a slider that moves the line between them; Draft adds a draft of the plan around that frame. Every dalcy job, of a
+card or of the viewer, writes into a folder of its own under `.dalcy/ui/jobs/`, mounted in the sandbox where dalcy
+writes its previews, so no job writes over another's files. Preview again replaces the stills and the record of what
+the preview read, and drops the draft; a draft that fails leaves the stills as they were. While dalcy makes the plan's
+still or draft, dalcy-ui records with inotify every file in the folder that dalcy opens, and the folder's symlinks,
+and keeps a SHA-256 digest of them. A preview is thrown away, and the card says why, when one of those files changes
+during the job (also when a rename replaces it), when inotify's queue overflows, or when a directory cannot be watched
+or read. Apply, which cannot be undone yet, runs `dalcy edit apply` only while the files and links give the same
+digest, and refuses with "files changed since this preview" otherwise; Preview again makes a new preview. One Apply
+has one outcome on the card: applied, files changed, stale (dalcy's `stale_base`: the project changed since the plan;
+on Claude's card Rebuild asks Claude for a new plan) or failed. Discard, refused while dalcy works for the card,
+removes the card with its preview files, and the plan's folder under `.dalcy/plans/` unless another card has the same
+plan. The card states are making, previewing, ready, discarded, changed, applying, applied, stale and failed.
 
 After each answer dalcy-ui saves the conversation (Claude's session ID, the last 200 messages and the time) to
 `$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by the user.
@@ -91,7 +118,7 @@ network, such as a tailnet.
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
-sheets, drafts, stills and scope images that dalcy wrote under `.dalcy/preview/` for its own session and the media
+sheets, drafts, stills and scope images that dalcy wrote in its own session's job folders, under `.dalcy/ui/jobs/`, and the media
 files the project names, inside the folder.
 dalcy-ui reads the project's `media:` map only to name each clip's file; when it cannot read the map, the timeline
 shows the media keys. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
@@ -102,7 +129,8 @@ the folder read-only, its own program under `~/.local/share/claude` and `~/.clau
 token file, its session folder for this folder under `~/.claude/projects/` and a `~/.claude.json` that dalcy-ui makes
 for each run. It has the host network. Its only other tools are dalcy-ui's `get_selection` and `propose_plan`, reached
 through `dalcy-ui mcp`, a bridge that calls the server with a token of the browser session. dalcy-ui answers
-`get_selection` at once, shows `propose_plan` to the user, and refuses any other tool. When Claude reports another
+`get_selection` at once, shows `propose_plan` to the user, makes an allowed one into a plan card, and refuses any
+other tool. When Claude reports another
 tool list than that, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about ten seconds; a plan
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.

@@ -23,9 +23,12 @@ import (
 var mediaExts = map[string]struct{}{".mp4": {}, ".mov": {}, ".mkv": {}, ".m4v": {}, ".webm": {}, ".avi": {},
 	".mxf": {}, ".m4a": {}, ".wav": {}, ".mp3": {}, ".aac": {}, ".flac": {}, ".png": {}, ".jpg": {}, ".jpeg": {}}
 
-// Runner runs a dalcy command in a sandbox profile; *sandbox.Launcher is one.
+// Runner runs a dalcy command in a sandbox profile, or in DalcyRead with a folder of its own mounted at dalcy's fixed
+// output folder; *sandbox.Launcher is one.
 type Runner interface {
 	Run(ctx context.Context, p sandbox.Profile, folder string, args ...string) (sandbox.Result, error)
+	RunInto(ctx context.Context, p sandbox.Profile, folder, out string, into *os.File, args ...string) (sandbox.Result,
+		error)
 }
 
 // File is one media file as the page shows it.
@@ -53,8 +56,9 @@ type App struct {
 	folder string
 	run    Runner
 	web    fs.FS
-	queue  chan struct{}  // holds the one job that writes .dalcy/preview/ at a time
+	queue  chan struct{}  // holds the one job that runs (or applies a plan) at a time
 	work   sync.WaitGroup // every goroutine that runs dalcy
+	hashes hashCache      // the SHA-256 of the files previews read
 
 	mu       sync.Mutex
 	lists    map[*server.Session]*Listing
@@ -64,6 +68,11 @@ type App struct {
 	views    map[*server.Session]map[string]*view
 	jobRev   map[*server.Session]int64
 	tokens   map[*server.Session]int64 // the newest page token each session gave
+	plans    map[*server.Session][]*Card
+	planRev  map[*server.Session]int64
+	planN    int64                      // the folder's last card number
+	jobDirs  map[*server.Session]string // each session's folder of job folders, which goes when the session ends
+	jobN     int64                      // the last job folder's number
 }
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
@@ -71,7 +80,8 @@ func New(folder string, run Runner, web fs.FS) *App {
 	return &App{folder: folder, run: run, web: web, queue: make(chan struct{}, 1), lists: map[*server.Session]*Listing{},
 		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
 		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{},
-		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}}
+		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}, plans: map[*server.Session][]*Card{},
+		planRev: map[*server.Session]int64{}, jobDirs: map[*server.Session]string{}}
 }
 
 // StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept
@@ -166,7 +176,7 @@ func (a *App) probe(ctx context.Context, name string) (json.RawMessage, string) 
 // sheet runs `dalcy sheet --json` on one file as a job and returns the image's URL and the tile times.
 func (a *App) sheet(s *server.Session, name string) (string, json.RawMessage, string) {
 	j := &Job{Kind: "sheet", Name: name}
-	b, ok := a.runJob(s.Context(), s, j, "sheet", "--json", arg(name))
+	b, _, ok := a.runJob(s.Context(), s, j, ".dalcy/preview", "sheet", "--json", arg(name))
 	if !ok {
 		return "", nil, j.Error
 	}
@@ -202,16 +212,20 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		a.selectionPost(w, r, s)
 	case "POST /api/view":
 		a.viewPost(w, r, s)
-	case "GET /api/media", "GET /api/project", "GET /api/jobs":
+	case "POST /api/plan", "POST /api/plan/preview", "POST /api/plan/apply", "POST /api/plan/discard":
+		a.planPost(w, r, s, strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/"), "plan/"))
+	case "GET /api/media", "GET /api/project", "GET /api/jobs", "GET /api/plans":
 		a.mu.Lock()
-		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s], "/api/jobs": a.jobsLocked(s)}
+		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s], "/api/jobs": a.jobsLocked(s),
+			"/api/plans": a.cardsLocked(s)}
 		b, _ := json.Marshal(state[r.URL.Path]) // a Listing, a Project and jobs always marshal
 		a.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		_, _ = w.Write(b)
-	case "GET /", "GET /app.js", "GET /timeline.js", "GET /viewer.js", "GET /drawer.js", "GET /style.css":
+	case "GET /", "GET /app.js", "GET /timeline.js", "GET /viewer.js", "GET /drawer.js", "GET /plans.js",
+		"GET /style.css":
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")

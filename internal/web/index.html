@@ -9,6 +9,7 @@
 <script src="/timeline.js" defer></script>
 <script src="/viewer.js" defer></script>
 <script src="/drawer.js" defer></script>
+<script src="/plans.js" defer></script>
 </head>
 <body>
 <header>
@@ -27,10 +28,25 @@
         <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
         <button id="zoom-fit" type="button">Fit</button>
         <span id="zoom-level" class="facts-line"></span>
-        <span class="facts-line">Space play · J K L shuttle · ← → one frame · I O marks · Ctrl+wheel zoom</span>
+        <span class="facts-line">Space play · J K L shuttle · ← → one frame · I O marks · B cut · Delete clip ·
+          Ctrl+wheel zoom</span>
       </div>
       <canvas id="timeline"></canvas>
       <ul id="chips" aria-label="Selection"></ul>
+      <div class="tools">
+        <button id="plan-cut" type="button">Cut</button>
+        <button id="shortcut-delete" type="button">Delete clip</button>
+        <button id="shortcut-head" type="button">Trim head</button>
+        <button id="shortcut-tail" type="button">Trim tail</button>
+        <label>by <input id="trim-n" type="number" min="1" value="12"> frames</label>
+      </div>
+      <form id="grade-form" class="tools">
+        <label>Exposure <input id="grade-exposure" type="number" step="0.1" value="0"></label>
+        <label>Contrast <input id="grade-contrast" type="number" step="0.1" value="1"></label>
+        <label>Saturation <input id="grade-saturation" type="number" step="0.1" value="1"></label>
+        <button id="grade-make" type="submit">Grade the range</button>
+      </form>
+      <p id="plans-note" class="note-line" role="status"></p>
       <p id="selection-status" class="note-line" role="status"></p>
     </div>
   </section>
@@ -68,6 +84,7 @@
     <button id="start-new" type="button">Start new</button> <button id="restart" type="button">Restart Claude</button></p>
   <ol id="drawer-log"></ol>
   <ul id="drawer-requests"></ul>
+  <ul id="plans" aria-label="Plans"></ul>
   <p id="drawer-note" class="note-line" role="status"></p>
   <ul id="drawer-chips" aria-label="The next message carries"></ul>
   <form id="drawer-form">

@@ -15,8 +15,9 @@ import (
 // tools are the tools Claude sees, as mcp__dalcy__<name>.
 var tools = json.RawMessage(`[{"name": "get_selection", "description": "Return what the user has selected in the ` +
 	`dalcy-ui timeline.", "inputSchema": {"type": "object", "properties": {}}}, {"name": "propose_plan", ` +
-	`"description": "Propose dalcy ops (range.cut, layer.add) at a project revision. The user sees the plan as a ` +
-	`card and allows or declines it.", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
+	`"description": "Propose dalcy ops (range.cut, layer.add; times like 84f or 3.5s are program times at each ` +
+	`step) at the selection's revision. dalcy-ui runs dalcy edit plan and shows the plan as a card; only the user ` +
+	`applies it.", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
 	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}}}}]`)
 
 // request is a JSON-RPC request; encoding/json matches the lower-case keys to these names.
