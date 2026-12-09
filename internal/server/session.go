@@ -22,7 +22,7 @@ type Session struct {
 	id         string
 	csrf       string
 	agentToken string // the bearer token of the agent's MCP bridge
-	addr       string // the server's loopback address
+	addr       string // the address that reaches the server from this machine
 	root       *os.Root
 	ctx        context.Context
 	cancel     context.CancelFunc

@@ -1,11 +1,12 @@
-// Package server is dalcy-ui's local HTTP boundary. It listens on loopback only, turns a one-time launch token into a
-// session cookie, checks Host and Origin on every request, requires a JSON body and a CSRF header on writes, sends no
-// CORS headers, and serves files only as artifacts registered to one session.
+// Package server is dalcy-ui's local HTTP boundary. It listens on loopback unless told otherwise, turns a one-time
+// launch token into a session cookie, checks Host and Origin against a fixed list on every request, requires a JSON
+// body and a CSRF header on writes, sends no CORS headers, and serves files only as artifacts registered to one session.
 //
 // Panics in handlers are not recovered by this package beyond what net/http does.
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,7 +16,10 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,10 +43,14 @@ type App interface {
 type Server struct {
 	folder string
 	app    App
+	listen Listen
 }
 
 // New returns a server for an absolute folder path. app must not be nil.
 func New(folder string, app App) *Server { return &Server{folder: folder, app: app} }
+
+// WithListen returns a copy of s that listens as l says.
+func (s *Server) WithListen(l Listen) *Server { c := *s; c.listen = l; return &c }
 
 // Controller is the handle of one running server.
 type Controller struct {
@@ -66,7 +74,7 @@ func (c *Controller) Err() error {
 // Wait waits for the server to stop and returns Err.
 func (c *Controller) Wait() error { <-c.done; return c.Err() }
 
-// Addr is the loopback address the server listens on, such as 127.0.0.1:41234.
+// Addr reaches the server from this machine with a Host it accepts, such as 127.0.0.1:41234.
 func (c *Controller) Addr() string { return c.addr }
 
 // LaunchURL is the URL that starts the one browser session; its token works once.
@@ -76,6 +84,8 @@ type instance struct {
 	app    App
 	root   *os.Root
 	port   int
+	hosts  map[string]struct{} // the exact Host values accepted
+	dial   string              // Addr
 	token  string
 	cookie string // the session cookie's name; browsers share loopback cookies across ports, so it names the port
 	base   context.Context
@@ -91,22 +101,28 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// Run opens the folder, listens on a random loopback port and serves until ctx is cancelled.
+// Run opens the folder, listens as the Listen says and serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) (*Controller, error) {
+	b, err := s.listen.parse()
+	if err != nil {
+		return nil, fmt.Errorf("server: %w", err)
+	}
 	root, err := os.OpenRoot(s.folder)
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", b.addr)
 	if err != nil {
 		_ = root.Close()
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
 		sessions: map[string]*Session{}}
+	var shown string
+	in.hosts, in.dial, shown = b.hosts(uint16(in.port))
 	in.cookie = fmt.Sprintf("dalcy_s_%d", in.port)
-	ctrl := &Controller{done: make(chan struct{}), addr: ln.Addr().String()}
-	ctrl.launchURL = fmt.Sprintf("http://%s/launch?t=%s", ctrl.addr, in.token)
+	ctrl := &Controller{done: make(chan struct{}), addr: in.dial}
+	ctrl.launchURL = fmt.Sprintf("http://%s/launch?t=%s", shown, in.token)
 	srv := &http.Server{Handler: in, ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	served := make(chan error, 1)
@@ -128,12 +144,13 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	return ctrl, nil
 }
 
-func (in *instance) hostOK(h string) bool {
-	return h == fmt.Sprintf("127.0.0.1:%d", in.port) || h == fmt.Sprintf("localhost:%d", in.port)
-}
+// hostOK is the one decision on a Host value, for the Host header and the Origin header alike.
+func (in *instance) hostOK(h string) bool { _, ok := in.hosts[h]; return ok }
 
-// originOK accepts only the request's own origin: the Host it was sent to, which hostOK already checked.
-func originOK(r *http.Request, o string) bool { return o == "http://"+r.Host }
+// originOK accepts only the request's own origin: the Host it was sent to, when that Host is accepted.
+func (in *instance) originOK(r *http.Request, o string) bool {
+	return o == "http://"+r.Host && in.hostOK(r.Host)
+}
 
 func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A page on another name that resolves to 127.0.0.1 sends its own Host: refuse it (DNS rebinding).
@@ -145,7 +162,7 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		in.serveAgent(w, r)
 		return
 	}
-	if o := r.Header.Get("Origin"); o != "" && !originOK(r, o) {
+	if o := r.Header.Get("Origin"); o != "" && !in.originOK(r, o) {
 		http.Error(w, "bad origin", http.StatusForbidden)
 		return
 	}
@@ -223,7 +240,7 @@ func (in *instance) serveAgent(w http.ResponseWriter, r *http.Request) {
 // writeOK requires the same-origin Origin header, a JSON body (not a type a cross-site form can send) and the CSRF
 // header.
 func (in *instance) writeOK(w http.ResponseWriter, r *http.Request, ss *Session) bool {
-	if !originOK(r, r.Header.Get("Origin")) {
+	if !in.originOK(r, r.Header.Get("Origin")) {
 		http.Error(w, "origin required", http.StatusForbidden)
 		return false
 	}
@@ -258,7 +275,7 @@ func (in *instance) launch(w http.ResponseWriter, r *http.Request) {
 	}
 	in.used = true
 	ss := newSession(in.base, in.root)
-	ss.addr = fmt.Sprintf("127.0.0.1:%d", in.port)
+	ss.addr = in.dial
 	in.sessions[ss.id] = ss
 	in.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: in.cookie, Value: ss.id, Path: "/", HttpOnly: true,
@@ -273,4 +290,74 @@ func (in *instance) end(ss *Session) {
 	delete(in.sessions, ss.id)
 	in.mu.Unlock()
 	ss.cancel()
+}
+
+const (
+	DefaultAddr   = "127.0.0.1:0" // the listen address when none is given: a random port on loopback
+	maxAllowHosts = 16            // the most --allow-host names
+	maxHostName   = 253           // the longest DNS name
+	hostChars     = "abcdefghijklmnopqrstuvwxyz0123456789-."
+)
+
+// Listen is where the server listens and which extra Host names it accepts.
+type Listen struct {
+	Addr       string   // ip:port; an empty or unspecified IP is every interface; empty Addr is DefaultAddr
+	AllowHosts []string // names or IP addresses without a port; a listen address that is not loopback needs one
+}
+
+// Check reports what is wrong with l, in terms of the dalcy-ui flags.
+func (l Listen) Check() error { _, err := l.parse(); return err }
+
+type bound struct {
+	addr  string
+	ip    netip.Addr
+	names []string // lowercased; an IP address in its canonical form
+}
+
+func (l Listen) parse() (bound, error) {
+	b := bound{addr: cmp.Or(l.Addr, DefaultAddr), ip: netip.IPv4Unspecified()}
+	host, port, err := net.SplitHostPort(b.addr)
+	if _, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil {
+		return bound{}, fmt.Errorf("--listen %q: want ip:port", b.addr)
+	}
+	if b.ip, err = netip.ParseAddr(cmp.Or(host, "0.0.0.0")); err != nil {
+		return bound{}, fmt.Errorf("--listen %q: the host must be an IP address", b.addr)
+	}
+	if len(l.AllowHosts) > maxAllowHosts {
+		return bound{}, fmt.Errorf("--allow-host: at most %d names", maxAllowHosts)
+	}
+	for _, h := range l.AllowHosts {
+		n := strings.ToLower(h)
+		if ip, err := netip.ParseAddr(n); err == nil && ip.Zone() == "" && !ip.IsUnspecified() {
+			n = ip.String()
+		} else if err != nil && strings.Contains(n, ":") {
+			return bound{}, fmt.Errorf("--allow-host %q: give the name without a port; the listen port is added", h)
+		} else if err == nil || n == "" || len(n) > maxHostName || n[0] == '.' || strings.Trim(n, hostChars) != "" {
+			return bound{}, fmt.Errorf("--allow-host %q: want a host name or IP address", h)
+		}
+		b.names = append(b.names, n)
+	}
+	if !b.ip.IsLoopback() && len(b.names) == 0 {
+		return bound{}, fmt.Errorf("--listen %s is not loopback: add --allow-host <name> for each name the browser "+
+			"uses, such as the Tailscale name or IP", b.addr)
+	}
+	return b, nil
+}
+
+// hosts returns the exact Host values the server accepts on port, the address that reaches it from this machine
+// (loopback for an unspecified IP) and the host the launch URL names (the first allowed name).
+func (b bound) hosts(port uint16) (map[string]struct{}, string, string) {
+	p, names := strconv.Itoa(int(port)), slices.Clip(b.names)
+	dial := "127.0.0.1:" + p
+	if !b.ip.IsUnspecified() {
+		dial, names = netip.AddrPortFrom(b.ip, port).String(), append(names, b.ip.String())
+	}
+	if b.ip.IsLoopback() || b.ip.IsUnspecified() {
+		names = append(names, "127.0.0.1", "localhost")
+	}
+	set := map[string]struct{}{}
+	for _, n := range names {
+		set[net.JoinHostPort(n, p)] = struct{}{}
+	}
+	return set, dial, net.JoinHostPort(names[0], p)
 }

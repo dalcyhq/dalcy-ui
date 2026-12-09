@@ -1,6 +1,6 @@
 // Command dalcy-ui opens a folder of media in the browser and edits it with dalcy.
 //
-//	dalcy-ui [--no-open] <folder>
+//	dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... <folder>
 //
 // `dalcy-ui mcp` is the MCP bridge that Claude starts inside its sandbox; it is not for people to run.
 package main
@@ -37,21 +37,32 @@ func main() {
 		return
 	}
 	noOpen := flag.Bool("no-open", false, "print the URL and do not open a browser")
-	flag.Usage = func() { fmt.Fprintln(os.Stderr, "usage: dalcy-ui [--no-open] <folder>") }
+	var listen server.Listen
+	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
+	flag.Func("allow-host", "accept this `name` in the Host and Origin headers; repeatable", func(s string) error {
+		listen.AllowHosts = append(listen.AllowHosts, s)
+		return nil
+	})
+	const usage = "usage: dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... <folder>"
+	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() != 1 {
 		flag.Usage()
 		os.Exit(2)
 	}
+	if err := listen.Check(); err != nil {
+		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
+		os.Exit(2)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, flag.Arg(0), !*noOpen); err != nil {
+	if err := run(ctx, flag.Arg(0), !*noOpen, listen); err != nil {
 		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, arg string, open bool) error {
+func run(ctx context.Context, arg string, open bool, listen server.Listen) error {
 	tools, problems, warnings := preflight.Find(ctx)
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "dalcy-ui: warning:", w)
@@ -79,7 +90,7 @@ func run(ctx context.Context, arg string, open bool) error {
 	if err != nil {
 		return err
 	}
-	ctrl, err := server.New(folder, app).Run(ctx)
+	ctrl, err := server.New(folder, app).WithListen(listen).Run(ctx)
 	if err != nil {
 		return err
 	}
