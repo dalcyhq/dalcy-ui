@@ -12,25 +12,22 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 	"time"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 )
 
-// keep is how many messages a saved conversation keeps, the newest.
-const keep = 200
-
-// Offer is a saved conversation that a new dalcy-ui offers to resume, with the time it was saved.
-type Offer struct {
-	Time     string `json:"time"`
-	Messages int    `json:"messages"`
-}
+// The conversation keeps at most keep messages and keepBytes of message text, the newest; State.Hidden counts the
+// older ones. Claude keeps them in its own session.
+const keep, keepBytes = 200, 256 << 10
 
 // saved is the file that keeps the conversation for a later dalcy-ui on the same folder.
 type saved struct {
 	ClaudeID string    `json:"claude_id"`
 	Time     string    `json:"time"`
+	Hidden   int       `json:"hidden"`
 	Messages []Message `json:"messages"`
 }
 
@@ -50,9 +47,9 @@ func (a *App) statePath() (string, error) {
 	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"), err
 }
 
-// offer reads the saved conversation, if any, and offers it. A file that cannot be read is not offered, and the
-// drawer says why.
-func (c *conv) offer() {
+// load reads the saved conversation, if any, and continues it: the next message resumes its Claude session. A file
+// that cannot be read is not loaded, and the drawer says why.
+func (c *conv) load() {
 	if c.app.cfg.StateDir == "" {
 		return
 	}
@@ -75,26 +72,47 @@ func (c *conv) offer() {
 		err = fmt.Errorf("the Claude session ID %q is not one", sv.ClaudeID)
 	}
 	if err != nil {
-		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it is not offered: %v", path, err))
+		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it was not continued: %v", path, err))
 		return
 	}
-	c.saved = &sv
-	c.st.Resume = &Offer{Time: sv.Time, Messages: len(sv.Messages)}
+	c.claudeID, c.st.Hidden = sv.ClaudeID, sv.Hidden
+	c.st.Messages = append(sv.Messages, Message{Role: "notice", Text: "Continuing the conversation saved at " +
+		sv.Time + ". New conversation starts over."})
+	c.trim()
 }
 
-// pick resumes the offered conversation, or drops the offer and starts a new one with the next message.
-func (c *conv) pick(resume bool) (int, string) {
+// trim drops the oldest messages past keep or keepBytes, but never the newest, and counts them in Hidden.
+func (c *conv) trim() {
+	m := c.st.Messages
+	i, size := len(m), 0
+	for ; i > 0 && len(m)-i < keep; i-- {
+		if size += len(m[i-1].Text); size > keepBytes && i < len(m) {
+			break
+		}
+	}
+	if i > 0 {
+		c.st.Hidden += i
+		c.st.Messages = slices.Clone(m[i:])
+	}
+}
+
+// clear starts a new conversation, the only way to drop the Claude session: Claude stops, the messages go, and so does
+// the saved file. It returns the HTTP status for the page and, when it refused, the reason.
+func (c *conv) clear() (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.st.Resume == nil {
-		return http.StatusConflict, "there is no saved conversation to resume"
+	if c.ended {
+		return http.StatusGone, "the session ended"
 	}
-	if resume {
-		c.claudeID = c.saved.ClaudeID
-		c.st.Messages = append(append(c.st.Messages, c.saved.Messages...),
-			Message{Role: "notice", Text: "Resumed the conversation saved at " + c.saved.Time + "."})
+	c.stop("the user started a new conversation")
+	c.st = State{Rev: c.st.Rev, Status: "idle", Messages: []Message{}, Requests: []*Request{}}
+	c.claudeID = ""
+	if path, err := c.app.statePath(); c.app.cfg.StateDir != "" && err == nil {
+		if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			c.notice("dalcy-ui could not remove the saved conversation, so a later dalcy-ui continues it: " + err.Error())
+		}
 	}
-	c.st.Resume, c.saved = nil, nil
+	c.notice("New conversation: Claude starts without the earlier messages.")
 	c.publish()
 	return http.StatusNoContent, ""
 }
@@ -105,8 +123,8 @@ func (c *conv) save() {
 	if c.app.cfg.StateDir == "" || c.claudeID == "" {
 		return
 	}
-	b, _ := json.Marshal(saved{ClaudeID: c.claudeID, Time: time.Now().Format("2006-01-02 15:04"),
-		Messages: c.st.Messages[max(0, len(c.st.Messages)-keep):]}) // saved always marshals
+	b, _ := json.Marshal(saved{ClaudeID: c.claudeID, Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden,
+		Messages: c.st.Messages}) // saved always marshals; publish trimmed the messages
 	path, err := c.app.statePath() // checked again once the directory exists
 	if err == nil {
 		err = os.MkdirAll(c.app.cfg.StateDir, 0o700)

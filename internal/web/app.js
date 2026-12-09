@@ -94,6 +94,10 @@ events.addEventListener("open", load);
 events.addEventListener("error", () => {
   if (events.readyState === EventSource.CLOSED) {
     document.getElementById("status").textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+    if (typeof tl === "object") {
+      tl.ended = true;
+      controls();
+    }
   }
 });
 load();

@@ -80,12 +80,14 @@
 <aside id="drawer" aria-label="Claude">
   <h2>Claude</h2>
   <p id="drawer-status" class="facts-line">Connecting…</p>
-  <p class="facts-line"><span id="resume-offer"></span> <button id="resume" type="button">Resume</button>
-    <button id="start-new" type="button">Start new</button> <button id="restart" type="button">Restart Claude</button></p>
+  <p class="facts-line"><button id="new-conversation" type="button">New conversation</button>
+    <button id="restart" type="button">Restart Claude</button></p>
+  <p id="drawer-hidden" class="note-line"></p>
   <ol id="drawer-log"></ol>
   <ul id="drawer-requests"></ul>
   <ul id="plans" aria-label="Plans"></ul>
   <p id="drawer-note" class="note-line" role="status"></p>
+  <p id="drawer-why" class="note-line" role="status"></p>
   <ul id="drawer-chips" aria-label="The next message carries"></ul>
   <form id="drawer-form">
     <textarea id="drawer-text" rows="3" placeholder="Ask Claude (Ctrl-K or / from anywhere)"></textarea>

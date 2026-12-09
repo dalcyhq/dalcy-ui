@@ -53,7 +53,7 @@ func New(cfg Config, box Sandbox, next Pages) *App {
 // StartSession makes the session's conversation and stops its Claude when the session ends.
 func (a *App) StartSession(s *server.Session) {
 	c := &conv{app: a, s: s, st: State{Status: "idle", Messages: []Message{}, Requests: []*Request{}}}
-	c.offer()
+	c.load()
 	a.mu.Lock()
 	a.convs[s] = c
 	a.mu.Unlock()
@@ -75,7 +75,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	a.mu.Unlock()
 	var body struct {
 		Text, ID, Revision string
-		Allow, Resume      bool
+		Allow              bool
 		Token, Seq         int64
 		Chips              []string
 	}
@@ -102,8 +102,8 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		return
 	case "POST /api/chat/send":
 		code, msg = c.send(body.Token, body.Seq, body.Text, body.Revision, body.Chips, a.next.Revision(s))
-	case "POST /api/chat/resume":
-		code, msg = c.pick(body.Resume)
+	case "POST /api/chat/new":
+		code, msg = c.clear()
 	case "POST /api/chat/answer":
 		code, msg = c.answer(body.ID, body.Allow)
 	case "POST /api/chat/restart":

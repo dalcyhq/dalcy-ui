@@ -67,13 +67,22 @@ on Claude's card Rebuild asks Claude for a new plan) or failed. Discard, refused
 removes the card with its preview files, and the plan's folder under `.dalcy/plans/` unless another card has the same
 plan. The card states are making, previewing, ready, discarded, changed, applying, applied, stale and failed.
 
-After each answer dalcy-ui saves the conversation (Claude's session ID, the last 200 messages and the time) to
-`$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by the user.
-When that directory is, holds or is inside any path Claude's sandbox mounts (the folder, `~/.claude`, Claude's program
-folder and the others), also through a symlink, a bind mount or another filesystem mounted inside the folder, dalcy-ui
-neither saves nor resumes conversations and the drawer says why. The next dalcy-ui on that folder offers Resume or
-Start new and sends nothing until the user picks; Resume shows the saved messages and continues the conversation with
-`claude --resume`.
+After each answer dalcy-ui saves the conversation (Claude's session ID, the shown messages, the count of older ones and
+the time) to `$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by
+the user. When that directory is, holds or is inside any path Claude's sandbox mounts (the folder, `~/.claude`, Claude's
+program folder and the others), also through a symlink, a bind mount or another filesystem mounted inside the folder,
+dalcy-ui neither saves nor resumes conversations and the drawer says why.
+
+The conversation goes on until the user clicks New conversation. A reload, a second tab, a stopped Claude and the next
+dalcy-ui on the same folder all show the same messages, and the next message runs `claude --resume` with the saved
+session. New conversation stops Claude, clears the drawer and deletes the saved file. While Claude is answering, the
+first click only changes the button to a confirm, and the second click clears. When Claude cannot resume the saved
+session, the drawer says so and refuses messages until the user clicks New conversation. The drawer shows at most the
+newest 200 messages and 256 KiB of message text, and a line counts the older ones, which Claude keeps in its session.
+
+The drawer is shown in every state of the page. When a message cannot go (the page is loading, renewing its token,
+out of date, disconnected, or its session ended; Claude is answering or not installed), the drawer shows the reason
+under the message field.
 
 A message carries the chips of the timeline's selection at the moment it is sent, which are the chips the drawer and
 the command bar show; a right-click on a clip selects it before "Ask about this" keeps its chip. The menu and the bar

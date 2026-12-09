@@ -6,14 +6,16 @@
 
 // dw is the drawer's state: the chat state shown, whether Claude is missing, the chips the user removed for the next
 // message, the one kind of chip (clip or range) "Ask about this" kept, the kind an open menu offers, the buttons of
-// pending plan requests, and the revision the chips were last shown for. A message being sent is tl.link "sending".
-const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "" };
+// pending plan requests, the revision the chips were last shown for, and whether New conversation waits for its
+// confirm (asked while Claude answers). A message being sent is tl.link "sending".
+const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "", confirm: false };
 
 const chatStatus = {
   idle: "Ask Claude about this folder.",
   working: "Claude is answering…",
   ready: "Claude is waiting for your next message.",
   stopped: "Claude is stopped. The next message starts it again and resumes the conversation.",
+  lost: "Claude could not resume the saved conversation. Start a New conversation to go on.",
 };
 
 function tag(name, cls, text) {
@@ -60,7 +62,9 @@ function mayShow(st) { return !!st && (!dw.st || st.rev > dw.st.rev) && !tl.stal
 function showChat(st) {
   if (!mayShow(st)) return;
   dw.st = st;
-  $("drawer-status").textContent = chatStatus[st.status] || st.status;
+  $("drawer-status").textContent = chatStatus[st.lost ? "lost" : st.status] || st.status;
+  $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by Claude but not shown here." : "";
+  if (st.status !== "working") dw.confirm = false;
   $("drawer-log").replaceChildren(...st.messages.map((m) => {
     const li = tag("li", "msg " + m.role + (m.partial ? " partial" : ""));
     if (m.chips) li.append(tag("span", "turn-chips", m.chips.join(" · ")));
@@ -81,8 +85,6 @@ function showChat(st) {
     }
     return li;
   }));
-  $("resume-offer").textContent = st.resume ?
-    "A conversation saved at " + st.resume.time + " (" + st.resume.messages + " messages) can be resumed." : "";
   $("drawer-log").scrollTop = 1e9;
   controls();
 }
@@ -136,6 +138,13 @@ async function sendChat(text, field) {
     note(tl.stale ? "" : end);
     showDrawerChips();
   }
+}
+
+// newConversation clears the conversation. While Claude is answering, the first click only asks to confirm.
+function newConversation(confirmed) {
+  dw.confirm = !confirmed && dw.st.status === "working";
+  controls();
+  if (!dw.confirm) chatWrite(() => post("/api/chat/new", {}));
 }
 
 // askMenu offers "Ask about this" for the clip or the marked range under a right-click on the timeline. A clip
