@@ -22,6 +22,10 @@ V.sourceBase = (c, s) => {
   return Math.min(c.start_frame + Math.floor((s - c.in_frame) / r + 1e-9), c.end_frame - 1);
 };
 
+// kind is which viewer a job's requests come from: "viewer" for drafts and stills, "scope" for dalcy's scopes, and
+// "" for sheets, which no request makes.
+V.kind = (k) => (k === "scope" ? "scope" : k === "draft" || k === "still" ? "viewer" : "");
+
 // jobName says what a job makes, in program time.
 V.jobName = (j, fps) => {
   const tc = (f) => T.timecode(f, fps);
@@ -113,6 +117,17 @@ class Scopes {
     this.setMode("webgl2", "");
   }
 
+  // clear blanks the scopes while there is no picture to measure.
+  clear() {
+    if (this.key === "none") return;
+    this.key = "none";
+    for (const id of ["scope-wave", "scope-vec", "scope-hist"]) {
+      const c = $(id);
+      c.getContext("2d").clearRect(0, 0, c.width, c.height);
+    }
+    if (this.gl) this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+  }
+
   fallback(why) {
     this.gl = null;
     this.setMode("2d", why + ", so the waveform and vectorscope are drawn with canvas 2D at 480×270.");
@@ -200,7 +215,24 @@ function program() {
   return c ? T.toProgram(c.steps, Math.round(tl.st.playhead)) : null;
 }
 
-function shownJob(seq) { return vw.jobs.find((j) => j.id === seq && seq > 0); }
+// latestJob is the job of the newest request of a kind ("viewer" or "scope"), or undefined. A job is matched by its
+// number and its kind, so a job of another kind never stands in for it.
+function latestJob(kind) {
+  const seq = (kind === "scope" ? vw.scopeSend : vw.send).latest();
+  return vw.jobs.find((j) => seq > 0 && j.id === seq && V.kind(j.kind) === kind);
+}
+
+// drawable is the one check for every path that draws from the viewer's picture: it returns the element showing the
+// picture of the newest viewer request (or the clicked clip's source), or null while that picture is not on screen or
+// the tab is hidden.
+function drawable() {
+  const sh = vw.shown;
+  if (!sh || document.hidden) return null;
+  const el = sh.mode === "still" ? $("viewer-still") : $("viewer-video");
+  if (el.hidden) return null;
+  if (sh.mode === "source") return vw.mode === "source" && T.sameClip(sh.clip, vw.clip) ? el : null;
+  return sh.job === latestJob("viewer") ? el : null;
+}
 
 function request(send, kind) {
   const c = check(), f = program();
@@ -216,7 +248,7 @@ function show() {
   if (!c || !vw.mode) return;
   const f = program(), fps = c.fps, tc = (n) => T.timecode(n, fps);
   const at = f === null ? "this frame is cut from the program" : "program " + tc(f);
-  const job = shownJob(vw.send.latest());
+  const job = latestJob("viewer");
   const pending = (kind, j) => !j ? kind + " pending · asking dalcy-ui" : V.jobName(j, fps) + " · " +
     (j.state === "waiting" || j.state === "running" ? "pending, " : "") + V.jobState(j, elapsed(j, performance.now()));
   let pic = null, label = "";
@@ -291,7 +323,7 @@ function showJobs(times) {
   jobs.forEach((j, i) => {
     list.children[i].firstChild.textContent = V.jobName(j, fps) + " · " + V.jobState(j, elapsed(j, now));
   });
-  const sj = shownJob(vw.scopeSend.latest());
+  const sj = latestJob("scope");
   $("scope-dalcy").hidden = !sj;
   if (sj) {
     $("scope-dalcy-status").textContent = "dalcy scope at " + T.timecode(sj.from, fps) + " (FFmpeg) · " +
@@ -320,10 +352,12 @@ async function loadJobs() {
   if (r.ok) setJobs(await r.json());
 }
 
+// scopeLoop is the only path that draws the browser scopes; it draws from drawable() or clears them.
 function scopeLoop() {
   if (!$("scopes").hidden && vw.scopes.mode) {
-    const src = $("viewer-video").hidden ? $("viewer-still") : $("viewer-video");
-    if (src.complete !== false) vw.scopes.draw(src);
+    const src = drawable();
+    if (src) vw.scopes.draw(src);
+    else vw.scopes.clear();
   }
   follow();
   requestAnimationFrame(scopeLoop);
@@ -334,7 +368,8 @@ function viewerSender(set) {
     const r = await post("/api/view", { ...JSON.parse(body), seq }, signal);
     if (r.status === 409) loadProject();
     else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
-  }, 250, setTimeout, clearTimeout, (err) => { set(err ? "the request did not reach dalcy-ui; retrying. " + err : ""); });
+  }, 250, setTimeout, clearTimeout, (err) => { set(err ? "the request did not reach dalcy-ui; retrying. " + err : ""); },
+  5000, ids.next);
 }
 
 function startViewer() {
@@ -349,8 +384,6 @@ function startViewer() {
     show();
   };
   document.addEventListener("project", (e) => {
-    vw.send.floor(e.detail.seq || 0);
-    vw.scopeSend.floor(e.detail.seq || 0);
     vw.mode = vw.clip = vw.shown = null;
     $("viewer-box").hidden = e.detail.state !== "ready";
     video.removeAttribute("src");

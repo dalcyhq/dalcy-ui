@@ -204,17 +204,21 @@ T.chips = (sel, check, media) => {
   return out;
 };
 
-// sender returns the one queue of selection posts: a function that takes the latest body the page wants on the
-// server. Each new body gets the next sequence number, so a return to an earlier selection is newer than the one it
-// replaces. The number is above every number the page used, the clock, and the floor the server gives (send.floor),
-// which is the highest number it took for the session; a page reloaded after the clock went back so still numbers
-// above the selections of the page before it. The server keeps only the highest number and takes a lower or equal
-// one as a no-op, so a post can be sent again, or arrive late, without moving the selection back.
+// counter is the page's one source of request numbers, shared by every kind of request (selections, viewer requests,
+// scope checks), so no two requests of a page share a number. It never reads a clock. floor(n) raises it to the
+// highest number the server took for the session, so a reloaded page numbers above the page before it.
+T.counter = (n = 0) => ({ next: () => ++n, floor: (m) => { n = Math.max(n, m); } });
+
+// sender returns the one queue of posts of a kind: a function that takes the latest body the page wants on the
+// server. Each new body gets the next number from next (the page's counter), so a return to an earlier body is newer
+// than the one it replaces. The server keeps only the highest number of the kind and takes a lower or equal one as a
+// no-op, so a post can be sent again, or arrive late, without moving the server back.
 // A new body restarts the wait of delay ms. One post runs at a time; post(body, seq, signal) resolves when the server
 // answered and throws when it did not, and a post with no answer after limit ms is aborted. Every outcome ends the
 // same way: while the server has not answered the latest number, the queue posts it again, at once after an answer
 // and after a wait that doubles up to 8 s after a failure. report gets each failure's message, and null after an answer.
-T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000, now = Date.now) => {
+T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000,
+  next = T.counter().next) => {
   let want = null, seq = 0, acked = 0, busy = false, t = 0, wait = delay;
   const attempt = (w) => new Promise((done) => {
     const ctl = new AbortController();
@@ -242,13 +246,12 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
   };
   const send = (body) => {
     if (!want || body !== want.body) {
-      seq = Math.max(now(), seq + 1);
+      seq = next();
       want = { body, seq };
     }
     cancel(t);
     t = timer(flush, delay);
   };
-  send.floor = (n) => { seq = Math.max(seq, n); };
   send.latest = () => (want ? want.seq : 0);
   return send;
 };
@@ -324,6 +327,7 @@ class Thumbs {
 
 const RULER = 24, ROW = 16, TRACK = 56, THUMB = 44;
 
+const ids = T.counter();
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
@@ -343,7 +347,7 @@ function showProject(p) {
   if (!p || p.rev <= tl.rev) return; // an older project arrived after a newer one
   tl.rev = p.rev;
   tl.project = p;
-  tl.send.floor(p.seq || 0);
+  ids.floor(p.seq || 0);
   document.dispatchEvent(new CustomEvent("project", { detail: p }));
   tl.selClip = null;
   tl.st = { playhead: 0, speed: 0, mark: [null, null] };
@@ -587,7 +591,7 @@ function start() {
     else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
   }, 250, setTimeout, clearTimeout, (err) => {
     $("selection-status").textContent = err ? "The selection did not reach dalcy-ui; retrying. " + err : "";
-  });
+  }, 5000, ids.next);
   const canvas = $("timeline");
   canvas.addEventListener("click", (e) => {
     const r = canvas.getBoundingClientRect();
