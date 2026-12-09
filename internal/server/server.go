@@ -323,8 +323,8 @@ func (l Listen) parse() (bound, error) {
 	if pn, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil || strconv.FormatUint(pn, 10) != port {
 		return bound{}, fmt.Errorf("--listen %q: want ip:port, the port in plain decimal", b.addr)
 	}
-	if b.ip, err = netip.ParseAddr(cmp.Or(host, "0.0.0.0")); err != nil || b.ip.Is4In6() {
-		return bound{}, fmt.Errorf("--listen %q: the host must be an IP address", b.addr)
+	if b.ip, err = netip.ParseAddr(cmp.Or(host, "0.0.0.0")); err != nil || b.ip.Is4In6() || b.ip.Zone() != "" {
+		return bound{}, fmt.Errorf("--listen %q: the host must be an IP address without a zone; drop the zone", b.addr)
 	}
 	if len(l.AllowHosts) > maxAllowHosts {
 		return bound{}, fmt.Errorf("--allow-host: at most %d names", maxAllowHosts)
@@ -346,8 +346,8 @@ func (l Listen) parse() (bound, error) {
 	return b, err
 }
 
-// hosts returns the exact Host values accepted on port, the address that reaches the server from here (loopback
-// for an unspecified IP) and the launch URL, refused when a browser would rewrite its host or port (zone, port 80).
+// hosts returns the exact Host values accepted on port, the server's address from here (loopback for an unspecified
+// IP; the agent dials only this) and the launch URL, refused when either is unusable as written (port 80 is dropped).
 func (b bound) hosts(p, token string) (map[string]struct{}, string, string, error) {
 	names := append([]string(nil), b.names...)
 	dial := "127.0.0.1:" + p
@@ -361,9 +361,10 @@ func (b bound) hosts(p, token string) (map[string]struct{}, string, string, erro
 	for _, n := range names {
 		set[net.JoinHostPort(n, p)] = struct{}{}
 	}
-	launch := "http://" + net.JoinHostPort(names[0], p) + "/launch?t=" + token
-	if u, err := url.Parse(launch); p == "80" || err != nil || u.Hostname() != names[0] || u.Port() != p {
-		return nil, "", "", fmt.Errorf("--listen %s: a browser would not open %s as written", b.addr, launch)
+	for _, hp := range []string{net.JoinHostPort(names[0], p), dial} {
+		if u, err := url.Parse("http://" + hp); p == "80" || err != nil || u.Host != hp {
+			return nil, "", "", fmt.Errorf("--listen %s: a browser or the agent could not use http://%s", b.addr, hp)
+		}
 	}
-	return set, dial, launch, nil
+	return set, dial, "http://" + net.JoinHostPort(names[0], p) + "/launch?t=" + token, nil
 }
