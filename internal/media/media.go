@@ -206,7 +206,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(b)
-	case "/", "/app.js", "/style.css":
+	case "/", "/app.js", "/style.css", "/chat.html", "/chat.js":
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")

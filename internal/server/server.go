@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -140,6 +141,10 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad host", http.StatusForbidden)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/agent/") {
+		in.serveAgent(w, r)
+		return
+	}
 	if o := r.Header.Get("Origin"); o != "" && !originOK(r, o) {
 		http.Error(w, "bad origin", http.StatusForbidden)
 		return
@@ -181,6 +186,40 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// AgentApp is an App that also answers the agent's MCP bridge.
+type AgentApp interface {
+	// ServeAgent answers a POST to an /agent/ route that carried the session's agent token.
+	ServeAgent(w http.ResponseWriter, r *http.Request, s *Session)
+}
+
+// serveAgent answers the MCP bridge. A browser cannot reach these routes: a request with a cookie, an Origin or a
+// Sec-Fetch-Site header is refused, and the bearer token only reaches the agent's sandbox.
+func (in *instance) serveAgent(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		http.Error(w, "not for browsers", http.StatusForbidden)
+		return
+	}
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	var ss *Session
+	in.mu.Lock()
+	for _, s := range in.sessions {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(s.agentToken)) == 1 {
+			ss = s
+		}
+	}
+	in.mu.Unlock()
+	app, ok := in.app.(AgentApp)
+	switch {
+	case ss == nil:
+		http.Error(w, "bad agent token", http.StatusUnauthorized)
+	case r.Method != http.MethodPost || !ok:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	default:
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		app.ServeAgent(w, r, ss)
+	}
+}
+
 // writeOK requires the same-origin Origin header, a JSON body (not a type a cross-site form can send) and the CSRF
 // header.
 func (in *instance) writeOK(w http.ResponseWriter, r *http.Request, ss *Session) bool {
@@ -219,6 +258,7 @@ func (in *instance) launch(w http.ResponseWriter, r *http.Request) {
 	}
 	in.used = true
 	ss := newSession(in.base, in.root)
+	ss.addr = fmt.Sprintf("127.0.0.1:%d", in.port)
 	in.sessions[ss.id] = ss
 	in.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: in.cookie, Value: ss.id, Path: "/", HttpOnly: true,

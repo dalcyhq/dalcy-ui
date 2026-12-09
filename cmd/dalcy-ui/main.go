@@ -1,6 +1,8 @@
 // Command dalcy-ui opens a folder of media in the browser and edits it with dalcy.
 //
 //	dalcy-ui [--no-open] <folder>
+//
+// `dalcy-ui mcp` is the MCP bridge that Claude starts inside its sandbox; it is not for people to run.
 package main
 
 import (
@@ -15,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/dalcyhq/dalcy-ui/internal/agent"
+	"github.com/dalcyhq/dalcy-ui/internal/mcpbridge"
 	"github.com/dalcyhq/dalcy-ui/internal/media"
 	"github.com/dalcyhq/dalcy-ui/internal/preflight"
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
@@ -23,6 +27,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		err := mcpbridge.Serve(context.Background(), os.Stdin, os.Stdout, os.Getenv("DALCY_UI_ADDR"),
+			os.Getenv("DALCY_UI_TOKEN"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "dalcy-ui mcp:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	noOpen := flag.Bool("no-open", false, "print the URL and do not open a browser")
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, "usage: dalcy-ui [--no-open] <folder>") }
 	flag.Parse()
@@ -60,7 +73,11 @@ func run(ctx context.Context, arg string, open bool) error {
 	if err != nil {
 		return err
 	}
-	ctrl, err := server.New(folder, media.New(folder, launcher, web.Files)).Run(ctx)
+	app, err := chat(folder, launcher, media.New(folder, launcher, web.Files))
+	if err != nil {
+		return err
+	}
+	ctrl, err := server.New(folder, app).Run(ctx)
 	if err != nil {
 		return err
 	}
@@ -72,6 +89,21 @@ func run(ctx context.Context, arg string, open bool) error {
 		return err
 	}
 	return nil
+}
+
+// chat puts the chat page and Claude in front of next when claude is installed.
+func chat(folder string, launcher *sandbox.Launcher, next server.App) (server.App, error) {
+	claude, err := exec.LookPath("claude")
+	if err != nil {
+		return next, nil // the chat page says Claude is not installed
+	}
+	home, herr := os.UserHomeDir()
+	self, serr := os.Executable()
+	if err := errors.Join(herr, serr); err != nil {
+		return nil, err
+	}
+	cfg := agent.Config{Folder: folder, Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}}
+	return agent.New(cfg, launcher, next), nil
 }
 
 // folderPath makes arg absolute without cleaning it, so the sandbox still sees and refuses a "." or ".." part. A bare

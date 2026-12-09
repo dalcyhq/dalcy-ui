@@ -29,6 +29,19 @@ func (s *Session) Publish(name string, data any) error {
 	return nil
 }
 
+// Streams counts the session's open event streams whose page query names page.
+func (s *Session) Streams(page string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, p := range s.subs {
+		if p == page {
+			n++
+		}
+	}
+	return n
+}
+
 // serveEvents streams the session's events as Server-Sent Events until the request, the session or the server ends.
 func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
@@ -39,7 +52,7 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 	wake := make(chan struct{}, 1)
 	wake <- struct{}{}
 	s.mu.Lock()
-	s.subs[wake] = struct{}{}
+	s.subs[wake] = r.URL.Query().Get("page")
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.subs, wake); s.mu.Unlock() }()
 	w.Header().Set("Content-Type", "text/event-stream")

@@ -19,29 +19,35 @@ var artifactTypes = map[string]string{
 
 // Session is one browser session. Its artifacts are reachable only with its cookie.
 type Session struct {
-	id     string
-	csrf   string
-	root   *os.Root
-	ctx    context.Context
-	cancel context.CancelFunc
+	id         string
+	csrf       string
+	agentToken string // the bearer token of the agent's MCP bridge
+	addr       string // the server's loopback address
+	root       *os.Root
+	ctx        context.Context
+	cancel     context.CancelFunc
 
 	mu        sync.Mutex
 	artifacts map[string]artifact
-	subs      map[chan struct{}]struct{} // wake channels of open event streams
-	latest    map[string][]byte          // latest event message of each name
-	names     []string                   // event names in first-publish order
+	subs      map[chan struct{}]string // wake channels of open event streams, with the page each named
+	latest    map[string][]byte        // latest event message of each name
+	names     []string                 // event names in first-publish order
 }
 
 type artifact struct{ rel, ctype string }
 
 func newSession(base context.Context, root *os.Root) *Session {
 	ctx, cancel := context.WithCancel(base)
-	return &Session{id: randHex(32), csrf: randHex(32), root: root, ctx: ctx, cancel: cancel,
-		artifacts: map[string]artifact{}, subs: map[chan struct{}]struct{}{}, latest: map[string][]byte{}}
+	return &Session{id: randHex(32), csrf: randHex(32), agentToken: randHex(32), root: root, ctx: ctx, cancel: cancel,
+		artifacts: map[string]artifact{}, subs: map[chan struct{}]string{}, latest: map[string][]byte{}}
 }
 
 // Context is cancelled when the session ends or the server stops.
 func (s *Session) Context() context.Context { return s.ctx }
+
+// AgentEndpoint returns the server address and the bearer token that the agent's MCP bridge sends to this
+// session's /agent/ routes.
+func (s *Session) AgentEndpoint() (string, string) { return s.addr, s.agentToken }
 
 // CSRF is the token the page sends in the X-Dalcy-CSRF header on writes.
 func (s *Session) CSRF() string { return s.csrf }

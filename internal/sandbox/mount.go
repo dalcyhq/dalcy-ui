@@ -67,13 +67,13 @@ func openDir(path string) (*os.File, error) {
 	return f, nil
 }
 
-// openChildDir opens name inside parent without following a symlink. It must be a directory owned by this user. When
-// it is missing and create is set, it is made with mode 0700.
-func openChildDir(parent *os.File, name string, create bool) (*os.File, error) {
+// openChild opens name inside parent without following a symlink. It must be a directory (dir) or a regular file owned
+// by this user. A missing directory is made with mode 0700 when create is set.
+func openChild(parent *os.File, name string, dir, create bool) (*os.File, error) {
 	pfd := int(parent.Fd())
 	var st unix.Stat_t
 	err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
-	if errors.Is(err, unix.ENOENT) && create {
+	if errors.Is(err, unix.ENOENT) && dir && create {
 		if err := unix.Mkdirat(pfd, name, 0o700); err != nil {
 			return nil, refuse(name, err.Error())
 		}
@@ -82,15 +82,21 @@ func openChildDir(parent *os.File, name string, create bool) (*os.File, error) {
 	if err != nil {
 		return nil, refuse(name, err.Error())
 	}
+	kind, flags := uint32(unix.S_IFREG), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC
+	if dir {
+		kind, flags = unix.S_IFDIR, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC
+	}
 	switch {
 	case st.Mode&unix.S_IFMT == unix.S_IFLNK:
 		return nil, refuse(name, name+" is a symlink")
-	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
+	case st.Mode&unix.S_IFMT != kind && dir:
 		return nil, refuse(name, name+" is not a directory")
+	case st.Mode&unix.S_IFMT != kind:
+		return nil, refuse(name, name+" is not a regular file")
 	case int(st.Uid) != os.Getuid():
 		return nil, refuse(name, name+" is not owned by this user")
 	}
-	fd, err := unix.Openat(pfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(pfd, name, flags, 0)
 	if err != nil {
 		return nil, refuse(name, err.Error())
 	}
