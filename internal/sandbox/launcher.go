@@ -1,0 +1,146 @@
+// Package sandbox runs dalcy commands inside bubblewrap, so that a command sees the opened folder, /usr, the dalcy and
+// FFmpeg programs and a short list of /etc entries, and nothing else of the user's files.
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+// Profile names what a sandboxed dalcy command may write.
+type Profile int
+
+const (
+	// DalcyRead writes only .dalcy/ inside the folder: probe, check, edit plan, still, sheet, scope and drafts.
+	DalcyRead Profile = iota + 1
+	// DalcyInit writes in the folder, for `dalcy init` (New edit).
+	DalcyInit
+	// DalcyWrite writes in the folder, for `edit apply` and Export.
+	DalcyWrite
+)
+
+// etcEntries are the only /etc paths a dalcy command sees.
+var etcEntries = []string{"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/fonts", "/etc/localtime"}
+
+// Config names the programs the launcher uses.
+type Config struct {
+	Bwrap  string // the bubblewrap program
+	Dalcy  string // the dalcy program
+	FFmpeg string // the ffmpeg program; ffprobe beside it is mounted too when it exists
+}
+
+// Launcher runs dalcy commands in a profile. It holds only resolved program paths and may be shared by goroutines.
+type Launcher struct {
+	bwrap, dalcy, ffmpeg, ffprobe string
+}
+
+// sandboxHome is HOME inside the sandbox: an empty read-only directory at a path of its own, so a folder anywhere on
+// the host (the user's home included) keeps its own mount.
+const sandboxHome = "/run/dalcy-ui-home"
+
+// Result is what a finished command printed and its exit status. A non-zero exit is not an error: dalcy reports its
+// diagnostics as JSON on stderr.
+type Result struct {
+	Stdout, Stderr []byte
+	ExitCode       int
+}
+
+// New resolves the programs in cfg to their real paths.
+func New(cfg Config) (*Launcher, error) {
+	l := &Launcher{}
+	for _, p := range []struct {
+		dst  *string
+		name string
+	}{{&l.bwrap, cfg.Bwrap}, {&l.dalcy, cfg.Dalcy}, {&l.ffmpeg, cfg.FFmpeg}} {
+		real, err := filepath.EvalSymlinks(p.name)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: %w", err)
+		}
+		*p.dst = real
+	}
+	if probe := filepath.Join(filepath.Dir(l.ffmpeg), "ffprobe"); fileExists(probe) {
+		l.ffprobe = probe
+	}
+	return l, nil
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// Run checks the folder's mount sources and runs dalcy with args in profile, with the folder as working directory.
+// It returns a *RefusedError, before any process starts, when the folder path holds a symlink, a "." or ".." part, or
+// (for DalcyRead) a .dalcy that is a symlink, not a directory or owned by another user. Cancelling ctx kills the
+// sandbox and every process in it.
+func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...string) (Result, error) {
+	root, err := openDir(folder)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { _ = root.Close() }()
+	files := []*os.File{root}
+	mounts := []string{}
+	switch p {
+	case DalcyRead:
+		work, err := openChildDir(root, ".dalcy", true)
+		if err != nil {
+			return Result{}, err
+		}
+		defer func() { _ = work.Close() }()
+		files = append(files, work)
+		mounts = append(mounts, "--ro-bind", fdPath(0), folder, "--bind", fdPath(1), filepath.Join(folder, ".dalcy"))
+	case DalcyInit, DalcyWrite:
+		mounts = append(mounts, "--bind", fdPath(0), folder)
+	default:
+		return Result{}, errors.New("sandbox: unknown profile")
+	}
+	cmd := exec.CommandContext(ctx, l.bwrap, l.args(mounts, folder, args)...)
+	cmd.Env = []string{}
+	cmd.ExtraFiles = files
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && ctx.Err() == nil {
+		res.ExitCode = exit.ExitCode()
+		return res, nil
+	}
+	if err != nil {
+		return res, fmt.Errorf("sandbox: run dalcy: %w", err)
+	}
+	return res, nil
+}
+
+// fdPath names the i-th of cmd.ExtraFiles as bubblewrap sees it: extra files start at descriptor 3.
+func fdPath(i int) string { return fmt.Sprintf("/proc/self/fd/%d", 3+i) }
+
+func (l *Launcher) args(mounts []string, folder string, dalcyArgs []string) []string {
+	a := []string{"--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
+		"--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+		"--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin",
+		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", sandboxHome}
+	for _, e := range etcEntries {
+		a = append(a, "--ro-bind-try", e, e)
+	}
+	for _, prog := range []string{l.dalcy, l.ffmpeg, l.ffprobe} {
+		if prog != "" {
+			a = append(a, "--ro-bind", prog, prog)
+		}
+	}
+	a = append(a, mounts...)
+	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
+		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
+	for _, kv := range env {
+		a = append(a, "--setenv", kv[0], kv[1])
+	}
+	// The sandbox's own root and home become read-only; /tmp and the folder's mounts keep their modes.
+	a = append(a, "--remount-ro", sandboxHome, "--remount-ro", "/", "--chdir", folder, "--", l.dalcy)
+	return append(a, dalcyArgs...)
+}

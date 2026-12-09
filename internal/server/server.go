@@ -1,0 +1,234 @@
+// Package server is dalcy-ui's local HTTP boundary. It listens on loopback only, turns a one-time launch token into a
+// session cookie, checks Host and Origin on every request, requires a JSON body and a CSRF header on writes, sends no
+// CORS headers, and serves files only as artifacts registered to one session.
+//
+// Panics in handlers are not recovered by this package beyond what net/http does.
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"mime"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ErrServerClosed is the controller's error after the Run context was cancelled.
+var ErrServerClosed = errors.New("server: closed")
+
+// App serves the routes of one opened folder. The server calls it only for requests that passed every check.
+type App interface {
+	// StartSession is called once when a browser exchanges the launch token for a session. It must return at once;
+	// long work runs in its own goroutine and stops when s.Context() is done.
+	StartSession(s *Session)
+	// ServeSession answers every request that is not a server route. POST requests reaching it already carried the
+	// same-origin Origin, a JSON content type and the session's CSRF header.
+	ServeSession(w http.ResponseWriter, r *http.Request, s *Session)
+}
+
+// Server serves one folder. It holds only configuration; each Run has its own state.
+type Server struct {
+	folder string
+	app    App
+}
+
+// New returns a server for an absolute folder path. app must not be nil.
+func New(folder string, app App) *Server { return &Server{folder: folder, app: app} }
+
+// Controller is the handle of one running server.
+type Controller struct {
+	done      chan struct{}
+	err       atomic.Pointer[error]
+	addr      string
+	launchURL string
+}
+
+// Done is closed when the server has fully stopped.
+func (c *Controller) Done() <-chan struct{} { return c.done }
+
+// Err is the reason the server stopped: ErrServerClosed after the Run context was cancelled.
+func (c *Controller) Err() error {
+	if p := c.err.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// Wait waits for the server to stop and returns Err.
+func (c *Controller) Wait() error { <-c.done; return c.Err() }
+
+// Addr is the loopback address the server listens on, such as 127.0.0.1:41234.
+func (c *Controller) Addr() string { return c.addr }
+
+// LaunchURL is the URL that starts the one browser session; its token works once.
+func (c *Controller) LaunchURL() string { return c.launchURL }
+
+type instance struct {
+	app    App
+	root   *os.Root
+	port   int
+	token  string
+	cookie string // the session cookie's name; browsers share loopback cookies across ports, so it names the port
+	base   context.Context
+
+	mu       sync.Mutex
+	used     bool
+	sessions map[string]*Session
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b) // crypto/rand.Read never returns an error
+	return hex.EncodeToString(b)
+}
+
+// Run opens the folder, listens on a random loopback port and serves until ctx is cancelled.
+func (s *Server) Run(ctx context.Context) (*Controller, error) {
+	root, err := os.OpenRoot(s.folder)
+	if err != nil {
+		return nil, fmt.Errorf("server: %w", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("server: %w", err)
+	}
+	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
+		sessions: map[string]*Session{}}
+	in.cookie = fmt.Sprintf("dalcy_s_%d", in.port)
+	ctrl := &Controller{done: make(chan struct{}), addr: ln.Addr().String()}
+	ctrl.launchURL = fmt.Sprintf("http://%s/launch?t=%s", ctrl.addr, in.token)
+	srv := &http.Server{Handler: in, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	go func() {
+		defer close(ctrl.done)
+		defer func() { _ = root.Close() }()
+		var err error
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = srv.Shutdown(shutdown)
+			cancel()
+			err = ErrServerClosed
+		case err = <-served:
+		}
+		ctrl.err.Store(&err)
+	}()
+	return ctrl, nil
+}
+
+func (in *instance) hostOK(h string) bool {
+	return h == fmt.Sprintf("127.0.0.1:%d", in.port) || h == fmt.Sprintf("localhost:%d", in.port)
+}
+
+// originOK accepts only the request's own origin: the Host it was sent to, which hostOK already checked.
+func originOK(r *http.Request, o string) bool { return o == "http://"+r.Host }
+
+func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// A page on another name that resolves to 127.0.0.1 sends its own Host: refuse it (DNS rebinding).
+	if !in.hostOK(r.Host) {
+		http.Error(w, "bad host", http.StatusForbidden)
+		return
+	}
+	if o := r.Header.Get("Origin"); o != "" && !originOK(r, o) {
+		http.Error(w, "bad origin", http.StatusForbidden)
+		return
+	}
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		http.Error(w, "cross-site", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/launch" {
+		in.launch(w, r)
+		return
+	}
+	ss := in.session(r)
+	if ss == nil {
+		http.Error(w, "no session", http.StatusUnauthorized)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPost:
+		if !in.writeOK(w, r, ss) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && len(r.URL.Path) > 3 && r.URL.Path[:3] == "/a/":
+		ss.serveArtifact(w, r, r.URL.Path[3:])
+	case r.Method == http.MethodPost && r.URL.Path == "/api/session/end":
+		in.end(ss)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		in.app.ServeSession(w, r, ss)
+	}
+}
+
+// writeOK requires the same-origin Origin header, a JSON body (not a type a cross-site form can send) and the CSRF
+// header.
+func (in *instance) writeOK(w http.ResponseWriter, r *http.Request, ss *Session) bool {
+	if !originOK(r, r.Header.Get("Origin")) {
+		http.Error(w, "origin required", http.StatusForbidden)
+		return false
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		http.Error(w, "json only", http.StatusUnsupportedMediaType)
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Dalcy-CSRF")), []byte(ss.csrf)) != 1 {
+		http.Error(w, "csrf", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func (in *instance) session(r *http.Request) *Session {
+	c, err := r.Cookie(in.cookie)
+	if err != nil {
+		return nil
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.sessions[c.Value]
+}
+
+// launch exchanges the one-time token for a session cookie and redirects to "/", which drops the token from the URL.
+func (in *instance) launch(w http.ResponseWriter, r *http.Request) {
+	in.mu.Lock()
+	if in.used || subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("t")), []byte(in.token)) != 1 {
+		in.mu.Unlock()
+		http.Error(w, "bad token", http.StatusUnauthorized)
+		return
+	}
+	in.used = true
+	ss := newSession(in.base, in.root)
+	in.sessions[ss.id] = ss
+	in.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: in.cookie, Value: ss.id, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode})
+	in.app.StartSession(ss)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// end forgets the session and cancels its context, which stops its event streams and jobs.
+func (in *instance) end(ss *Session) {
+	in.mu.Lock()
+	delete(in.sessions, ss.id)
+	in.mu.Unlock()
+	ss.cancel()
+}
