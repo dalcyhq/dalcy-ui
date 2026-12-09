@@ -54,8 +54,10 @@ type State struct {
 	Requests []*Request `json:"requests"`
 }
 
+// run is one Claude process. in carries the lines for its stdin to the one goroutine that writes them, so a Claude
+// that stops reading never holds the conversation's lock.
 type run struct {
-	in     io.WriteCloser
+	in     chan []byte
 	cancel context.CancelFunc
 }
 
@@ -83,7 +85,11 @@ func (c *conv) notice(text string) {
 
 func (r *run) write(v any) {
 	b, _ := json.Marshal(v)
-	_, _ = r.in.Write(append(b, '\n')) // a closed pipe means the process is gone; its exit is reported by read
+	select {
+	case r.in <- append(b, '\n'):
+	default:
+		r.cancel() // Claude stopped reading its input; read reports the exit
+	}
 }
 
 func (r *run) respond(id string, allow bool, input json.RawMessage, why string) {
@@ -160,14 +166,23 @@ func (c *conv) start() error {
 		_ = os.Remove(cfg.State)
 		return err
 	}
-	r := &run{in: in, cancel: cancel}
+	r := &run{in: make(chan []byte, 64), cancel: cancel}
 	c.run = r
+	go func() {
+		for b := range r.in {
+			if _, err := in.Write(b); err != nil {
+				break
+			}
+		}
+		_ = in.Close()
+	}()
+	go c.watch(ctx, r)
 	go func() {
 		c.read(r, out)
 		err := cmd.Wait()
 		cancel()
 		_ = os.Remove(cfg.State)
-		c.exited(r, err, string(stderr))
+		c.end(r, strings.TrimSpace(fmt.Sprintf("Claude stopped (%v). %s", err, stderr)))
 	}()
 	r.write(map[string]any{"type": "control_request", "request_id": "init-" + rand.Text(),
 		"request": map[string]any{"subtype": "initialize", "hooks": nil}})
@@ -176,16 +191,14 @@ func (c *conv) start() error {
 
 // line is the part of a stream-json line the driver reads.
 type line struct {
-	Type      string
-	Subtype   string
-	SessionID string `json:"session_id"`
-	Tools     []string
-	IsError   bool `json:"is_error"`
-	Result    string
-	HookName  string `json:"hook_name"`
-	Message   struct{ Content json.RawMessage }
-	RequestID string `json:"request_id"`
-	Request   struct {
+	Type, Subtype, Result string
+	SessionID             string `json:"session_id"`
+	Tools                 []string
+	IsError               bool   `json:"is_error"`
+	HookName              string `json:"hook_name"`
+	Message               struct{ Content json.RawMessage }
+	RequestID             string `json:"request_id"`
+	Request               struct {
 		Subtype  string
 		ToolName string `json:"tool_name"`
 		Input    json.RawMessage
@@ -307,18 +320,36 @@ func (c *conv) stop(why string) {
 			q.State = "expired"
 		}
 	}
-	_ = r.in.Close()
+	close(r.in)
 	time.AfterFunc(2*time.Second, r.cancel)
 	c.run, c.st.Status = nil, "stopped"
 	c.notice(why)
 }
 
-// exited records a Claude process that ended by itself; its pending requests expire.
-func (c *conv) exited(r *run, err error, stderr string) {
+// watch stops the run once the chat page was open and then had no event stream at two checks in a row, five seconds
+// apart: the tab was closed. A reload reconnects well within that.
+func (c *conv) watch(ctx context.Context, r *run) {
+	for seen, idle := false, 0; idle < 2; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+		if c.s.Streams("chat") > 0 {
+			seen, idle = true, 0
+		} else if seen {
+			idle++
+		}
+	}
+	c.end(r, "the chat page was closed")
+}
+
+// end stops r if it is still the running Claude, and publishes the state.
+func (c *conv) end(r *run, why string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.run == r {
-		c.stop(strings.TrimSpace(fmt.Sprintf("Claude stopped (%v). %s", err, stderr)))
+		c.stop(why)
 		c.publish()
 	}
 }

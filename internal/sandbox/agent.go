@@ -82,7 +82,8 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 		return nil, release, err
 	}
 	// Without a token file Claude is not signed in, and says so itself.
-	if cred := filepath.Join(claudeDir, ".credentials.json"); !errors.Is(lstat(cred), fs.ErrNotExist) {
+	cred := filepath.Join(claudeDir, ".credentials.json")
+	if _, err := os.Lstat(cred); !errors.Is(err, fs.ErrNotExist) {
 		f, err := openChild(dir, ".credentials.json", false, false)
 		if err := bind("--bind", cred, f, err); err != nil {
 			return nil, release, err
@@ -111,9 +112,4 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
 	return cmd, release, nil
-}
-
-func lstat(p string) error {
-	_, err := os.Lstat(p)
-	return err
 }

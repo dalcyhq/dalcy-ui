@@ -19,14 +19,14 @@ var tools = json.RawMessage(`[{"name": "get_selection", "description": "Return w
 	`card and allows or declines it.", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
 	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}}}}]`)
 
+// request is a JSON-RPC request; encoding/json matches the lower-case keys to these names.
 type request struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
+	ID     json.RawMessage
+	Method string
 	Params struct {
-		ProtocolVersion string          `json:"protocolVersion"`
-		Name            string          `json:"name"`
-		Arguments       json.RawMessage `json:"arguments"`
-	} `json:"params"`
+		ProtocolVersion, Name string
+		Arguments             json.RawMessage
+	}
 }
 
 // Serve answers JSON-RPC lines from in on out until in ends. addr and token come from the environment Claude's MCP
@@ -69,9 +69,6 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, addr, token string)
 
 // call forwards one tool call to /agent/tool/<name> and returns the text the server answered.
 func call(ctx context.Context, addr, token, name string, args json.RawMessage) (string, error) {
-	if len(args) == 0 {
-		args = json.RawMessage("{}")
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/agent/tool/"+name,
 		bytes.NewReader(args))
 	if err != nil {

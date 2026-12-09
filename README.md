@@ -29,7 +29,8 @@ token file, its session folder for this folder under `~/.claude/projects/` and a
 for each run. It has the host network. Its only other tools are dalcy-ui's `get_selection` and `propose_plan`, reached
 through `dalcy-ui mcp`, a bridge that calls the server with a token of the browser session. dalcy-ui answers
 `get_selection` at once, shows `propose_plan` to the user, and refuses any other tool. When Claude reports another
-tool list than that, dalcy-ui stops it. Sign in to Claude in a terminal
+tool list than that, dalcy-ui stops it. Closing the chat tab stops Claude within about ten seconds; a plan
+still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
 
 ## Requirements

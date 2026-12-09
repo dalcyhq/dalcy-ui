@@ -116,8 +116,8 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, _ *server.Sessi
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
 			return
 		}
-		_, _ = fmt.Fprintf(w, "The user allowed the plan of %d op(s) at revision %q. This dalcy-ui build makes no "+
-			"plans yet, so the project did not change.", len(plan.Ops), plan.Revision)
+		_, _ = fmt.Fprintf(w, "dalcy-ui does not build plans yet: the plan of %d op(s) at revision %q was not run, "+
+			"and the project did not change.", len(plan.Ops), plan.Revision)
 	default:
 		http.NotFound(w, r)
 	}

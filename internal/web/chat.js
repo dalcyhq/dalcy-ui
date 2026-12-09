@@ -75,7 +75,7 @@ $("form").addEventListener("submit", (e) => {
 });
 $("restart").addEventListener("click", () => post("/api/chat/restart", {}));
 
-const events = new EventSource("/api/events");
+const events = new EventSource("/api/events?page=chat");
 events.addEventListener("chat", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
 events.addEventListener("error", () => {
