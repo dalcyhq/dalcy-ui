@@ -48,13 +48,14 @@ neither saves nor resumes conversations and the drawer says why. The next dalcy-
 Start new and sends nothing until the user picks; Resume shows the saved messages and continues the conversation with
 `claude --resume`.
 
-A message carries the chips of the timeline's selection at the moment it is sent, which are the chips the drawer
-and the command bar show; a right-click on a clip selects it before "Ask about this" keeps its chip. The menu and
-the bar close when the revision changes, and dalcy-ui refuses a message whose chips are from another revision. Each
-try of a send, with the CSRF value and the page token it may need, waits up to 10 seconds for dalcy-ui's answer; it is
-sent again, with the same number, at most twice, and the drawer then says whether dalcy-ui refused it or never
-answered. When the page cannot get its CSRF value or token in time, or a send runs out of tries, its controls stay
-on, and the next click or message tries again from the start.
+A message carries the chips of the timeline's selection at the moment it is sent, which are the chips the drawer and
+the command bar show; a right-click on a clip selects it before "Ask about this" keeps its chip. The menu and the bar
+close when the revision changes, and dalcy-ui refuses a message whose chips are from another revision. Each try of a
+send, with the CSRF value and the page token it may need, waits up to 10 seconds for dalcy-ui's answer; it is sent
+again, with the same number, at most twice, and the drawer then says whether dalcy-ui refused it or never answered. A
+request that dalcy-ui refuses because the page's CSRF value or token is no longer valid is sent again once the page
+has a new one. When the page cannot get them in time, or a send runs out of tries, the page stops asking by itself,
+and the next click, key or form submit anywhere on the page gets them again and sends its request.
 
 ## Run
 

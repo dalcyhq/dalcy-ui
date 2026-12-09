@@ -89,10 +89,8 @@ async function loadChat() {
   controls();
 }
 
-// chatWrite runs write, a write of the drawer on a click that also retries after a failure, and shows dalcy-ui's
-// refusal, if any.
+// chatWrite runs write, a write of the drawer, and shows dalcy-ui's refusal, if any.
 async function chatWrite(write) {
-  move("retry");
   try {
     const r = await write();
     if (!refused(r) && !r.ok) note(await r.text());
@@ -105,12 +103,11 @@ async function chatWrite(write) {
 // project has another revision by then. Each attempt runs under the page's one deadline (timed), which covers the
 // CSRF value, the page token, the request and its answer. A message lost on the way, refused while the page sets
 // itself up again, or not answered in time is sent again with the same number, so it starts one turn at most. The
-// send is the page's sending state (move): it starts from idle, or from failed as the retry with new tries, and one
-// finally ends it, sent or failed, whatever step stalled.
+// send is the page's sending state (move): it starts from idle, with new tries, and one finally ends it, sent or
+// failed, whatever step stalled.
 async function sendChat(text, field) {
-  move("retry");
   move("send");
-  if (tl.link !== "sending") return; // the page is renewing; the controls are off until it ends
+  if (tl.link !== "sending") return; // never two sends at once
   const sel = selected(), body = { text, revision: sel.revision, chips: sel.chips.map((ch) => ch.text), seq: ids.next() };
   let [end, sent] = ["dalcy-ui did not take the message; send it again.", false];
   try {

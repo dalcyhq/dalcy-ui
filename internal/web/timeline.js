@@ -338,17 +338,27 @@ const tl = {
 // LINK is the page's one state machine for what it waits on from dalcy-ui, held in tl.link and changed only by move:
 // idle; sending, a chat message on its way; renewing, the page getting its CSRF value or token; failed, that or a send
 // ran out of time or tries. A step that waits always ends under the page's deadline, so sending and renewing always
-// end, and failed leaves the controls on: from failed only a click (retry) leads on, and it starts with new tries. An
-// event the table does not list for the state changes nothing.
+// end, and failed leaves the controls on. Only the user's input leads out of failed (retry, see input), so every kind
+// of request it starts renews and is sent with new tries. An event the table does not list for the state changes
+// nothing.
 const LINK = {
   idle: { send: "sending", renew: "renewing" },
   sending: { sent: "idle", sendFailed: "failed" },
-  renewing: { renewed: "idle", renewalFailed: "failed" },
+  renewing: { send: "sending", renewed: "idle", renewalFailed: "failed" }, // a send shares the renewal
   failed: { retry: "idle" },
 };
 function move(event) {
   tl.link = LINK[tl.link][event] || tl.link;
   controls();
+}
+
+// input is the one way out of failed: start() runs it before any click, key or form submit of the user reaches its
+// control, whichever kind of request that control starts, and it renews what the page lacks at once, so a control that
+// needs the project comes back on too. Requests the page retries by itself never leave failed.
+function input() {
+  if (tl.link !== "failed") return;
+  move("retry");
+  if (!tl.csrf || !tl.project || !tl.token) renew().catch(() => {});
 }
 
 function $(id) { return document.getElementById(id); }
@@ -385,7 +395,7 @@ function showProject(p) {
 // stays shown, disabled, with the reason as its title.
 function controls() {
   const p = tl.project, ready = p && p.state === "ready";
-  const loading = tl.link === "failed" ? "dalcy-ui did not answer; send a message or reload the page to try again." :
+  const loading = tl.link === "failed" ? "dalcy-ui did not answer; click anywhere on the page to try again." :
     "The page is still loading.";
   const ask = tl.stale ? "This page is out of date; reload it to work here." :
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
@@ -436,7 +446,8 @@ function renew() {
   return tl.renewal ??= (async () => {
     move("renew");
     try {
-      await (tl.csrf && tl.project ? pageToken() : loadProject()); // the first load may have failed
+      if (tl.csrf && tl.project) await pageToken().catch((err) => { if (tl.csrf) throw err; }); // a 403 drops it
+      if (!tl.csrf || !tl.project) await loadProject(); // the CSRF value and project, and then the token
       if (!tl.csrf || !tl.token) throw new Error("dalcy-ui did not give the page its CSRF value and token.");
       move("renewed");
       return tl.token;
@@ -534,19 +545,22 @@ function outOfDate() {
 }
 
 // post sends a request that changes dalcy-ui's state, with the page's token, renewing the token or CSRF value first
-// when the page lacks one. Every POST of the page but the token request itself goes through it.
+// when the page lacks one. A refusal of the page (see refused) renews what was refused, and the request is sent again,
+// at most twice (the CSRF value, then the token), so a click of any kind reaches dalcy-ui once the page has what it
+// needs. Every POST of the page but the token request itself goes through it.
 async function post(path, body, signal) {
-  const token = tl.csrf && tl.token ? tl.token : await renew();
-  return fetch(path, {
-    method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
-    headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
-  });
+  for (let n = 0; ; n++) {
+    const token = tl.csrf && tl.token ? tl.token : await renew();
+    const r = await fetch(path, {
+      method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
+      headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
+    });
+    if (n === 2 || !refused(r) || tl.stale) return r; // a later page took over: never sent again
+  }
 }
 
 // newEdit asks dalcy-ui to run dalcy init. Whatever happens, New edit is set from the state again at the end.
 async function newEdit() {
-  move("retry");
-  if (tl.link === "renewing") return; // New edit is off until the page has its CSRF value and token
   tl.busy = true;
   controls();
   const status = $("timeline-status");
@@ -758,12 +772,13 @@ function onKey(e) {
 }
 
 function start() {
+  for (const type of ["click", "keydown", "submit"]) document.addEventListener(type, input, true);
   tl.thumbs = new Thumbs(() => draw(), THUMB);
   tl.send = T.sender(async (body, seq, signal) => {
     if (!tl.stale) await answer(await post("/api/selection", { ...JSON.parse(body), seq }, signal));
   }, 250, setTimeout, clearTimeout, (err) => {
     $("selection-status").textContent = err ? "The selection did not reach dalcy-ui; retrying. " + err : "";
-  }, 5000, ids.next);
+  }, WAIT_MS, ids.next);
   const canvas = $("timeline");
   canvas.addEventListener("click", (e) => {
     const r = canvas.getBoundingClientRect();

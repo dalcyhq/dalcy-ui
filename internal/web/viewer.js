@@ -368,7 +368,7 @@ function viewerSender(set) {
   return T.sender(async (body, seq, signal) => {
     if (!tl.stale) await answer(await post("/api/view", { ...JSON.parse(body), seq }, signal));
   }, 250, setTimeout, clearTimeout, (err) => { set(err ? "the request did not reach dalcy-ui; retrying. " + err : ""); },
-  5000, ids.next);
+  WAIT_MS, ids.next);
 }
 
 function startViewer() {
