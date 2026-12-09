@@ -1,0 +1,25 @@
+# Scratch output and local worktrees
+.tmp/
+.worktrees/
+
+# Build output
+/dalcy-ui
+/bin/
+/dist/
+
+# dalcy working files and media
+.dalcy/
+*.mp4
+*.mov
+*.mkv
+*.wav
+
+# Editor and OS files
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Tests live in dalcyhq/dalcy-ui-test and are overlaid; see docs/testing.md
+*_test.go
+testdata/

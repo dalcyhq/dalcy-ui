@@ -1,0 +1,38 @@
+name: Check out private tests
+description: Overlay the pinned dalcy-ui test suite onto this checkout
+inputs:
+  app-id:
+    required: true
+    description: GitHub App ID
+  private-key:
+    required: true
+    description: GitHub App private key
+runs:
+  using: composite
+  steps:
+    - name: Refuse private tests for fork pull requests
+      if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
+      shell: bash
+      run: |
+        echo '::error::Private tests are unavailable for pull requests from forks.'
+        exit 1
+    - id: revision
+      shell: bash
+      run: echo "ref=$(cat .github/private-tests-ref)" >> "$GITHUB_OUTPUT"
+    - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+      id: token
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: dalcyhq
+        repositories: dalcy-ui-test
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: dalcyhq/dalcy-ui-test
+        ref: ${{ steps.revision.outputs.ref }}
+        token: ${{ steps.token.outputs.token }}
+        persist-credentials: false
+        path: .private-tests
+    - shell: bash
+      working-directory: ${{ github.workspace }}
+      run: git -C .private-tests archive HEAD | tar -x --exclude=README.md
