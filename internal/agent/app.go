@@ -1,0 +1,124 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"sync"
+
+	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
+	"github.com/dalcyhq/dalcy-ui/internal/server"
+)
+
+// Sandbox starts a program in the agent profile; *sandbox.Launcher is one.
+type Sandbox interface {
+	AgentCommand(ctx context.Context, cfg sandbox.AgentConfig, folder string, args ...string) (*exec.Cmd, func(),
+		error)
+}
+
+// Config is what the driver launches.
+type Config struct {
+	Folder  string              // the opened folder, absolute
+	Sandbox sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
+	Model   string              // passed as --model when set
+}
+
+// App serves the chat page and the agent's tools, and passes every other request to the next app.
+type App struct {
+	cfg  Config
+	box  Sandbox
+	next server.App
+
+	mu    sync.Mutex
+	convs map[*server.Session]*conv
+}
+
+// New returns the chat app. box and next must not be nil.
+func New(cfg Config, box Sandbox, next server.App) *App {
+	return &App{cfg: cfg, box: box, next: next, convs: map[*server.Session]*conv{}}
+}
+
+// StartSession makes the session's conversation and stops its Claude when the session ends.
+func (a *App) StartSession(s *server.Session) {
+	c := &conv{app: a, s: s, st: State{Status: "idle", Messages: []Message{}, Requests: []*Request{}}}
+	a.mu.Lock()
+	a.convs[s] = c
+	a.mu.Unlock()
+	go func() {
+		<-s.Context().Done()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.ended = true
+		c.stop("the session ended")
+	}()
+	a.next.StartSession(s)
+}
+
+// ServeSession serves the chat routes. The page itself comes from the next app with the other web files.
+func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Session) {
+	a.mu.Lock()
+	c := a.convs[s]
+	a.mu.Unlock()
+	var body struct {
+		Text  string `json:"text"`
+		ID    string `json:"id"`
+		Allow bool   `json:"allow"`
+	}
+	if r.Method == http.MethodPost && json.NewDecoder(r.Body).Decode(&body) != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	code, msg := http.StatusNoContent, ""
+	switch r.Method + " " + r.URL.Path {
+	case "GET /api/chat":
+		c.mu.Lock()
+		b, _ := json.Marshal(c.st) // State always marshals
+		c.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Dalcy-CSRF", s.CSRF()) // the page's writes carry it; other origins cannot read it
+		_, _ = w.Write(b)
+		return
+	case "POST /api/chat/send":
+		code, msg = c.send(body.Text)
+	case "POST /api/chat/answer":
+		code, msg = c.answer(body.ID, body.Allow)
+	case "POST /api/chat/restart":
+		c.mu.Lock()
+		c.stop("Claude was restarted; the next message resumes the conversation")
+		c.publish()
+		c.mu.Unlock()
+	default:
+		a.next.ServeSession(w, r, s)
+		return
+	}
+	if code != http.StatusNoContent {
+		http.Error(w, msg, code)
+		return
+	}
+	w.WriteHeader(code)
+}
+
+// ServeAgent answers the MCP bridge's tool calls. Both tools are stubs until the timeline and plans exist.
+func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, _ *server.Session) {
+	switch r.URL.Path {
+	case "/agent/tool/get_selection":
+		_, _ = fmt.Fprint(w, `{"revision": "stub", "coordinate": "base", "clip": {"id": "clip-1"}, `+
+			`"frames": [0, 24], "playhead": 12}`)
+	case "/agent/tool/propose_plan":
+		var plan struct {
+			Revision string            `json:"revision"`
+			Ops      []json.RawMessage `json:"ops"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
+			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "The user allowed the plan of %d op(s) at revision %q. This dalcy-ui build makes no "+
+			"plans yet, so the project did not change.", len(plan.Ops), plan.Revision)
+	default:
+		http.NotFound(w, r)
+	}
+}

@@ -13,6 +13,18 @@ The sandbox and media tests run real programs: `bwrap` (bubblewrap), `ffmpeg` an
 go install "github.com/dalcyhq/dalcy/cmd/dalcy@$(cat .github/dalcy-ref)"
 ```
 
+The agent tests run a fake `claude` (the test binary itself) in the real sandbox, so they need `bwrap` but no
+Claude login.
+
+## Run the live acceptance run
+
+Tests behind the `live` build tag drive the installed, signed-in `claude` in the sandbox with `--model haiku`. They
+cost model calls, so CI does not run them. Run them on Linux or WSL after the overlay below:
+
+```sh
+go test -tags live -run Live -v ./internal/agent
+```
+
 ## Run the tests locally
 
 `.github/private-tests-ref` pins the dalcy-ui-test revision that CI uses.

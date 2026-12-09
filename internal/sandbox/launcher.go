@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 )
 
 // Profile names what a sandboxed dalcy command may write.
@@ -88,7 +89,7 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	mounts := []string{}
 	switch p {
 	case DalcyRead:
-		work, err := openChildDir(root, ".dalcy", true)
+		work, err := openChild(root, ".dalcy", true, true)
 		if err != nil {
 			return Result{}, err
 		}
@@ -100,7 +101,15 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	default:
 		return Result{}, errors.New("sandbox: unknown profile")
 	}
-	cmd := exec.CommandContext(ctx, l.bwrap, l.args(mounts, folder, args)...)
+	for _, prog := range []string{l.dalcy, l.ffmpeg, l.ffprobe} {
+		if prog != "" {
+			mounts = append([]string{"--ro-bind", prog, prog}, mounts...)
+		}
+	}
+	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
+		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
+	b := box{home: sandboxHome, mounts: mounts, env: env}
+	cmd := exec.CommandContext(ctx, l.bwrap, b.args(folder, append([]string{l.dalcy}, args...))...)
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
 	var stdout, stderr bytes.Buffer
@@ -126,7 +135,7 @@ func CheckFolder(folder string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	work, err := openChildDir(root, ".dalcy", true)
+	work, err := openChild(root, ".dalcy", true, true)
 	if err != nil {
 		return err
 	}
@@ -136,26 +145,32 @@ func CheckFolder(folder string) error {
 // fdPath names the i-th of cmd.ExtraFiles as bubblewrap sees it: extra files start at descriptor 3.
 func fdPath(i int) string { return fmt.Sprintf("/proc/self/fd/%d", 3+i) }
 
-func (l *Launcher) args(mounts []string, folder string, dalcyArgs []string) []string {
-	a := []string{"--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
-		"--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+// box is one sandbox: an empty read-only home, the /etc entries beyond the common ones, the mounts after /usr, /tmp
+// and the home, the whole environment, and whether it shares the host network.
+type box struct {
+	home   string
+	etc    []string
+	mounts []string
+	env    [][2]string
+	net    bool
+}
+
+func (b box) args(folder string, cmd []string) []string {
+	a := []string{"--die-with-parent", "--new-session", "--unshare-all", "--clearenv"}
+	if b.net {
+		a = append(a, "--share-net")
+	}
+	a = append(a, "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
 		"--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin",
-		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", sandboxHome}
-	for _, e := range etcEntries {
+		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", b.home)
+	for _, e := range slices.Concat(etcEntries, b.etc) {
 		a = append(a, "--ro-bind-try", e, e)
 	}
-	for _, prog := range []string{l.dalcy, l.ffmpeg, l.ffprobe} {
-		if prog != "" {
-			a = append(a, "--ro-bind", prog, prog)
-		}
-	}
-	a = append(a, mounts...)
-	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
-		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
-	for _, kv := range env {
+	a = append(a, b.mounts...)
+	for _, kv := range b.env {
 		a = append(a, "--setenv", kv[0], kv[1])
 	}
-	// The sandbox's own root and home become read-only; /tmp and the folder's mounts keep their modes.
-	a = append(a, "--remount-ro", sandboxHome, "--remount-ro", "/", "--chdir", folder, "--", l.dalcy)
-	return append(a, dalcyArgs...)
+	// The sandbox's own root and home become read-only; /tmp and the mounts keep their modes.
+	a = append(a, "--remount-ro", b.home, "--remount-ro", "/", "--chdir", folder, "--")
+	return append(a, cmd...)
 }

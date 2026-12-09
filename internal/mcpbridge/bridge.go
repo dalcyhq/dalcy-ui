@@ -1,0 +1,92 @@
+// Package mcpbridge is `dalcy-ui mcp`: the stdio MCP server that Claude starts inside its sandbox. It offers dalcy-ui's
+// tools and forwards each call to the server's /agent/ routes with the session's bearer token. It reads no files.
+package mcpbridge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+)
+
+// tools are the tools Claude sees, as mcp__dalcy__<name>.
+var tools = json.RawMessage(`[{"name": "get_selection", "description": "Return what the user has selected in the ` +
+	`dalcy-ui timeline.", "inputSchema": {"type": "object", "properties": {}}}, {"name": "propose_plan", ` +
+	`"description": "Propose dalcy ops (range.cut, layer.add) at a project revision. The user sees the plan as a ` +
+	`card and allows or declines it.", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
+	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}}}}]`)
+
+type request struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params struct {
+		ProtocolVersion string          `json:"protocolVersion"`
+		Name            string          `json:"name"`
+		Arguments       json.RawMessage `json:"arguments"`
+	} `json:"params"`
+}
+
+// Serve answers JSON-RPC lines from in on out until in ends. addr and token come from the environment Claude's MCP
+// configuration sets.
+func Serve(ctx context.Context, in io.Reader, out io.Writer, addr, token string) error {
+	sc := bufio.NewScanner(in)
+	sc.Buffer(nil, 1<<20)
+	enc := json.NewEncoder(out)
+	for sc.Scan() {
+		var req request
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil || req.ID == nil {
+			continue // a notification needs no answer
+		}
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": req.Params.ProtocolVersion,
+				"capabilities": map[string]any{"tools": map[string]any{}},
+				"serverInfo":   map[string]any{"name": "dalcy-ui", "version": "0"}}
+		case "tools/list":
+			resp["result"] = map[string]any{"tools": tools}
+		case "tools/call":
+			text, err := call(ctx, addr, token, req.Params.Name, req.Params.Arguments)
+			if err != nil {
+				text = err.Error()
+			}
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": text}},
+				"isError": err != nil}
+		case "ping":
+			resp["result"] = map[string]any{}
+		default:
+			resp["error"] = map[string]any{"code": -32601, "message": "unknown method " + req.Method}
+		}
+		if err := enc.Encode(resp); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+// call forwards one tool call to /agent/tool/<name> and returns the text the server answered.
+func call(ctx context.Context, addr, token, name string, args json.RawMessage) (string, error) {
+	if len(args) == 0 {
+		args = json.RawMessage("{}")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/agent/tool/"+name,
+		bytes.NewReader(args))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("dalcy-ui is not reachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("dalcy-ui refused %s: %s", name, bytes.TrimSpace(b))
+	}
+	return string(b), err
+}

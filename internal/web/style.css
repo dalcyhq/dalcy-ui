@@ -39,3 +39,12 @@ dialog button { font-size: 20px; background: none; border: 0; color: var(--text)
   header, main { padding-left: 16px; padding-right: 16px; }
   .file { grid-template-columns: 1fr; }
 }
+.chat { max-width: 860px; }
+#log, #requests { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.msg { white-space: pre-wrap; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
+.msg.user { border-color: var(--text); }
+.msg.tool, .msg.notice { color: var(--muted); font-size: 13px; }
+.card { margin-top: 8px; padding: 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
+.card h2 { margin: 0 0 6px; font-size: 15px; }
+.card pre { overflow-x: auto; font-size: 12px; }
+#form textarea { width: 100%; margin-top: 12px; font: inherit; }
