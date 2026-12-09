@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,7 +120,10 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
 		sessions: map[string]*Session{}}
 	ctrl := &Controller{done: make(chan struct{})}
-	in.hosts, in.dial, ctrl.launchURL, _ = b.hosts(strconv.Itoa(in.port), in.token) // parse checked the URL's host
+	if in.hosts, in.dial, ctrl.launchURL, err = b.hosts(strconv.Itoa(in.port), in.token); err != nil {
+		_, _ = ln.Close(), root.Close()
+		return nil, fmt.Errorf("server: %w", err)
+	}
 	ctrl.addr = in.dial
 	in.cookie = fmt.Sprintf("dalcy_s_%d", in.port)
 	srv := &http.Server{Handler: in, ReadHeaderTimeout: 10 * time.Second,
@@ -294,9 +298,9 @@ const (
 	DefaultAddr   = "127.0.0.1:0" // the listen address when none is given: a random port on loopback
 	maxAllowHosts = 16            // the most --allow-host names
 	maxHostName   = 253           // the longest DNS name
-	maxLabel      = 63            // the longest DNS label
-	nameChars     = "abcdefghijklmnopqrstuvwxyz0123456789-"
 )
+
+var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`) // labels of 1 to 63
 
 // Listen is where the server listens and which extra Host names it accepts.
 type Listen struct {
@@ -316,8 +320,8 @@ type bound struct {
 func (l Listen) parse() (bound, error) {
 	b := bound{addr: cmp.Or(l.Addr, DefaultAddr), ip: netip.IPv4Unspecified()}
 	host, port, err := net.SplitHostPort(b.addr)
-	if _, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil {
-		return bound{}, fmt.Errorf("--listen %q: want ip:port", b.addr)
+	if pn, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil || strconv.FormatUint(pn, 10) != port {
+		return bound{}, fmt.Errorf("--listen %q: want ip:port, the port in plain decimal", b.addr)
 	}
 	if b.ip, err = netip.ParseAddr(cmp.Or(host, "0.0.0.0")); err != nil || b.ip.Is4In6() {
 		return bound{}, fmt.Errorf("--listen %q: the host must be an IP address", b.addr)
@@ -326,11 +330,7 @@ func (l Listen) parse() (bound, error) {
 		return bound{}, fmt.Errorf("--allow-host: at most %d names", maxAllowHosts)
 	}
 	for _, h := range l.AllowHosts { // a browser keeps these as written; a last label like 0x7f or 1 would be IPv4
-		labels := strings.Split(h, ".")
-		ok := len(h) <= maxHostName && strings.IndexAny(labels[len(labels)-1], nameChars[:26]) == 0
-		for _, n := range labels {
-			ok = ok && n != "" && len(n) <= maxLabel && n[0] != '-' && n[len(n)-1] != '-' && strings.Trim(n, nameChars) == ""
-		}
+		ok := len(h) <= maxHostName && hostName.MatchString(h) && !strings.Contains("."+h, ".xn--")
 		if ip, err := netip.ParseAddr(h); err == nil {
 			ok = ip.String() == h && ip.Zone() == "" && !ip.Is4In6() && !ip.IsUnspecified()
 		}
