@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // artifactTypes are the only file types the browser receives, with the type sent for each. It is never sniffed.
@@ -63,9 +64,9 @@ func (s *Session) Register(rel string) (string, error) {
 }
 
 // open opens rel through the folder's os.Root at request time, so a file replaced by a symlink that leaves the folder
-// after registration is refused too.
+// after registration is refused too. O_NONBLOCK keeps a named pipe from blocking the open; the type check follows.
 func (s *Session) open(rel string) (*os.File, os.FileInfo, error) {
-	f, err := s.root.Open(rel)
+	f, err := s.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("server: %w", err)
 	}

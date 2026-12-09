@@ -36,11 +36,15 @@ type Config struct {
 
 // Launcher runs dalcy commands in a profile. It holds only resolved program paths and may be shared by goroutines.
 type Launcher struct {
-	bwrap, dalcy, ffmpeg, ffprobe, home string
+	bwrap, dalcy, ffmpeg, ffprobe string
 }
 
+// sandboxHome is HOME inside the sandbox: an empty read-only directory at a path of its own, so a folder anywhere on
+// the host (the user's home included) keeps its own mount.
+const sandboxHome = "/run/dalcy-ui-home"
+
 // Result is what a finished command printed and its exit status. A non-zero exit is not an error: dalcy reports its
-// diagnostics as JSON on stdout.
+// diagnostics as JSON on stderr.
 type Result struct {
 	Stdout, Stderr []byte
 	ExitCode       int
@@ -62,11 +66,6 @@ func New(cfg Config) (*Launcher, error) {
 	if probe := filepath.Join(filepath.Dir(l.ffmpeg), "ffprobe"); fileExists(probe) {
 		l.ffprobe = probe
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: %w", err)
-	}
-	l.home = home
 	return l, nil
 }
 
@@ -126,7 +125,7 @@ func (l *Launcher) args(mounts []string, folder string, dalcyArgs []string) []st
 	a := []string{"--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
 		"--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
 		"--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin",
-		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", l.home}
+		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", sandboxHome}
 	for _, e := range etcEntries {
 		a = append(a, "--ro-bind-try", e, e)
 	}
@@ -136,11 +135,12 @@ func (l *Launcher) args(mounts []string, folder string, dalcyArgs []string) []st
 		}
 	}
 	a = append(a, mounts...)
-	env := [][2]string{{"HOME", l.home}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
+	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
 		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
 	for _, kv := range env {
 		a = append(a, "--setenv", kv[0], kv[1])
 	}
-	a = append(a, "--remount-ro", l.home, "--chdir", folder, "--", l.dalcy)
+	// The sandbox's own root and home become read-only; /tmp and the folder's mounts keep their modes.
+	a = append(a, "--remount-ro", sandboxHome, "--remount-ro", "/", "--chdir", folder, "--", l.dalcy)
 	return append(a, dalcyArgs...)
 }

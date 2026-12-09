@@ -24,8 +24,6 @@ import (
 // ErrServerClosed is the controller's error after the Run context was cancelled.
 var ErrServerClosed = errors.New("server: closed")
 
-const cookieName = "dalcy_s"
-
 // App serves the routes of one opened folder. The server calls it only for requests that passed every check.
 type App interface {
 	// StartSession is called once when a browser exchanges the launch token for a session. It must return at once;
@@ -74,11 +72,12 @@ func (c *Controller) Addr() string { return c.addr }
 func (c *Controller) LaunchURL() string { return c.launchURL }
 
 type instance struct {
-	app   App
-	root  *os.Root
-	port  int
-	token string
-	base  context.Context
+	app    App
+	root   *os.Root
+	port   int
+	token  string
+	cookie string // the session cookie's name; browsers share loopback cookies across ports, so it names the port
+	base   context.Context
 
 	mu       sync.Mutex
 	used     bool
@@ -104,6 +103,7 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	}
 	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
 		sessions: map[string]*Session{}}
+	in.cookie = fmt.Sprintf("dalcy_s_%d", in.port)
 	ctrl := &Controller{done: make(chan struct{}), addr: ln.Addr().String()}
 	ctrl.launchURL = fmt.Sprintf("http://%s/launch?t=%s", ctrl.addr, in.token)
 	srv := &http.Server{Handler: in, ReadHeaderTimeout: 10 * time.Second,
@@ -131,9 +131,8 @@ func (in *instance) hostOK(h string) bool {
 	return h == fmt.Sprintf("127.0.0.1:%d", in.port) || h == fmt.Sprintf("localhost:%d", in.port)
 }
 
-func (in *instance) originOK(o string) bool {
-	return o == fmt.Sprintf("http://127.0.0.1:%d", in.port) || o == fmt.Sprintf("http://localhost:%d", in.port)
-}
+// originOK accepts only the request's own origin: the Host it was sent to, which hostOK already checked.
+func originOK(r *http.Request, o string) bool { return o == "http://"+r.Host }
 
 func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A page on another name that resolves to 127.0.0.1 sends its own Host: refuse it (DNS rebinding).
@@ -141,7 +140,7 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad host", http.StatusForbidden)
 		return
 	}
-	if o := r.Header.Get("Origin"); o != "" && !in.originOK(o) {
+	if o := r.Header.Get("Origin"); o != "" && !originOK(r, o) {
 		http.Error(w, "bad origin", http.StatusForbidden)
 		return
 	}
@@ -183,7 +182,7 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // writeOK requires the same-origin Origin header, a JSON body (not a type a cross-site form can send) and the CSRF
 // header.
 func (in *instance) writeOK(w http.ResponseWriter, r *http.Request, ss *Session) bool {
-	if !in.originOK(r.Header.Get("Origin")) {
+	if !originOK(r, r.Header.Get("Origin")) {
 		http.Error(w, "origin required", http.StatusForbidden)
 		return false
 	}
@@ -199,7 +198,7 @@ func (in *instance) writeOK(w http.ResponseWriter, r *http.Request, ss *Session)
 }
 
 func (in *instance) session(r *http.Request) *Session {
-	c, err := r.Cookie(cookieName)
+	c, err := r.Cookie(in.cookie)
 	if err != nil {
 		return nil
 	}
@@ -220,7 +219,7 @@ func (in *instance) launch(w http.ResponseWriter, r *http.Request) {
 	ss := newSession(in.base, in.root)
 	in.sessions[ss.id] = ss
 	in.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: ss.id, Path: "/", HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: in.cookie, Value: ss.id, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode})
 	in.app.StartSession(ss)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
