@@ -11,6 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Profile names what a sandboxed dalcy command may write.
@@ -77,8 +80,9 @@ func fileExists(p string) bool {
 
 // Run checks the folder's mount sources and runs dalcy with args in profile, with the folder as working directory.
 // It returns a *RefusedError, before any process starts, when the folder path holds a symlink, a "." or ".." part, or
-// (for DalcyRead) a .dalcy that is a symlink, not a directory or owned by another user. Cancelling ctx kills the
-// sandbox and every process in it.
+// (for DalcyRead) a .dalcy that is a symlink, not a directory or owned by another user. It also returns one, after the
+// sandbox started but before dalcy did, when a mount is not the folder or .dalcy it checked (see mountCheck).
+// Cancelling ctx kills the sandbox and every process in it.
 func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...string) (Result, error) {
 	root, err := openDir(folder)
 	if err != nil {
@@ -101,6 +105,10 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	default:
 		return Result{}, errors.New("sandbox: unknown profile")
 	}
+	checks, err := identities(files, folder, filepath.Join(folder, ".dalcy"))
+	if err != nil {
+		return Result{}, err
+	}
 	for _, prog := range []string{l.dalcy, l.ffmpeg, l.ffprobe} {
 		if prog != "" {
 			mounts = append([]string{"--ro-bind", prog, prog}, mounts...)
@@ -108,7 +116,7 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	}
 	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
 		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
-	b := box{home: sandboxHome, mounts: mounts, env: env}
+	b := box{home: sandboxHome, mounts: mounts, env: env, checks: checks}
 	cmd := exec.CommandContext(ctx, l.bwrap, b.args(folder, append([]string{l.dalcy}, args...))...)
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
@@ -119,12 +127,53 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && ctx.Err() == nil {
 		res.ExitCode = exit.ExitCode()
-		return res, nil
+		return res, mountRefusal(res.ExitCode, res.Stderr)
 	}
 	if err != nil {
 		return res, fmt.Errorf("sandbox: run dalcy: %w", err)
 	}
 	return res, nil
+}
+
+// refusedMount is the exit status mountCheck exits with, after it printed refusedPrefix and the mount point.
+const refusedMount, refusedPrefix = 125, "dalcy-ui: refused mount "
+
+// mountCheck runs first in every sandbox, as `sh -c`. Its arguments are pairs of a mount point and the device and
+// inode dalcy-ui checked for the descriptor mounted there, then "--" and the command. bubblewrap mounts a descriptor
+// by its path name, which can lead somewhere else by the time it mounts, so the script compares what is mounted and
+// refuses to start the command when it differs. Mounts do not change after this point.
+const mountCheck = `while [ "$1" != -- ]; do
+  if [ "$(/usr/bin/stat -c %d:%i -- "$1" 2>/dev/null)" != "$2" ]; then
+    printf '` + refusedPrefix + `%s\n' "$1" >&2; exit 125
+  fi
+  shift 2
+done
+shift; exec "$@"`
+
+// identities pairs each mount point with the device and inode of the descriptor mounted there, for mountCheck.
+func identities(files []*os.File, points ...string) ([]string, error) {
+	var out []string
+	for i, f := range files {
+		var st unix.Stat_t
+		if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+			return nil, refuse(points[i], err.Error())
+		}
+		out = append(out, points[i], fmt.Sprintf("%d:%d", st.Dev, st.Ino))
+	}
+	return out, nil
+}
+
+// mountRefusal returns the *RefusedError for a run that mountCheck stopped, an error for one that bubblewrap itself
+// failed before the command started, or nil.
+func mountRefusal(code int, stderr []byte) error {
+	line, _, _ := strings.Cut(string(stderr), "\n")
+	switch {
+	case code == refusedMount && strings.HasPrefix(line, refusedPrefix):
+		return refuse(strings.TrimPrefix(line, refusedPrefix), "what was mounted there is not what dalcy-ui checked")
+	case strings.HasPrefix(line, "bwrap: "):
+		return fmt.Errorf("sandbox: %s", line)
+	}
+	return nil
 }
 
 // CheckFolder makes the mount-source checks of a DalcyRead run without starting a process, creating .dalcy when it is
@@ -153,6 +202,7 @@ type box struct {
 	mounts []string
 	env    [][2]string
 	net    bool
+	checks []string // mount points and the identities mountCheck compares
 }
 
 func (b box) args(folder string, cmd []string) []string {
@@ -172,5 +222,8 @@ func (b box) args(folder string, cmd []string) []string {
 	}
 	// The sandbox's own root and home become read-only; /tmp and the mounts keep their modes.
 	a = append(a, "--remount-ro", b.home, "--remount-ro", "/", "--chdir", folder, "--")
+	if len(b.checks) > 0 {
+		a = append(append(append(a, "/usr/bin/sh", "-c", mountCheck, "sh"), b.checks...), "--")
+	}
 	return append(a, cmd...)
 }

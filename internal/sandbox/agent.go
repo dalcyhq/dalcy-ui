@@ -41,7 +41,7 @@ func SessionDir(folder string) string {
 func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder string, args ...string) (*exec.Cmd,
 	func(), error) {
 	var files []*os.File
-	var mounts []string
+	var mounts, points []string
 	release := func() {
 		for _, f := range files {
 			_ = f.Close()
@@ -52,7 +52,7 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 		if err != nil {
 			return err
 		}
-		files = append(files, f)
+		files, points = append(files, f), append(points, dst)
 		mounts = append(mounts, kind, fdPath(len(files)-1), dst)
 		return nil
 	}
@@ -105,7 +105,11 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	}
 	mounts = append(mounts, "--bind", cfg.State, filepath.Join(cfg.Home, ".claude.json"),
 		"--ro-bind", bridge, bridge)
-	b := box{home: cfg.Home, etc: agentEtc, mounts: mounts, net: true, env: [][2]string{{"HOME", cfg.Home},
+	checks, err := identities(files, points...)
+	if err != nil {
+		return nil, release, err
+	}
+	b := box{home: cfg.Home, etc: agentEtc, mounts: mounts, net: true, checks: checks, env: [][2]string{{"HOME", cfg.Home},
 		{"PATH", filepath.Join(cfg.Home, ".local", "bin") + ":/usr/bin"}, {"TMPDIR", "/tmp"}, {"LANG", "C.UTF-8"},
 		{"XDG_CACHE_HOME", "/tmp/cache"}}}
 	cmd := exec.CommandContext(ctx, l.bwrap, b.args(folder, append([]string{run}, args...))...)
