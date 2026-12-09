@@ -326,19 +326,18 @@ func (c *conv) stop(why string) {
 	c.notice(why)
 }
 
-// watch stops the run once the chat page was open and then had no event stream at two checks in a row, five seconds
-// apart: the tab was closed. A reload reconnects well within that.
+// watch stops the run when the chat page has had no event stream at two checks in a row, five seconds apart: the tab
+// was closed. The page holds its stream from load and starts the run with a message, so the count starts with the run,
+// and a tab closed at any moment after that is caught. A reload reconnects well within ten seconds.
 func (c *conv) watch(ctx context.Context, r *run) {
-	for seen, idle := false, 0; idle < 2; {
+	for idle := 0; idle < 2; {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(5 * time.Second):
 		}
-		if c.s.Streams("chat") > 0 {
-			seen, idle = true, 0
-		} else if seen {
-			idle++
+		if idle++; c.s.Streams("chat") > 0 {
+			idle = 0
 		}
 	}
 	c.end(r, "the chat page was closed")
