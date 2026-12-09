@@ -38,13 +38,16 @@ function showDrawerChips() {
   for (const id of ["drawer-chips", "bar-chips"]) $(id).replaceChildren(...chips.map((ch) => {
     const li = tag("li", "chip", ch.text), x = tag("button", "", "×");
     x.setAttribute("aria-label", "Leave out of the next message");
-    x.addEventListener("click", () => {
-      if (dw.only) dw.only = ""; else dw.removed.add(ch.text);
-      showDrawerChips();
-    });
+    Object.assign(x.dataset, { action: "drop-chip", text: ch.text });
     li.append(x);
     return li;
   }));
+}
+
+// dropChip leaves a chip out of the next message (its ×).
+function dropChip(text) {
+  if (dw.only) dw.only = ""; else dw.removed.add(text);
+  showDrawerChips();
 }
 
 function note(text) { $("drawer-note").textContent = text; }
@@ -70,7 +73,7 @@ function showChat(st) {
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
       const b = tag("button", "", allow ? "Allow" : "Decline");
-      b.addEventListener("click", () => chatWrite(() => post("/api/chat/answer", { id: q.id, allow })));
+      Object.assign(b.dataset, { action: "answer", id: q.id, allow: String(allow) });
       dw.cards.push(b);
       li.append(b);
     }
@@ -149,39 +152,31 @@ function askMenu(e) {
   $("ask-menu").hidden = false;
 }
 
+// sendFrom sends the text of field, the drawer's or the command bar's, which closes once it sends.
+function sendFrom(field) {
+  const text = field.value.trim();
+  if (!text) return;
+  if (field.id === "bar-text") $("bar").hidden = true;
+  sendChat(text, field);
+}
+
+function openBar() {
+  $("bar").hidden = false;
+  $("bar-text").focus();
+}
+
+// askThis keeps the one chip the menu offered and starts the question in the drawer.
+function askThis() {
+  if (!dw.pick) return;
+  [dw.only, dw.pick, $("drawer-text").value, $("ask-menu").hidden] = [dw.pick, "", dw.pick === "clip" ?
+    "What's wrong here?" : "Suggest a cut point", true];
+  showDrawerChips();
+  $("drawer-text").focus();
+}
+
 function startDrawer() {
-  $("drawer-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = $("drawer-text").value.trim();
-    if (text) sendChat(text, $("drawer-text"));
-  });
-  $("bar").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = $("bar-text").value.trim();
-    if (!text || $("bar").hidden) return;
-    $("bar").hidden = true;
-    sendChat(text, $("bar-text"));
-  });
-  document.addEventListener("keydown", (e) => {
-    const typing = e.target.closest?.("input, textarea, select");
-    if (e.key === "Escape") $("bar").hidden = $("ask-menu").hidden = true;
-    if (!((e.key === "k" || e.key === "K") && (e.ctrlKey || e.metaKey)) && (e.key !== "/" || typing)) return;
-    e.preventDefault();
-    $("bar").hidden = false;
-    $("bar-text").focus();
-  });
   $("timeline").addEventListener("contextmenu", askMenu);
   document.addEventListener("click", (e) => { if (!e.target.closest?.("#ask-menu")) $("ask-menu").hidden = true; });
-  $("ask-this").addEventListener("click", () => {
-    if (!dw.pick) return;
-    [dw.only, dw.pick, $("drawer-text").value, $("ask-menu").hidden] = [dw.pick, "", dw.pick === "clip" ?
-      "What's wrong here?" : "Suggest a cut point", true];
-    showDrawerChips();
-    $("drawer-text").focus();
-  });
-  $("restart").addEventListener("click", () => chatWrite(() => post("/api/chat/restart", {})));
-  $("resume").addEventListener("click", () => chatWrite(() => post("/api/chat/resume", { resume: true })));
-  $("start-new").addEventListener("click", () => chatWrite(() => post("/api/chat/resume", { resume: false })));
   document.addEventListener("timeline", showDrawerChips);
   document.addEventListener("project", (e) => {
     const rev = e.detail.check ? e.detail.check.revision : "";

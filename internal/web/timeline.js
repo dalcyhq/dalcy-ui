@@ -352,13 +352,76 @@ function move(event) {
   controls();
 }
 
-// input is the one way out of failed: start() runs it before any click, key or form submit of the user reaches its
-// control, whichever kind of request that control starts, and it renews what the page lacks at once, so a control that
-// needs the project comes back on too. Requests the page retries by itself never leave failed.
-function input() {
-  if (tl.link !== "failed") return;
+// ACTIONS is the media page's one table of what the user can do: every button (by id, or by data-action for the ones
+// made per chip, plan request or sheet), every form and every shortcut key, with what it runs. input is the only
+// listener that runs them. A key row lists its keys; mod means Ctrl or ⌘ is held, and field that the key works while
+// typing in a field. A row runs only while its button (or control, for a key) is on and when, if any, allows it.
+const ACTIONS = [
+  { name: "zoom-in", run: () => zoomBy(2) },
+  { name: "zoom-out", run: () => zoomBy(0.5) },
+  { name: "zoom-fit", run: () => zoomBy(0) },
+  { name: "new-edit", run: () => newEdit() },
+  { name: "remove-chip", run: (b) => { // a chip of the timeline
+    if (b.dataset.kind === "clip") tl.selClip = null; else tl.st.mark = [null, null];
+    update();
+  } },
+  { name: "zoom in key", keys: ["=", "+"], when: check, run: () => zoomBy(2) },
+  { name: "zoom out key", keys: ["-"], when: check, run: () => zoomBy(0.5) },
+  { name: "transport keys", keys: [" ", "j", "J", "k", "K", "l", "L", "ArrowLeft", "ArrowRight", "i", "I", "o", "O"],
+    when: check, run: (b, e) => {
+      tl.st = T.key(tl.st, e.key, frames());
+      keepInView();
+      update();
+    } },
+  { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
+  { name: "draft-here", run: () => draft() },
+  { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
+  { name: "scopes-toggle", run: () => toggleScopes() },
+  { name: "scope-check", run: () => request(vw.scopeSend, "scope") },
+  { name: "open-sheet", run: (img) => openSheet(sheets.get(img.dataset.file)) },
+  { name: "drawer-form", run: () => sendFrom($("drawer-text")) },
+  { name: "bar", run: () => { if (!$("bar").hidden) sendFrom($("bar-text")); } },
+  { name: "bar key", keys: ["k", "K"], mod: true, field: true, run: () => openBar() },
+  { name: "bar slash", keys: ["/"], run: () => openBar() },
+  { name: "close key", keys: ["Escape"], field: true, run: () => { $("bar").hidden = $("ask-menu").hidden = true; } },
+  { name: "ask-this", run: () => askThis() },
+  { name: "restart", run: () => chatWrite(() => post("/api/chat/restart", {})) },
+  { name: "resume", run: () => chatWrite(() => post("/api/chat/resume", { resume: true })) },
+  { name: "start-new", run: () => chatWrite(() => post("/api/chat/resume", { resume: false })) },
+  { name: "answer", run: (b) => // Allow or Decline of a plan request
+    chatWrite(() => post("/api/chat/answer", { id: b.dataset.id, allow: b.dataset.allow === "true" })) },
+  { name: "drop-chip", run: (b) => dropChip(b.dataset.text) }, // a chip of the drawer or the bar
+];
+
+// row finds the ACTIONS row of a user event and the element it acts on: the button or form, or none for a key. A key
+// typed in a field (but a field row's), or with Ctrl, ⌘ or Alt held (but a mod row's Ctrl or ⌘), has no row.
+function row(e) {
+  if (e.type === "keydown") {
+    const typing = e.target.closest?.("input, textarea, select, button"), mod = !!(e.ctrlKey || e.metaKey);
+    return [ACTIONS.find((a) => a.keys?.includes(e.key) && !e.altKey && !!a.mod === mod && (a.field || !typing)), null];
+  }
+  let el = e.type === "submit" ? e.target : e.target.closest?.("button, [data-action]");
+  if (el?.type === "submit" && el.form) el = el.form; // a form's submit button is the form's row
+  const name = el && (el.dataset?.action || el.id);
+  return [name ? ACTIONS.find((a) => !a.keys && a.name === name) : undefined, el];
+}
+
+// input is the page's one listener for the user's clicks, keys and form submits; start() adds it in the capture phase,
+// so it runs before anything else sees the event. It runs the event's row once. It is also the only way out of failed:
+// there a click or submit anywhere, or a shortcut key, is the retry. The page first gets what it lacks, so a control
+// that needs the project comes back on too, and then runs the row once. Requests the page retries by itself never
+// leave failed.
+function input(e) {
+  const [a, el] = row(e);
+  if (!a && e.type === "keydown") return; // only a shortcut is input
+  if (a) e.preventDefault();
+  const run = () => {
+    if (a && !(el || $(a.control || "") || {}).disabled && (!a.when || a.when())) a.run(el, e);
+  };
+  if (tl.link !== "failed") return run();
   move("retry");
-  if (!tl.csrf || !tl.project || !tl.token) renew().catch(() => {});
+  if (!tl.csrf || !tl.project || !tl.token) renew().then(run, () => {});
+  else run();
 }
 
 function $(id) { return document.getElementById(id); }
@@ -594,10 +657,7 @@ function showChips() {
     if (chip.kind !== "playhead") {
       const x = el("button", "", "×");
       x.setAttribute("aria-label", "Remove");
-      x.addEventListener("click", () => {
-        if (chip.kind === "clip") tl.selClip = null; else tl.st.mark = [null, null];
-        update();
-      });
+      Object.assign(x.dataset, { action: "remove-chip", kind: chip.kind });
       li.append(x);
     }
     return li;
@@ -759,17 +819,6 @@ function tick(now) {
   requestAnimationFrame(tick);
 }
 
-function onKey(e) {
-  if (!check() || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, button, select")) return;
-  if (e.key === "=" || e.key === "+") { zoomBy(2); e.preventDefault(); return; }
-  if (e.key === "-") { zoomBy(0.5); e.preventDefault(); return; }
-  const n = T.key(tl.st, e.key, frames());
-  if (!n) return;
-  e.preventDefault();
-  tl.st = n;
-  keepInView();
-  update();
-}
 
 function start() {
   for (const type of ["click", "keydown", "submit"]) document.addEventListener(type, input, true);
@@ -799,11 +848,6 @@ function start() {
       draw();
     }
   }, { passive: false });
-  $("zoom-in").addEventListener("click", () => zoomBy(2));
-  $("zoom-out").addEventListener("click", () => zoomBy(0.5));
-  $("zoom-fit").addEventListener("click", () => zoomBy(0));
-  $("new-edit").addEventListener("click", newEdit);
-  document.addEventListener("keydown", onKey);
   window.addEventListener("resize", draw);
   events.addEventListener("project", (e) => showProject(JSON.parse(e.data)));
   events.addEventListener("open", () => { tl.online = true; loadProject(); });

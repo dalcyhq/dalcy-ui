@@ -54,8 +54,10 @@ close when the revision changes, and dalcy-ui refuses a message whose chips are 
 send, with the CSRF value and the page token it may need, waits up to 10 seconds for dalcy-ui's answer; it is sent
 again, with the same number, at most twice, and the drawer then says whether dalcy-ui refused it or never answered. A
 request that dalcy-ui refuses because the page's CSRF value or token is no longer valid is sent again once the page
-has a new one. When the page cannot get them in time, or a send runs out of tries, the page stops asking by itself,
-and the next click, key or form submit anywhere on the page gets them again and sends its request.
+has a new one. When the page cannot get them in time, or a send runs out of tries, the page stops asking by itself.
+The next click or form submit anywhere on the page, or the next shortcut key, gets them again and then does what that
+click, submit or key does, once. A key typed in a text field, or with Ctrl, ⌘ or Alt held (other than Ctrl-K), is not a
+shortcut and does not count.
 
 ## Run
 
