@@ -1,0 +1,253 @@
+package media
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+// A preview's record binds a plan card to the files its preview read (design section 3.4). The read set is every
+// file of the folder opened while the preview job ran, seen through inotify IN_OPEN on every directory of the folder;
+// inotify names the real file, so a file reached through a symlink is recorded under its real path. The link table is
+// every symlink of the folder with its text. The digest is SHA-256 over each read-set path with its file's SHA-256,
+// then each link with its text. Apply runs only while the recorded read set and the current link table still give
+// the recorded digest.
+type record struct {
+	files  []string // the read set, relative to the folder, sorted
+	skip   string   // the job's output folder, relative to the folder: left out of the watches and the link table
+	digest string
+}
+
+// changed is every inotify event that changes a file that may be in the read set.
+const changed = unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_DELETE |
+	unix.IN_CREATE | unix.IN_CLOSE_WRITE
+
+// recorder watches every directory of the folder but the output folder for one preview job.
+type recorder struct {
+	folder, skip string
+	fd           int
+	dirs         map[int]string // watch descriptor to directory, relative to the folder
+	links        map[string]string
+}
+
+// watch takes the link table and starts the watches before the job starts. It fails when a directory of the folder
+// cannot be watched (unreadable, or the watch limit reached), and the preview is then not made.
+func watch(folder, skip string) (*recorder, error) {
+	links, err := linkTable(folder, skip)
+	if err != nil {
+		return nil, err
+	}
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		return nil, fmt.Errorf("dalcy-ui cannot watch the folder: %w", err)
+	}
+	r := &recorder{folder: folder, skip: skip, fd: fd, dirs: map[int]string{}, links: links}
+	err = filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(folder, p) // p is under folder
+		switch {
+		case err != nil:
+			return fmt.Errorf("dalcy-ui cannot watch %s: %w", rel, err)
+		case !d.IsDir():
+			return nil
+		case rel == skip:
+			return filepath.SkipDir
+		}
+		wd, err := unix.InotifyAddWatch(fd, p, unix.IN_OPEN|changed|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
+		if err != nil {
+			return fmt.Errorf("dalcy-ui cannot watch %s: %w", rel, err)
+		}
+		r.dirs[wd] = rel
+		return nil
+	})
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	return r, nil
+}
+
+func (r *recorder) close() { _ = unix.Close(r.fd) }
+
+// drain reads every queued event and returns, by path, the events each file got. A queue overflow is an error: some
+// events were lost, so the read set is not known.
+func (r *recorder) drain() (map[string]uint32, error) {
+	got := map[string]uint32{}
+	buf := make([]byte, 64*1024)
+	for {
+		n, err := unix.Read(r.fd, buf)
+		if errors.Is(err, unix.EAGAIN) {
+			return got, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("dalcy-ui lost track of the folder: %w", err)
+		}
+		for off := 0; off+unix.SizeofInotifyEvent <= n; {
+			ev := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
+			name := strings.TrimRight(string(buf[off+unix.SizeofInotifyEvent:off+unix.SizeofInotifyEvent+int(ev.Len)]),
+				"\x00")
+			off += unix.SizeofInotifyEvent + int(ev.Len)
+			if ev.Mask&unix.IN_Q_OVERFLOW != 0 {
+				return nil, errors.New("inotify's queue overflowed, so dalcy-ui does not know every file the preview read")
+			}
+			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" {
+				got[filepath.Join(dir, name)] |= ev.Mask
+			}
+		}
+	}
+}
+
+// finish turns the job's events into the preview's record once the job ended. It hashes the read set and reads the
+// events again, so a change to a read file before hashing ended, a changed link table or an overflow throws the
+// preview away: the error says why.
+func (r *recorder) finish(cache *hashCache) (record, error) {
+	defer r.close()
+	got, err := r.drain()
+	if err != nil {
+		return record{}, err
+	}
+	rec := record{skip: r.skip}
+	for p, m := range got {
+		switch {
+		case m&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0: // made during the job: an output
+		case m&changed != 0 && m&unix.IN_OPEN != 0:
+			return record{}, fmt.Errorf("%s changed while the preview ran", p)
+		case m&unix.IN_OPEN != 0:
+			if fi, err := os.Lstat(filepath.Join(r.folder, p)); err == nil && fi.Mode().IsRegular() {
+				rec.files = append(rec.files, p)
+			}
+		}
+	}
+	slices.Sort(rec.files)
+	if rec.digest, err = digest(r.folder, rec.files, r.links, cache); err != nil {
+		return record{}, err
+	}
+	after, err := r.drain()
+	if err != nil {
+		return record{}, err
+	}
+	for _, p := range rec.files {
+		if after[p]&changed != 0 {
+			return record{}, fmt.Errorf("%s changed while dalcy-ui read it", p)
+		}
+	}
+	links, err := linkTable(r.folder, r.skip)
+	if err != nil {
+		return record{}, err
+	}
+	if !maps.Equal(links, r.links) {
+		return record{}, errors.New("a link in the folder changed while the preview ran")
+	}
+	return rec, nil
+}
+
+// still reports whether the folder still gives the record's digest: its read set as it is now, with the current link
+// table.
+func (rec record) still(folder string, cache *hashCache) bool {
+	links, err := linkTable(folder, rec.skip)
+	if err != nil {
+		return false
+	}
+	d, err := digest(folder, rec.files, links, cache)
+	return err == nil && d == rec.digest
+}
+
+// linkTable is every symlink of the folder but the output folder, with its link text.
+func linkTable(folder, skip string) (map[string]string, error) {
+	links := map[string]string{}
+	err := filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(folder, p) // p is under folder
+		switch {
+		case err != nil:
+			return fmt.Errorf("dalcy-ui cannot read %s: %w", rel, err)
+		case d.IsDir() && rel == skip:
+			return filepath.SkipDir
+		case d.Type()&fs.ModeSymlink == 0:
+			return nil
+		}
+		text, err := os.Readlink(p)
+		links[rel] = text
+		return err
+	})
+	return links, err
+}
+
+// digest hashes the read set and the link table. Each file is opened through the folder's os.Root.
+func digest(folder string, files []string, links map[string]string, cache *hashCache) (string, error) {
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	h := sha256.New()
+	for _, p := range files {
+		sum, err := cache.sum(root, p)
+		if err != nil {
+			return "", fmt.Errorf("dalcy-ui cannot read %s: %w", p, err)
+		}
+		_, _ = fmt.Fprintf(h, "file %q %s\n", p, sum)
+	}
+	names := make([]string, 0, len(links))
+	for p := range links {
+		names = append(names, p)
+	}
+	slices.Sort(names)
+	for _, p := range names {
+		_, _ = fmt.Fprintf(h, "link %q %q\n", p, links[p])
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// hashCache keeps each file's SHA-256 by device, inode, size, modification time and change time.
+type hashCache struct {
+	mu   sync.Mutex
+	sums map[[6]int64]string
+}
+
+func (c *hashCache) sum(root *os.Root, p string) (string, error) {
+	f, err := root.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !fi.Mode().IsRegular() {
+		return "", errors.New("not a regular file")
+	}
+	key := [6]int64{int64(st.Dev), int64(st.Ino), st.Size, st.Mtim.Nano(), st.Ctim.Nano()} //nolint:unconvert // Dev's
+	// type differs between architectures
+	c.mu.Lock()
+	sum, ok := c.sums[key]
+	c.mu.Unlock()
+	if ok {
+		return sum, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	sum = hex.EncodeToString(h.Sum(nil))
+	c.mu.Lock()
+	if c.sums == nil {
+		c.sums = map[[6]int64]string{}
+	}
+	c.sums[key] = sum
+	c.mu.Unlock()
+	return sum, nil
+}

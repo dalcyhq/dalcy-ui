@@ -53,8 +53,9 @@ type App struct {
 	folder string
 	run    Runner
 	web    fs.FS
-	queue  chan struct{}  // holds the one job that writes .dalcy/preview/ at a time
+	queue  chan struct{}  // holds the one job that writes .dalcy/preview/ (or applies a plan) at a time
 	work   sync.WaitGroup // every goroutine that runs dalcy
+	hashes hashCache      // the SHA-256 of the files previews read
 
 	mu       sync.Mutex
 	lists    map[*server.Session]*Listing
@@ -166,7 +167,7 @@ func (a *App) probe(ctx context.Context, name string) (json.RawMessage, string) 
 // sheet runs `dalcy sheet --json` on one file as a job and returns the image's URL and the tile times.
 func (a *App) sheet(s *server.Session, name string) (string, json.RawMessage, string) {
 	j := &Job{Kind: "sheet", Name: name}
-	b, ok := a.runJob(s.Context(), s, j, "sheet", "--json", arg(name))
+	b, _, ok := a.runJob(s.Context(), s, j, "", "sheet", "--json", arg(name))
 	if !ok {
 		return "", nil, j.Error
 	}

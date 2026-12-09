@@ -1,12 +1,14 @@
 package media
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,16 +18,18 @@ import (
 	"github.com/dalcyhq/dalcy-ui/internal/server"
 )
 
-// Job is one dalcy command that writes .dalcy/preview/, as the progress strip shows it. Sheets, drafts, stills and
-// scopes all write there and reuse file names, so the folder runs them one at a time.
+// Job is one dalcy command that writes .dalcy/preview/, or a plan's preview folder, as the progress strip shows it.
+// Sheets, drafts, stills and scopes reuse file names, and a plan's preview records what it read, so the folder runs
+// them one at a time.
 type Job struct {
 	Token   int64             `json:"token"`          // the page token of the request; 0 for a sheet
 	ID      int64             `json:"id"`             // the page's request seq; 0 for a sheet
 	Kind    string            `json:"kind"`           // sheet, draft, still or scope
+	Plan    string            `json:"plan,omitempty"` // the plan a draft or still previews
 	Name    string            `json:"name,omitempty"` // a sheet's file
 	From    int               `json:"from"`           // program frames: a draft's range [from, to), or the frame
 	To      int               `json:"to"`
-	State   string            `json:"state"`     // waiting, running, done, failed, superseded or stopped
+	State   string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
 	Elapsed float64           `json:"elapsed_s"` // seconds it has run, as of this answer
 	Error   string            `json:"error,omitempty"`
 	Files   map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
@@ -140,19 +144,22 @@ func (a *App) setJob(s *server.Session, j *Job, change func()) {
 	_ = s.Publish("jobs", jobs)
 }
 
-// runJob runs the job's dalcy command once the folder's queue is free and registers the files it wrote. It returns
-// dalcy's output when the job is done. When ctx ends first the job is "superseded" (by a newer request of its viewer)
-// or "stopped" (its session ended), and a job that ends while waiting never runs.
-func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, args ...string) ([]byte, bool) {
+// runJob runs the job's dalcy command once the folder's queue is free and registers the files it wrote under out
+// ("" for .dalcy/preview/). It returns dalcy's output when the job is done. When ctx ends first the job is
+// "superseded" (by a newer request of its viewer) or "stopped" (its session ended), and a job that ends while waiting
+// never runs. A plan's preview (out set) runs under the read-set recorder and returns its record; a preview whose read
+// set is not known is "discarded".
+func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, out string, args ...string) ([]byte, record,
+	bool) {
 	a.setJob(s, j, func() { // the strip keeps the last 12 jobs
 		j.State, a.jobs[s] = "waiting", append(a.jobs[s], j)
 		a.jobs[s] = a.jobs[s][max(len(a.jobs[s])-12, 0):]
 	})
-	end := func(state, msg string) ([]byte, bool) {
+	end := func(state, msg string) ([]byte, record, bool) {
 		a.setJob(s, j, func() { j.State, j.Error, j.ended = state, msg, time.Now() })
-		return nil, false
+		return nil, record{}, false
 	}
-	stopped := func() ([]byte, bool) {
+	stopped := func() ([]byte, record, bool) {
 		if s.Context().Err() != nil {
 			return end("stopped", "the session ended")
 		}
@@ -167,6 +174,18 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, args ...str
 	if ctx.Err() != nil {
 		return stopped()
 	}
+	var rec *recorder
+	if out != "" {
+		var err error
+		err = a.inRoot(func(r *os.Root) error { return r.MkdirAll(out, 0o700) }) // made before the watches
+		if err == nil {
+			rec, err = watch(a.folder, out)
+		}
+		if err != nil {
+			return end("discarded", err.Error())
+		}
+		defer rec.close()
+	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
 	res, err := a.run.Run(ctx, sandbox.DalcyRead, a.folder, args...)
 	switch {
@@ -177,30 +196,36 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, args ...str
 	case res.ExitCode != 0:
 		return end("failed", diagnostic(res))
 	}
-	var out map[string]any
+	var printed map[string]any
 	files := map[string]string{}
-	if err := json.Unmarshal(res.Stdout, &out); err != nil {
+	if err := json.Unmarshal(res.Stdout, &printed); err != nil {
 		return end("failed", "dalcy "+j.Kind+" printed an unexpected result")
 	}
+	var r record
+	if rec != nil {
+		if r, err = rec.finish(&a.hashes); err != nil {
+			return end("discarded", err.Error())
+		}
+	}
 	for key, role := range roles[j.Kind] {
-		file, _ := out[key].(string)
-		url, err := a.artifact(s, file)
+		file, _ := printed[key].(string)
+		url, err := a.artifact(s, cmp.Or(out, ".dalcy/preview"), file)
 		if err != nil {
 			return end("failed", err.Error())
 		}
 		files[role] = url
 	}
 	a.setJob(s, j, func() { j.State, j.Files, j.ended = "done", files, time.Now() })
-	return res.Stdout, true
+	return res.Stdout, r, true
 }
 
-// artifact registers a file dalcy wrote, which must be under the folder's .dalcy/preview/.
-func (a *App) artifact(s *server.Session, file string) (string, error) {
-	rel, err := filepath.Rel(filepath.Join(a.folder, ".dalcy", "preview"), file)
+// artifact registers a file dalcy wrote, which must be under dir, a folder of .dalcy/.
+func (a *App) artifact(s *server.Session, dir, file string) (string, error) {
+	rel, err := filepath.Rel(filepath.Join(a.folder, dir), file)
 	if err != nil || !filepath.IsAbs(file) || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", errors.New("dalcy wrote a preview outside .dalcy/preview/")
+		return "", errors.New("dalcy wrote a preview outside " + dir + "/")
 	}
-	return s.Register(filepath.Join(".dalcy", "preview", rel))
+	return s.Register(filepath.Join(dir, rel))
 }
 
 // viewPost takes a viewer request: a draft of the program around a frame, a still of it, or dalcy's scopes of it.
@@ -251,7 +276,17 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	}
 	a.work.Go(func() {
 		defer cancel()
-		a.runJob(ctx, s, j, args...)
+		a.runJob(ctx, s, j, "", args...)
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// inRoot runs f on the folder's os.Root: every file the server itself writes, reads or removes goes through it.
+func (a *App) inRoot(f func(*os.Root) error) error {
+	root, err := os.OpenRoot(a.folder)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return f(root)
 }
