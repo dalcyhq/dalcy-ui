@@ -8,10 +8,11 @@
 <script src="/app.js" defer></script>
 <script src="/timeline.js" defer></script>
 <script src="/viewer.js" defer></script>
+<script src="/drawer.js" defer></script>
 </head>
 <body>
 <header>
-  <h1>dalcy-ui <span id="folder"></span> <a href="/chat.html">chat</a></h1>
+  <h1>dalcy-ui <span id="folder"></span></h1>
   <p id="status">Opening the folder…</p>
   <p id="stale" class="note-line" role="alert"></p>
 </header>
@@ -19,12 +20,12 @@
   <section id="edit" aria-label="Timeline">
     <h2>Timeline <span class="label">before cuts</span> <span id="timeline-facts" class="facts-line"></span></h2>
     <p id="timeline-status" class="note-line"></p>
-    <button id="new-edit">New edit</button>
+    <button id="new-edit" type="button">New edit</button>
     <div id="timeline-box">
       <div class="tools">
-        <button id="zoom-out" aria-label="Zoom out">−</button>
-        <button id="zoom-in" aria-label="Zoom in">+</button>
-        <button id="zoom-fit">Fit</button>
+        <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+        <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+        <button id="zoom-fit" type="button">Fit</button>
         <span id="zoom-level" class="facts-line"></span>
         <span class="facts-line">Space play · J K L shuttle · ← → one frame · I O marks · Ctrl+wheel zoom</span>
       </div>
@@ -34,17 +35,19 @@
     </div>
   </section>
   <section id="viewer-box" aria-label="Viewer">
+    <form id="bar" hidden><ul id="bar-chips" aria-label="The message carries"></ul>
+      <input id="bar-text" placeholder="Ask Claude about the selection (Enter sends, Esc closes)" autocomplete="off"></form>
     <div class="tools">
-      <button id="viewer-play">Play/pause</button>
-      <button id="draft-here">Draft here (D)</button>
-      <button id="scopes-toggle">Scopes</button>
+      <button id="viewer-play" type="button">Play/pause</button>
+      <button id="draft-here" type="button">Draft here (D)</button>
+      <button id="scopes-toggle" type="button">Scopes</button>
       <span id="viewer-label" class="facts-line" role="status"></span>
     </div>
     <video id="viewer-video" muted playsinline preload="auto"></video>
     <img id="viewer-still" alt="Still from dalcy" hidden>
     <div id="scopes" hidden>
       <p class="facts-line"><span class="label">approximate</span> Browser scopes from the viewer's frame,
-        <span id="scope-mode"></span>. <button id="scope-check">Check with dalcy</button></p>
+        <span id="scope-mode"></span>. <button id="scope-check" type="button">Check with dalcy</button></p>
       <p id="scope-note" class="note-line"></p>
       <canvas id="scope-gl" width="768" height="256"></canvas>
       <canvas id="scope-wave" hidden></canvas><canvas id="scope-vec" hidden></canvas>
@@ -58,8 +61,23 @@
   </section>
   <ul id="files"></ul>
 </main>
+<aside id="drawer" aria-label="Claude">
+  <h2>Claude</h2>
+  <p id="drawer-status" class="facts-line">Connecting…</p>
+  <p class="facts-line"><span id="resume-offer"></span> <button id="resume" type="button">Resume</button>
+    <button id="start-new" type="button">Start new</button> <button id="restart" type="button">Restart Claude</button></p>
+  <ol id="drawer-log"></ol>
+  <ul id="drawer-requests"></ul>
+  <p id="drawer-note" class="note-line" role="status"></p>
+  <ul id="drawer-chips" aria-label="The next message carries"></ul>
+  <form id="drawer-form">
+    <textarea id="drawer-text" rows="3" placeholder="Ask Claude (Ctrl-K or / from anywhere)"></textarea>
+    <button id="drawer-send" type="submit">Send</button>
+  </form>
+</aside>
+<div id="ask-menu" hidden><button id="ask-this" type="button">Ask about this</button></div>
 <dialog id="viewer">
-  <form method="dialog"><button aria-label="Close">×</button></form>
+  <form method="dialog"><button type="submit" aria-label="Close">×</button></form>
   <h2 id="viewer-title"></h2>
   <img id="viewer-img" alt="">
 </dialog>

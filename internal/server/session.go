@@ -31,6 +31,7 @@ type Session struct {
 	artifacts map[string]artifact
 	subs      map[chan struct{}]string // wake channels of open event streams, with the page each named
 	latest    map[string][]byte        // latest event message of each name
+	vers      map[string]int           // how many times each name was published
 	names     []string                 // event names in first-publish order
 }
 
@@ -39,7 +40,8 @@ type artifact struct{ rel, ctype string }
 func newSession(base context.Context, root *os.Root) *Session {
 	ctx, cancel := context.WithCancel(base)
 	return &Session{id: randHex(32), csrf: randHex(32), agentToken: randHex(32), root: root, ctx: ctx, cancel: cancel,
-		artifacts: map[string]artifact{}, subs: map[chan struct{}]string{}, latest: map[string][]byte{}}
+		artifacts: map[string]artifact{}, subs: map[chan struct{}]string{}, latest: map[string][]byte{},
+		vers: map[string]int{}}
 }
 
 // Context is cancelled when the session ends or the server stops.

@@ -368,7 +368,20 @@ function viewerSender(set) {
   return T.sender(async (body, seq, signal) => {
     if (!tl.stale) await answer(await post("/api/view", { ...JSON.parse(body), seq }, signal));
   }, 250, setTimeout, clearTimeout, (err) => { set(err ? "the request did not reach dalcy-ui; retrying. " + err : ""); },
-  5000, ids.next);
+  WAIT_MS, ids.next);
+}
+
+// draft asks for a draft of the program at the playhead (Draft here, D).
+function draft() {
+  if (program() === null) { $("viewer-label").textContent = "This frame is cut from the program; no draft."; return; }
+  vw.mode = "draft";
+  request(vw.send, "draft");
+  show();
+}
+
+function toggleScopes() {
+  $("scopes").hidden = !$("scopes").hidden;
+  if (!$("scopes").hidden) vw.scopes.open();
 }
 
 function startViewer() {
@@ -376,12 +389,6 @@ function startViewer() {
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.scopeSend = viewerSender((e) => { $("scope-note").textContent = e; });
   const video = $("viewer-video");
-  const draft = () => {
-    if (program() === null) { $("viewer-label").textContent = "This frame is cut from the program; no draft."; return; }
-    vw.mode = "draft";
-    request(vw.send, "draft");
-    show();
-  };
   document.addEventListener("project", (e) => {
     vw.mode = vw.clip = vw.shown = null;
     video.removeAttribute("src");
@@ -393,21 +400,10 @@ function startViewer() {
     if (tl.st.speed) video.pause();
     show();
   });
-  document.addEventListener("keydown", (e) => {
-    if ((e.key === "d" || e.key === "D") && !$("draft-here").disabled && !e.ctrlKey && !e.metaKey && !e.altKey &&
-      !e.target.closest?.("input, textarea, button, select")) { e.preventDefault(); draft(); }
-  });
   video.addEventListener("error", () => { if (video.getAttribute("src")) { vw.mode = "still"; show(); } });
   video.addEventListener("play", () => { tl.st = { ...tl.st, speed: 0 }; });
   $("viewer-still").addEventListener("load", show);
   for (const k of ["waveform", "vectorscope"]) $("dalcy-" + k).addEventListener("load", () => showJobs());
-  $("viewer-play").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
-  $("draft-here").addEventListener("click", draft);
-  $("scopes-toggle").addEventListener("click", () => {
-    $("scopes").hidden = !$("scopes").hidden;
-    if (!$("scopes").hidden) vw.scopes.open();
-  });
-  $("scope-check").addEventListener("click", () => request(vw.scopeSend, "scope"));
   events.addEventListener("jobs", (e) => setJobs(JSON.parse(e.data)));
   events.addEventListener("open", loadJobs);
   setInterval(() => { if (vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);

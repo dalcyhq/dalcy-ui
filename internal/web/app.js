@@ -45,7 +45,7 @@ function card(f) {
     const img = el("img");
     img.src = f.sheet;
     img.alt = "Sheet of " + f.name;
-    img.addEventListener("click", () => openSheet(f));
+    Object.assign(img.dataset, { action: "open-sheet", file: f.name });
     thumb.append(img);
   } else {
     const wait = f.probe ? "making sheet…" : "reading…";
@@ -68,12 +68,15 @@ function openSheet(f) {
 }
 
 let rev = 0;
+const sheets = new Map(); // the files of the listing shown, by name, for open-sheet
 
 function render(listing) {
   if (!listing || listing.rev <= rev) return; // an older listing arrived after a newer one
   rev = listing.rev;
   document.getElementById("folder").textContent = listing.folder;
   const files = listing.files;
+  sheets.clear();
+  for (const f of files) sheets.set(f.name, f);
   document.getElementById("files").replaceChildren(...files.map(card));
   const done = files.filter((f) => f.done).length;
   document.getElementById("status").textContent = files.length === 0 ? "No media files in this folder." :
@@ -85,7 +88,7 @@ async function load() {
   if (r.ok) render(await r.json());
 }
 
-const events = new EventSource("/api/events");
+const events = new EventSource("/api/events?page=media");
 events.addEventListener("media", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
 events.addEventListener("error", () => {

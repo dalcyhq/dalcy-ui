@@ -29,10 +29,12 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's proj
 	"ops; the user allows or declines each plan."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
-// dalcy-ui).
+// dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
 type Message struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
+	Role    string   `json:"role"`
+	Text    string   `json:"text"`
+	Chips   []string `json:"chips,omitempty"`
+	Partial bool     `json:"partial,omitempty"`
 }
 
 // Request is a permission request the user answers. State is pending, allowed, declined or expired; an answer is
@@ -46,19 +48,22 @@ type Request struct {
 	ctrl  string // Claude's request_id
 }
 
-// State is the whole chat as the page shows it. Status is idle, working, ready or stopped.
+// State is the whole chat as the page shows it. Status is idle, working, ready or stopped. Resume is a saved
+// conversation the user may resume; nothing is sent until the user resumes it or starts a new one.
 type State struct {
 	Rev      int        `json:"rev"`
 	Status   string     `json:"status"`
 	Messages []Message  `json:"messages"`
 	Requests []*Request `json:"requests"`
+	Resume   *Offer     `json:"resume,omitempty"`
 }
 
 // run is one Claude process. in carries the lines for its stdin to the one goroutine that writes them, so a Claude
 // that stops reading never holds the conversation's lock.
 type run struct {
-	in     chan []byte
-	cancel context.CancelFunc
+	in              chan []byte
+	cancel          context.CancelFunc
+	resumed, inited bool // started with --resume; Claude said init
 }
 
 // conv is one browser session's conversation. Its Claude process starts with the first message and again, resumed,
@@ -67,11 +72,14 @@ type conv struct {
 	app *App
 	s   *server.Session
 
-	mu       sync.Mutex
-	st       State
-	run      *run
-	claudeID string
-	ended    bool
+	mu         sync.Mutex
+	st         State
+	run        *run
+	claudeID   string
+	ended      bool
+	saved      *saved   // the conversation offered for resume
+	sent       [2]int64 // the page token and number of the last message taken
+	saveFailed bool     // the notice that saving failed was shown
 }
 
 func (c *conv) publish() {
@@ -101,13 +109,23 @@ func (r *run) respond(id string, allow bool, input json.RawMessage, why string) 
 		"response": map[string]any{"subtype": "success", "request_id": id, "response": resp}})
 }
 
-// send starts a turn. It returns the HTTP status for the page and, when it refused, the reason.
-func (c *conv) send(text string) (int, string) {
+// send starts a turn with the page's message (token, seq), the selection chips the drawer showed and the revision they
+// were made at. A message already taken is answered with no change, so the page can send it again. It returns the
+// HTTP status for the page and, when it refused, the reason.
+func (c *conv) send(token, seq int64, text, revision string, chips []string, loaded string) (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
+	case token == c.sent[0] && seq <= c.sent[1]:
+		return http.StatusNoContent, ""
 	case c.ended:
 		return http.StatusGone, "the session ended"
+	case c.st.Resume != nil:
+		return http.StatusConflict, "resume the saved conversation or start a new one first"
+	case revision != loaded:
+		return http.StatusConflict, "the project changed since the selection was made; the message was not sent"
+	case !madeAt(chips, loaded):
+		return http.StatusConflict, "a selection chip is from another project revision; the message was not sent"
 	case c.st.Status == "working":
 		return http.StatusConflict, "Claude is still answering"
 	case c.run == nil:
@@ -117,12 +135,28 @@ func (c *conv) send(text string) (int, string) {
 			return http.StatusInternalServerError, err.Error()
 		}
 	}
-	c.st.Messages = append(c.st.Messages, Message{Role: "user", Text: text})
+	c.sent = [2]int64{token, seq}
+	c.st.Messages = append(c.st.Messages, Message{Role: "user", Text: text, Chips: chips})
 	c.st.Status = "working"
 	c.publish()
+	if len(chips) > 0 { // design 3.3: the chips go first, as a short text block
+		text = fmt.Sprintf("The user's selection in dalcy-ui (project revision %s, base coordinates):\n- %s\n\n%s",
+			revision, strings.Join(chips, "\n- "), text)
+	}
 	c.run.write(map[string]any{"type": "user", "session_id": "", "parent_tool_use_id": nil,
 		"message": map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": text}}}})
 	return http.StatusNoContent, ""
+}
+
+// madeAt reports whether every chip was made at revision: the page's chips end with " · rev " and its first 8
+// characters.
+func madeAt(chips []string, revision string) bool {
+	for _, ch := range chips {
+		if revision == "" || !strings.HasSuffix(ch, " · rev "+revision[:min(8, len(revision))]) {
+			return false
+		}
+	}
+	return true
 }
 
 // start launches Claude as design section 3.2 gives it, resuming the conversation when there was one.
@@ -140,6 +174,7 @@ func (c *conv) start() error {
 		"command": cfg.Bridge, "args": []string{"mcp"},
 		"env": map[string]string{"DALCY_UI_ADDR": addr, "DALCY_UI_TOKEN": token}}}})
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+		"--include-partial-messages",
 		"--restricted", "--tools", "Read,Glob,Grep", "--strict-mcp-config", "--mcp-config", string(mcp),
 		"--permission-prompt-tool", "stdio", "--append-system-prompt", instruction}
 	if c.app.cfg.Model != "" {
@@ -166,7 +201,7 @@ func (c *conv) start() error {
 		_ = os.Remove(cfg.State)
 		return err
 	}
-	r := &run{in: make(chan []byte, 64), cancel: cancel}
+	r := &run{in: make(chan []byte, 64), cancel: cancel, resumed: c.claudeID != ""}
 	c.run = r
 	go func() {
 		for b := range r.in {
@@ -197,8 +232,12 @@ type line struct {
 	IsError               bool   `json:"is_error"`
 	HookName              string `json:"hook_name"`
 	Message               struct{ Content json.RawMessage }
-	RequestID             string `json:"request_id"`
-	Request               struct {
+	Event                 struct {
+		Type  string
+		Delta struct{ Type, Text string }
+	}
+	RequestID string `json:"request_id"`
+	Request   struct {
 		Subtype  string
 		ToolName string `json:"tool_name"`
 		Input    json.RawMessage
@@ -229,7 +268,7 @@ func (c *conv) handle(r *run, m *line) {
 	case "system":
 		switch m.Subtype {
 		case "init":
-			c.claudeID = m.SessionID
+			c.claudeID, r.inited = m.SessionID, true
 			if tools := slices.Sorted(slices.Values(m.Tools)); !slices.Equal(tools, allowedTools) {
 				c.notice(fmt.Sprintf("the installed Claude offers the tools %s, not the ones dalcy-ui launched it with",
 					strings.Join(tools, ", ")))
@@ -246,17 +285,31 @@ func (c *conv) handle(r *run, m *line) {
 		_ = json.Unmarshal(m.Message.Content, &blocks)
 		for _, b := range blocks {
 			switch b.Type {
-			case "text":
+			case "text": // the whole text replaces what its deltas built
+				if n := len(c.st.Messages); n > 0 && c.st.Messages[n-1].Partial {
+					c.st.Messages = c.st.Messages[:n-1]
+				}
 				c.st.Messages = append(c.st.Messages, Message{Role: "assistant", Text: b.Text})
 			case "tool_use":
 				c.st.Messages = append(c.st.Messages, Message{Role: "tool", Text: b.Name + " " + string(b.Input)})
 			}
 		}
+	case "stream_event":
+		if m.Event.Type != "content_block_delta" || m.Event.Delta.Type != "text_delta" {
+			return
+		}
+		if n := len(c.st.Messages); n > 0 && c.st.Messages[n-1].Partial {
+			c.st.Messages[n-1].Text += m.Event.Delta.Text
+		} else {
+			c.st.Messages = append(c.st.Messages, Message{Role: "assistant", Text: m.Event.Delta.Text, Partial: true})
+		}
 	case "result":
 		c.claudeID, c.st.Status = m.SessionID, "ready"
+		c.settle()
 		if m.IsError {
 			c.notice("Claude's turn failed: " + m.Result)
 		}
+		c.save()
 	case "control_request":
 		if m.Request.Subtype == "can_use_tool" {
 			c.permit(r, m.RequestID, m.Request.ToolName, m.Request.Input)
@@ -323,10 +376,22 @@ func (c *conv) stop(why string) {
 	close(r.in)
 	time.AfterFunc(2*time.Second, r.cancel)
 	c.run, c.st.Status = nil, "stopped"
+	c.settle()
+	if r.resumed && !r.inited {
+		c.claudeID = ""
+		why += " Claude could not resume the conversation, so the next message starts a new one."
+	}
 	c.notice(why)
 }
 
-// watch stops the run when the chat page has had no event stream at two checks in a row, five seconds apart: the tab
+// settle ends a reply that was still streaming with the text it has.
+func (c *conv) settle() {
+	if n := len(c.st.Messages); n > 0 {
+		c.st.Messages[n-1].Partial = false
+	}
+}
+
+// watch stops the run when the media page has had no event stream at two checks in a row, five seconds apart: the tab
 // was closed. The page holds its stream from load and starts the run with a message, so the count starts with the run,
 // and a tab closed at any moment after that is caught. A reload reconnects well within ten seconds.
 func (c *conv) watch(ctx context.Context, r *run) {
@@ -336,11 +401,11 @@ func (c *conv) watch(ctx context.Context, r *run) {
 			return
 		case <-time.After(5 * time.Second):
 		}
-		if idle++; c.s.Streams("chat") > 0 {
+		if idle++; c.s.Streams("media") > 0 {
 			idle = 0
 		}
 	}
-	c.end(r, "the chat page was closed")
+	c.end(r, "the dalcy-ui page was closed")
 }
 
 // end stops r if it is still the running Claude, and publishes the state.

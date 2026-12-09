@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -116,4 +117,92 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
 	return cmd, release, nil
+}
+
+// MountSources are the host paths that cmd, from AgentCommand, mounts in its sandbox, read from its bubblewrap
+// arguments, so they are always the mounts the sandbox gets.
+func MountSources(cmd *exec.Cmd) []string {
+	var out []string
+	for i := 1; i+2 < len(cmd.Args) && cmd.Args[i] != "--"; i++ {
+		switch cmd.Args[i] {
+		case "--bind", "--ro-bind", "--ro-bind-try", "--dev-bind":
+			src := cmd.Args[i+1]
+			if n, ok := strings.CutPrefix(src, "/proc/self/fd/"); ok {
+				k, _ := strconv.Atoi(n) // the descriptor bubblewrap gets; this process's own gives the path
+				src, _ = os.Readlink("/proc/self/fd/" + strconv.Itoa(int(cmd.ExtraFiles[k-3].Fd())))
+			}
+			if src != "" {
+				out = append(out, src)
+			}
+			i += 2
+		}
+	}
+	return out
+}
+
+// Outside returns a *RefusedError when the state directory dir and a mount source are the same directory or one holds
+// the other, by any of three rules: the real paths, after symlinks, where one holds the other; dev:ino, where dir or a
+// folder above it is the source under another path; and /proc/self/mountinfo, where both are on one filesystem and
+// one's path inside it holds the other's, which catches a bind mount of a folder inside a source. A dir that does not
+// exist yet is resolved through its deepest existing parent.
+func Outside(dir string, sources []string) error {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return refuse(dir, err.Error())
+	}
+	var mounts [][3]string // device, root inside the filesystem, mount point
+	esc := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) > 4 {
+			mounts = append(mounts, [3]string{f[2], esc.Replace(f[3]), esc.Replace(f[4])})
+		}
+	}
+	within := func(p, root string) bool { return p == root || root == "/" || strings.HasPrefix(p, root+"/") }
+	real := func(p string) (string, error) {
+		p, rest := filepath.Clean(p), ""
+		for _, err := os.Lstat(p); err != nil && p != "/"; _, err = os.Lstat(p) {
+			rest, p = filepath.Join(filepath.Base(p), rest), filepath.Dir(p)
+		}
+		p, err := filepath.EvalSymlinks(p)
+		return filepath.Join(p, rest), err
+	}
+	place := func(p string) (string, string) { // the last mount on the longest mount point is the one on top
+		var m [3]string
+		for _, n := range mounts {
+			if within(p, n[2]) && len(n[2]) >= len(m[2]) {
+				m = n
+			}
+		}
+		return m[0], filepath.Join(m[1], strings.TrimPrefix(p, m[2]))
+	}
+	rdir, err := real(dir)
+	if err != nil {
+		return refuse(dir, err.Error())
+	}
+	dev, path := place(rdir)
+	for _, src := range sources {
+		rsrc, err := real(src)
+		if err != nil {
+			return refuse(dir, err.Error())
+		}
+		sdev, spath := place(rsrc)
+		s, serr := os.Stat(rsrc)
+		alias := false
+		for p := rdir; serr == nil && !alias && p != "/"; p = filepath.Dir(p) {
+			a, err := os.Stat(p)
+			alias = err == nil && os.SameFile(a, s)
+		}
+		for _, r := range []struct {
+			hit bool
+			why string
+		}{{rdir == rsrc, "it is "}, {within(rdir, rsrc), "it is inside "}, {within(rsrc, rdir), "it holds "},
+			{alias, "it or a folder above it is, under another path, "},
+			{dev == sdev && (within(path, spath) || within(spath, path)), "through a bind mount, it is, holds or is in "},
+		} {
+			if r.hit {
+				return refuse(dir, r.why+src+", and Claude's sandbox shows "+src)
+			}
+		}
+	}
+	return nil
 }

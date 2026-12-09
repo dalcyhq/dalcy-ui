@@ -332,8 +332,98 @@ const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
   thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false,
-  online: false, busy: false, fixing: false, fixed: false, renewing: false,
+  online: false, busy: false, link: "idle", renewal: null,
 };
+
+// LINK is the page's one state machine for what it waits on from dalcy-ui, held in tl.link and changed only by move:
+// idle; sending, a chat message on its way; renewing, the page getting its CSRF value or token; failed, that or a send
+// ran out of time or tries. A step that waits always ends under the page's deadline, so sending and renewing always
+// end, and failed leaves the controls on. Only the user's input leads out of failed (retry, see input), so every kind
+// of request it starts renews and is sent with new tries. An event the table does not list for the state changes
+// nothing.
+const LINK = {
+  idle: { send: "sending", renew: "renewing" },
+  sending: { sent: "idle", sendFailed: "failed" },
+  renewing: { send: "sending", renewed: "idle", renewalFailed: "failed" }, // a send shares the renewal
+  failed: { retry: "idle" },
+};
+function move(event) {
+  tl.link = LINK[tl.link][event] || tl.link;
+  controls();
+}
+
+// ACTIONS is the media page's one table of what the user can do: every button (by id, or by data-action for the ones
+// made per chip, plan request or sheet), every form and every shortcut key, with what it runs. input is the only
+// listener that runs them. A key row lists its keys; mod means Ctrl or ⌘ is held, and field that the key works while
+// typing in a field. A row runs only while its button (or control, for a key) is on and when, if any, allows it.
+const ACTIONS = [
+  { name: "zoom-in", run: () => zoomBy(2) },
+  { name: "zoom-out", run: () => zoomBy(0.5) },
+  { name: "zoom-fit", run: () => zoomBy(0) },
+  { name: "new-edit", run: () => newEdit() },
+  { name: "remove-chip", run: (b) => { // a chip of the timeline
+    if (b.dataset.kind === "clip") tl.selClip = null; else tl.st.mark = [null, null];
+    update();
+  } },
+  { name: "zoom in key", keys: ["=", "+"], when: check, run: () => zoomBy(2) },
+  { name: "zoom out key", keys: ["-"], when: check, run: () => zoomBy(0.5) },
+  { name: "transport keys", keys: [" ", "j", "J", "k", "K", "l", "L", "ArrowLeft", "ArrowRight", "i", "I", "o", "O"],
+    when: check, run: (b, e) => {
+      tl.st = T.key(tl.st, e.key, frames());
+      keepInView();
+      update();
+    } },
+  { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
+  { name: "draft-here", run: () => draft() },
+  { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
+  { name: "scopes-toggle", run: () => toggleScopes() },
+  { name: "scope-check", run: () => request(vw.scopeSend, "scope") },
+  { name: "open-sheet", run: (img) => openSheet(sheets.get(img.dataset.file)) },
+  { name: "drawer-form", run: () => sendFrom($("drawer-text")) },
+  { name: "bar", run: () => { if (!$("bar").hidden) sendFrom($("bar-text")); } },
+  { name: "bar key", keys: ["k", "K"], mod: true, field: true, run: () => openBar() },
+  { name: "bar slash", keys: ["/"], run: () => openBar() },
+  { name: "close key", keys: ["Escape"], field: true, run: () => { $("bar").hidden = $("ask-menu").hidden = true; } },
+  { name: "ask-this", run: () => askThis() },
+  { name: "restart", run: () => chatWrite(() => post("/api/chat/restart", {})) },
+  { name: "resume", run: () => chatWrite(() => post("/api/chat/resume", { resume: true })) },
+  { name: "start-new", run: () => chatWrite(() => post("/api/chat/resume", { resume: false })) },
+  { name: "answer", run: (b) => // Allow or Decline of a plan request
+    chatWrite(() => post("/api/chat/answer", { id: b.dataset.id, allow: b.dataset.allow === "true" })) },
+  { name: "drop-chip", run: (b) => dropChip(b.dataset.text) }, // a chip of the drawer or the bar
+];
+
+// row finds the ACTIONS row of a user event and the element it acts on: the button or form, or none for a key. A key
+// typed in a field (but a field row's), or with Ctrl, ⌘ or Alt held (but a mod row's Ctrl or ⌘), has no row. A form's
+// own submit button (one with no row) is the form's row; buttons the page makes are type="button" and submit nothing.
+function row(e) {
+  if (e.type === "keydown") {
+    const typing = e.target.closest?.("input, textarea, select, button"), mod = !!(e.ctrlKey || e.metaKey);
+    return [ACTIONS.find((a) => a.keys?.includes(e.key) && !e.altKey && !!a.mod === mod && (a.field || !typing)), null];
+  }
+  const named = (x) => x && ACTIONS.find((a) => !a.keys && a.name === (x.dataset?.action || x.id));
+  let el = e.type === "submit" ? e.target : e.target.closest?.("button, [data-action]");
+  if (!named(el) && el?.type === "submit" && el.form) el = el.form;
+  return [named(el), el];
+}
+
+// input is the page's one listener for the user's clicks, keys and form submits; start() adds it in the capture phase,
+// so it runs before anything else sees the event. It runs the event's row once. It is also the only way out of failed:
+// there a click or submit anywhere, or a shortcut key, is the retry. The page first gets what it lacks, so a control
+// that needs the project comes back on too, and then runs the row once. Requests the page retries by itself never
+// leave failed.
+function input(e) {
+  const [a, el] = row(e);
+  if (!a && e.type === "keydown") return; // only a shortcut is input
+  if (a) e.preventDefault();
+  const run = () => {
+    if (a && !(el || $(a.control || "") || {}).disabled && (!a.when || a.when())) a.run(el, e);
+  };
+  if (tl.link !== "failed") return run();
+  move("retry");
+  if (!tl.csrf || !tl.project || !tl.token) renew().then(run, () => {});
+  else run();
+}
 
 function $(id) { return document.getElementById(id); }
 
@@ -369,49 +459,96 @@ function showProject(p) {
 // stays shown, disabled, with the reason as its title.
 function controls() {
   const p = tl.project, ready = p && p.state === "ready";
+  const loading = tl.link === "failed" ? "dalcy-ui did not answer; click anywhere on the page to try again." :
+    "The page is still loading.";
   const ask = tl.stale ? "This page is out of date; reload it to work here." :
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
-    tl.tokenWait && tl.renewing ? "The page is getting a new token from dalcy-ui." :
-    tl.tokenWait || !tl.csrf || !p ? "The page is still loading." : ""; // with no token asked for, a click asks
-  const noProject = ready ? "" : !p ? "The page is still loading." : "The folder has no project dalcy check accepts.";
+    tl.link === "renewing" && tl.csrf && p ? "The page is getting a new token from dalcy-ui." :
+    tl.link === "renewing" || !p && tl.link !== "failed" ? "The page is still loading." : ""; // a click renews
+  const noProject = ready ? "" : !p ? loading : "The folder has no project dalcy check accepts.";
   const video = typeof vw === "object" && vw.shown && vw.shown.mode !== "still" ? "" : "No video is in the viewer.";
   const why = {
-    "new-edit": ask || (tl.busy ? "dalcy init is running." : p.state !== "none" ? "The folder already has a project." : ""),
+    "new-edit": ask || (tl.busy ? "dalcy init is running." : !p ? loading : p.state !== "none" ?
+      "The folder already has a project." : ""),
     "zoom-out": noProject, "zoom-in": noProject, "zoom-fit": noProject, "scopes-toggle": noProject,
     "viewer-play": noProject || video, "draft-here": ask || noProject, "scope-check": ask || noProject,
   };
-  for (const [id, reason] of Object.entries(why)) Object.assign($(id), { disabled: !!reason, title: reason });
-}
-
-// recover gets the page's CSRF value again after dalcy-ui refused it (403). It runs once until a request succeeds
-// again, and a refusal while it runs changes nothing, so refusals never loop.
-function recover() {
-  if (tl.fixing || tl.fixed) return;
-  [tl.fixing, tl.fixed, tl.csrf] = [true, true, ""];
-  controls();
-  loadProject().finally(() => { tl.fixing = false; controls(); });
+  // The drawer: Claude must be installed and its chat loaded, and a saved conversation picked or dropped first.
+  const d = typeof dw === "object" ? dw : { missing: false, st: null, cards: [] };
+  const chat = ask || (d.missing ? "Claude is not installed; install Claude Code and sign in to it to use the drawer." :
+    !d.st ? "The drawer is still loading." : "");
+  const talk = chat || (d.st.resume ? "Resume the saved conversation or start a new one first." : "");
+  const send = talk || (d.st.status === "working" ? "Claude is answering." : tl.link === "sending" ? "Sending…" : "");
+  Object.assign(why, { "drawer-send": send, "drawer-text": send, "bar-text": send, "ask-this": talk,
+    "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? "Claude is not running." : ""),
+    "resume": chat || (d.st.resume ? "" : "There is no saved conversation.") });
+  why["start-new"] = why.resume;
+  const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk])];
+  for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason }); // Allow, Decline: d.cards
 }
 
 // refused handles dalcy-ui refusing the page itself, and reports whether r was such a refusal: a later page took
-// over (the page is out of date), the token is unknown (the page asks for a new one), or the CSRF value was refused.
+// over (the page is out of date), the token is unknown, or the CSRF value was refused. The page drops what was refused
+// and renews it.
 function refused(r) {
   const page = r.headers.get("X-Dalcy-Page");
   if (page && r.headers.get("X-Dalcy-Token") !== String(tl.token)) return true; // about a token the page dropped
   if (page === "stale") outOfDate();
-  else if (page === "unknown") pageToken(true).catch(() => {});
-  else if (r.status === 403) recover();
-  else {
-    if (r.ok) tl.fixed = false;
-    return false;
-  }
+  else if (page === "unknown" || r.status === 403) {
+    if (page) [tl.token, tl.tokenWait] = [0, null];
+    else tl.csrf = "";
+    renew().catch(() => {}); // a request waiting for it shares it; it ends renewed or failed
+  } else return false;
   return true;
 }
 
+// renew gets the page's CSRF value and project, or its token, when it lacks one, one renewal at a time, and returns
+// the token. Outside a send it is the renewing state, which ends renewed or failed. From failed it asks nothing:
+// only a click, the retry, leads on.
+function renew() {
+  if (tl.link === "failed") return Promise.reject(new Error("dalcy-ui did not answer; try again."));
+  return tl.renewal ??= (async () => {
+    move("renew");
+    try {
+      if (tl.csrf && tl.project) await pageToken().catch((err) => { if (tl.csrf) throw err; }); // a 403 drops it
+      if (!tl.csrf || !tl.project) await loadProject(); // the CSRF value and project, and then the token
+      if (!tl.csrf || !tl.token) throw new Error("dalcy-ui did not give the page its CSRF value and token.");
+      move("renewed");
+      return tl.token;
+    } catch (err) {
+      move("renewalFailed");
+      throw err;
+    } finally {
+      tl.renewal = null;
+    }
+  })();
+}
+
+// WAIT_MS is how long the page waits for an answer of dalcy-ui that holds a control off: the page token, the CSRF
+// value, and a chat message with its answer.
+const WAIT_MS = 10000;
+
+// timed is the page's one deadline: it runs step(signal) and rejects once WAIT_MS has passed or outer aborts, and then
+// aborts signal too, so the step's request ends with the wait.
+async function timed(step, outer) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT_MS);
+  outer?.addEventListener("abort", () => stop.abort());
+  const late = new Promise((_, fail) => stop.signal.addEventListener("abort",
+    () => fail(new Error("dalcy-ui did not answer within " + WAIT_MS / 1000 + " s."))));
+  try {
+    return await Promise.race([step(stop.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function loadProject() {
-  const r = await fetch("/api/project", { cache: "no-store" });
+  const [r, p] = await timed(async (signal) => {
+    const r = await fetch("/api/project", { cache: "no-store", signal });
+    return [r, r.ok ? await r.json() : null];
+  });
   if (!r.ok) return;
   tl.csrf = r.headers.get("X-Dalcy-CSRF") || tl.csrf;
-  const p = await r.json();
   try { await pageToken(); } catch { return; } finally { controls(); } // the project shows once the page has its token
   showProject(p);
 }
@@ -421,20 +558,20 @@ async function loadProject() {
 // know the held token, drops it and asks again. An answer becomes the held token only when it answers the newest
 // request; a caller waiting on an older request gets the newest one's token. Every end of the newest request
 // (a token, a refusal, a network error, an abort) clears it in one place and sets the controls again.
-function pageToken(renew = false) {
-  if (renew) [tl.token, tl.tokenWait] = [0, null];
+function pageToken() {
   if (tl.token) return Promise.resolve(tl.token);
   if (tl.tokenWait) return tl.tokenWait;
   if (!tl.csrf) return Promise.reject(new Error("The page is still loading.")); // never a request dalcy-ui refuses
   const ask = ++tl.tokenAsk;
-  tl.renewing = renew;
   tl.tokenWait = (async () => {
     try {
-      const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}",
-        headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf } });
-      if (r.status === 403) recover();
+      const [r, token] = await timed(async (signal) => {
+        const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}", signal,
+          headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf } });
+        return [r, r.ok ? (await r.json()).token : 0];
+      });
+      if (r.status === 403) tl.csrf = "";
       if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " to the page token request");
-      const { token } = await r.json();
       if (ask !== tl.tokenAsk) return pageToken();
       tl.token = token;
       return token;
@@ -442,7 +579,7 @@ function pageToken(renew = false) {
       if (ask !== tl.tokenAsk) return pageToken();
       throw err;
     } finally {
-      if (ask === tl.tokenAsk) [tl.tokenWait, tl.renewing] = [null, false]; // the next caller asks again
+      if (ask === tl.tokenAsk) tl.tokenWait = null; // the next caller asks again
       controls();
     }
   })();
@@ -471,14 +608,19 @@ function outOfDate() {
     "Reload this page to work here.";
 }
 
-// post sends a request that changes dalcy-ui's state, with the page's token. Every POST of the page but the token
-// request itself goes through it.
+// post sends a request that changes dalcy-ui's state, with the page's token, renewing the token or CSRF value first
+// when the page lacks one. A refusal of the page (see refused) renews what was refused, and the request is sent again,
+// at most twice (the CSRF value, then the token), so a click of any kind reaches dalcy-ui once the page has what it
+// needs. Every POST of the page but the token request itself goes through it.
 async function post(path, body, signal) {
-  const token = await pageToken();
-  return fetch(path, {
-    method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
-    headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
-  });
+  for (let n = 0; ; n++) {
+    const token = tl.csrf && tl.token ? tl.token : await renew();
+    const r = await fetch(path, {
+      method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
+      headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
+    });
+    if (n === 2 || !refused(r) || tl.stale) return r; // a later page took over: never sent again
+  }
 }
 
 // newEdit asks dalcy-ui to run dalcy init. Whatever happens, New edit is set from the state again at the end.
@@ -515,11 +657,9 @@ function showChips() {
     const li = el("li", "chip", chip.text);
     if (chip.kind !== "playhead") {
       const x = el("button", "", "×");
+      x.type = "button";
       x.setAttribute("aria-label", "Remove");
-      x.addEventListener("click", () => {
-        if (chip.kind === "clip") tl.selClip = null; else tl.st.mark = [null, null];
-        update();
-      });
+      Object.assign(x.dataset, { action: "remove-chip", kind: chip.kind });
       li.append(x);
     }
     return li;
@@ -681,25 +821,15 @@ function tick(now) {
   requestAnimationFrame(tick);
 }
 
-function onKey(e) {
-  if (!check() || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, button, select")) return;
-  if (e.key === "=" || e.key === "+") { zoomBy(2); e.preventDefault(); return; }
-  if (e.key === "-") { zoomBy(0.5); e.preventDefault(); return; }
-  const n = T.key(tl.st, e.key, frames());
-  if (!n) return;
-  e.preventDefault();
-  tl.st = n;
-  keepInView();
-  update();
-}
 
 function start() {
+  for (const type of ["click", "keydown", "submit"]) document.addEventListener(type, input, true);
   tl.thumbs = new Thumbs(() => draw(), THUMB);
   tl.send = T.sender(async (body, seq, signal) => {
     if (!tl.stale) await answer(await post("/api/selection", { ...JSON.parse(body), seq }, signal));
   }, 250, setTimeout, clearTimeout, (err) => {
     $("selection-status").textContent = err ? "The selection did not reach dalcy-ui; retrying. " + err : "";
-  }, 5000, ids.next);
+  }, WAIT_MS, ids.next);
   const canvas = $("timeline");
   canvas.addEventListener("click", (e) => {
     const r = canvas.getBoundingClientRect();
@@ -720,18 +850,12 @@ function start() {
       draw();
     }
   }, { passive: false });
-  $("zoom-in").addEventListener("click", () => zoomBy(2));
-  $("zoom-out").addEventListener("click", () => zoomBy(0.5));
-  $("zoom-fit").addEventListener("click", () => zoomBy(0));
-  $("new-edit").addEventListener("click", newEdit);
-  document.addEventListener("keydown", onKey);
   window.addEventListener("resize", draw);
   events.addEventListener("project", (e) => showProject(JSON.parse(e.data)));
   events.addEventListener("open", () => { tl.online = true; loadProject(); });
   events.addEventListener("error", () => { tl.online = false; controls(); });
   tl.online = events.readyState === 1;
-  controls();
-  loadProject();
+  renew().catch(() => {});
   requestAnimationFrame(tick);
 }
 
