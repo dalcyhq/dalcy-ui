@@ -55,15 +55,17 @@ func (a *App) pagePost(w http.ResponseWriter, s *server.Session) {
 	_, _ = fmt.Fprintf(w, `{"token": %d}`, t)
 }
 
-// current answers a request of a page that is not the session's newest with 410, and of a token the session never
-// gave with 400, and reports whether the request may go on. It echoes the token, so the page can tell its answers.
-// a.mu is held.
+// current answers a request of a page that is not the session's newest with 410 and X-Dalcy-Page: stale, and of a
+// token the session never gave with 400 and X-Dalcy-Page: unknown, and reports whether the request may go on. It
+// echoes the token, so the page can tell its answers. a.mu is held.
 func (a *App) current(w http.ResponseWriter, s *server.Session, token int64) bool {
 	w.Header().Set("X-Dalcy-Token", strconv.FormatInt(token, 10))
 	switch {
 	case token >= 1 && token < a.tokens[s]:
+		w.Header().Set("X-Dalcy-Page", "stale")
 		http.Error(w, "another page of this session loaded later; reload this one to work here", http.StatusGone)
 	case token < 1 || token > a.tokens[s]:
+		w.Header().Set("X-Dalcy-Page", "unknown")
 		http.Error(w, "the request names a page token this session never gave", http.StatusBadRequest)
 	default:
 		return true

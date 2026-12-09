@@ -195,7 +195,7 @@ func diagnostic(res sandbox.Result) string {
 func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/edit/new":
-		a.newEdit(w, s)
+		a.newEdit(w, r, s)
 	case "POST /api/page":
 		a.pagePost(w, s)
 	case "POST /api/selection":

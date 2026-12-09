@@ -331,7 +331,7 @@ const ids = T.counter();
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
-  thumbs: null, frame: 0, send: null, token: 0, stale: false,
+  thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -368,31 +368,68 @@ async function loadProject() {
   if (!r.ok) return;
   tl.csrf = r.headers.get("X-Dalcy-CSRF") || tl.csrf;
   const p = await r.json();
-  if (!tl.token) { // the page's token, before it can make any request
-    const t = await post("/api/page", {});
-    if (!t.ok) return;
-    tl.token = (await t.json()).token;
-  }
+  try { await pageToken(); } catch { return; } // the page shows the project only once it has its token
   showProject(p);
 }
 
-// answer takes dalcy-ui's answer to a numbered request of this page. An answer for another page's token counts as no
-// answer, so the request is sent again. A 410 means a later page of the session took over: this page says so and
-// stops asking. A 409 means the project changed under the page: it loads the project again, and the old request
-// counts as answered. Any other refusal is retried.
+// pageToken returns the page's one token, the number dalcy-ui gives each page load. It is the only code that asks for
+// one (POST /api/page). Callers at the same time share one request and its answer. renew, for when dalcy-ui does not
+// know the held token, drops it and asks again. An answer becomes the held token only when it answers the newest
+// request; a caller waiting on an older request gets the newest one's token.
+function pageToken(renew = false) {
+  if (renew) [tl.token, tl.tokenWait] = [0, null];
+  if (tl.token) return Promise.resolve(tl.token);
+  if (tl.tokenWait) return tl.tokenWait;
+  const ask = ++tl.tokenAsk;
+  tl.tokenWait = (async () => {
+    let token;
+    try {
+      const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}",
+        headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf } });
+      if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " to the page token request");
+      token = (await r.json()).token;
+    } catch (err) {
+      if (ask !== tl.tokenAsk) return pageToken();
+      tl.tokenWait = null; // the next caller asks again
+      throw err;
+    }
+    if (ask !== tl.tokenAsk) return pageToken();
+    [tl.token, tl.tokenWait] = [token, null];
+    return token;
+  })();
+  return tl.tokenWait;
+}
+
+// answer takes dalcy-ui's answer to a numbered request of this page. An answer for another token counts as no answer,
+// so the request is sent again. When dalcy-ui does not know the token, the page asks for a new one and sends the
+// request again with it. When a later page of the session took over, this page says so and stops asking. A 409
+// means the project changed under the page: it loads the project again, and the old request counts as answered. Any
+// other refusal is retried.
 async function answer(r) {
   if (r.headers.get("X-Dalcy-Token") !== String(tl.token)) throw new Error("the answer was for another page");
-  if (r.status === 410) {
-    tl.stale = true;
-    $("stale").textContent = "This page is out of date: the folder was opened again in another tab or by a reload. " +
-      "Reload this page to work here.";
+  const page = r.headers.get("X-Dalcy-Page");
+  if (page === "stale") outOfDate();
+  else if (page === "unknown") {
+    pageToken(true).catch(() => {});
+    throw new Error("dalcy-ui does not know this page; asking for a new token");
   } else if (r.status === 409) loadProject();
   else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
 }
 
+// outOfDate stops the page's requests and says why, once.
+function outOfDate() {
+  if (tl.stale) return;
+  tl.stale = true;
+  $("stale").textContent = "This page is out of date: the folder was opened again in another tab or by a reload. " +
+    "Reload this page to work here.";
+}
+
+// post sends a request that changes dalcy-ui's state, with the page's token. Every POST of the page but the token
+// request itself goes through it.
 async function post(path, body, signal) {
+  const token = await pageToken();
   return fetch(path, {
-    method: "POST", cache: "no-store", body: JSON.stringify(body), signal,
+    method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
     headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
   });
 }
@@ -403,7 +440,10 @@ async function newEdit() {
   $("timeline-status").textContent = "Running dalcy init…";
   const r = await post("/api/edit/new", {});
   b.disabled = false;
-  if (!r.ok) $("timeline-status").textContent = "New edit failed: " + (await r.text()).trim();
+  const page = r.headers.get("X-Dalcy-Page");
+  if (page === "stale") outOfDate();
+  else if (!r.ok) $("timeline-status").textContent = "New edit failed: " + (await r.text()).trim();
+  if (page === "unknown") pageToken(true).catch(() => {});
 }
 
 // sendSelection tells the server the current selection once it settles. A 409 means the project changed under the
@@ -603,7 +643,7 @@ function onKey(e) {
 function start() {
   tl.thumbs = new Thumbs(() => draw(), THUMB);
   tl.send = T.sender(async (body, seq, signal) => {
-    if (!tl.stale) await answer(await post("/api/selection", { ...JSON.parse(body), seq, token: tl.token }, signal));
+    if (!tl.stale) await answer(await post("/api/selection", { ...JSON.parse(body), seq }, signal));
   }, 250, setTimeout, clearTimeout, (err) => {
     $("selection-status").textContent = err ? "The selection did not reach dalcy-ui; retrying. " + err : "";
   }, 5000, ids.next);

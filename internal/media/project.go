@@ -113,8 +113,17 @@ func mediaFiles(folder string) map[string]string {
 }
 
 // newEdit runs `dalcy init` for a folder without a project. The server refuses when the project exists, and dalcy
-// refuses again (without --force) when one appears in between, so an existing project is never replaced.
-func (a *App) newEdit(w http.ResponseWriter, s *server.Session) {
+// refuses again (without --force) when one appears in between, so an existing project is never replaced. Only the
+// session's newest page may ask.
+func (a *App) newEdit(w http.ResponseWriter, r *http.Request, s *server.Session) {
+	var req struct{ Token int64 }
+	_ = json.NewDecoder(r.Body).Decode(&req) // a body without a token is refused below
+	a.mu.Lock()
+	ok := a.current(w, s, req.Token)
+	a.mu.Unlock()
+	if !ok {
+		return
+	}
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
 		http.Error(w, projectFile+" already exists; dalcy-ui never replaces a project", http.StatusConflict)
 		return
