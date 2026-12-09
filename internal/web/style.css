@@ -87,3 +87,12 @@ header { grid-column: 1; }
 #bar[hidden], #ask-menu[hidden] { display: none; }
 #ask-menu { position: absolute; z-index: 10; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
   padding: 4px; }
+#plans { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; overflow-y: auto; max-height: 50vh; }
+#trim-n { width: 4em; }
+button.refused { opacity: 0.6; font-style: italic; }
+.plan .steps { margin: 0 0 6px; padding-left: 20px; font-size: 13px; }
+.diff .add { color: #2e7d32; } .diff .del { color: var(--error); }
+.split { position: relative; --at: 50%; } .split img { display: block; width: 100%; }
+.split img.after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--at)); }
+.split input { width: 100%; }
+.plan video { width: 100%; }
