@@ -59,14 +59,12 @@ type App struct {
 	lists    map[*server.Session]*Listing
 	projects map[*server.Session]Project
 	sels     map[*server.Session]*Selection
-	seqs     map[*server.Session]int64 // the highest selection seq each page sent; it outlives a project reload
 }
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
 func New(folder string, run Runner, web fs.FS) *App {
 	return &App{folder: folder, run: run, web: web, lists: map[*server.Session]*Listing{},
-		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
-		seqs: map[*server.Session]int64{}}
+		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{}}
 }
 
 // StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept

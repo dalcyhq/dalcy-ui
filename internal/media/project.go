@@ -23,6 +23,9 @@ type Project struct {
 	Error string            `json:"error,omitempty"`
 	Check json.RawMessage   `json:"check,omitempty"`
 	Media map[string]Source `json:"media,omitempty"`
+	// SelectionSeq is the highest selection seq the session's pages sent. It outlives a reload of the project, and a
+	// reloaded page numbers its selections above it.
+	SelectionSeq int64 `json:"selection_seq"`
 
 	revision string // the revision in Check
 }
@@ -53,7 +56,7 @@ func (a *App) load(s *server.Session) {
 		p = a.check(s)
 	}
 	a.mu.Lock()
-	p.Rev = a.projects[s].Rev + 1
+	p.Rev, p.SelectionSeq = a.projects[s].Rev+1, a.projects[s].SelectionSeq
 	a.projects[s], a.sels[s] = p, nil // a new load may change the revision, so the old selection is dropped
 	a.mu.Unlock()
 	_ = s.Publish("project", p)
@@ -136,12 +139,14 @@ func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Se
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if p := a.projects[s]; p.State != "ready" || p.revision != sel.Revision {
+	p := a.projects[s]
+	if p.State != "ready" || p.revision != sel.Revision {
 		http.Error(w, "the selection names a revision that is not loaded", http.StatusConflict)
 		return
 	}
-	if sel.Seq > a.seqs[s] {
-		a.sels[s], a.seqs[s] = &sel, sel.Seq
+	if sel.Seq > p.SelectionSeq {
+		p.SelectionSeq, a.sels[s] = sel.Seq, &sel
+		a.projects[s] = p
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

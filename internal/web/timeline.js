@@ -195,8 +195,10 @@ T.chips = (sel, check, media) => {
 };
 
 // sender returns the one queue of selection posts: a function that takes the latest body the page wants on the
-// server. Each new body gets the next sequence number, which grows across page loads, so a return to an earlier
-// selection is newer than the one it replaces. The server keeps only the highest number and takes a lower or equal
+// server. Each new body gets the next sequence number, so a return to an earlier selection is newer than the one it
+// replaces. The number is above every number the page used, the clock, and the floor the server gives (send.floor),
+// which is the highest number it took for the session; a page reloaded after the clock went back so still numbers
+// above the selections of the page before it. The server keeps only the highest number and takes a lower or equal
 // one as a no-op, so a post can be sent again, or arrive late, without moving the selection back.
 // A new body restarts the wait of delay ms. One post runs at a time; post(body, seq, signal) resolves when the server
 // answered and throws when it did not, and a post with no answer after limit ms is aborted. Every outcome ends the
@@ -228,7 +230,7 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     t = timer(flush, wait);
     wait = Math.min(wait * 2, 8000);
   };
-  return (body) => {
+  const send = (body) => {
     if (!want || body !== want.body) {
       seq = Math.max(now(), seq + 1);
       want = { body, seq };
@@ -236,6 +238,8 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     cancel(t);
     t = timer(flush, delay);
   };
+  send.floor = (n) => { seq = Math.max(seq, n); };
+  return send;
 };
 
 // Thumbs seeks one hidden <video> per media URL to each wanted frame and keeps the drawn tiles. A URL whose video
@@ -328,6 +332,7 @@ function showProject(p) {
   if (!p || p.rev <= tl.rev) return; // an older project arrived after a newer one
   tl.rev = p.rev;
   tl.project = p;
+  tl.send.floor(p.selection_seq || 0);
   tl.selClip = null;
   tl.st = { playhead: 0, speed: 0, mark: [null, null] };
   $("new-edit").hidden = p.state !== "none";
