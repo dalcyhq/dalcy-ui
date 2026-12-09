@@ -289,6 +289,7 @@ function show() {
   video.hidden = !(pic && pic.url);
   if (video.hidden && !video.paused) video.pause();
   vw.shown = pic ? pic.shown : null;
+  controls();
   $("viewer-label").textContent = label + (vw.err ? " · " + vw.err : "");
 }
 
@@ -383,7 +384,6 @@ function startViewer() {
   };
   document.addEventListener("project", (e) => {
     vw.mode = vw.clip = vw.shown = null;
-    $("viewer-box").hidden = e.detail.state !== "ready";
     video.removeAttribute("src");
     video.hidden = $("viewer-still").hidden = true;
     $("viewer-label").textContent = "Click a clip to see its source, or press D for a draft of the program here.";
@@ -394,7 +394,7 @@ function startViewer() {
     show();
   });
   document.addEventListener("keydown", (e) => {
-    if ((e.key === "d" || e.key === "D") && check() && !e.ctrlKey && !e.metaKey && !e.altKey &&
+    if ((e.key === "d" || e.key === "D") && !$("draft-here").disabled && !e.ctrlKey && !e.metaKey && !e.altKey &&
       !e.target.closest?.("input, textarea, button, select")) { e.preventDefault(); draft(); }
   });
   video.addEventListener("error", () => { if (video.getAttribute("src")) { vw.mode = "still"; show(); } });

@@ -27,7 +27,8 @@ which stops first. Scopes shows a waveform, a vectorscope and a luma histogram o
 browser and marked approximate: with WebGL2 they use every pixel, or every fourth pixel when a frame takes over 8 ms,
 and without WebGL2 they use canvas 2D at 480×270. Check with dalcy runs `dalcy scope` on the same program frame and
 shows FFmpeg's waveform and vectorscope beside them. Only the page opened last can change the selection or ask for
-jobs: an older tab, or the page before a reload, says it is out of date and asks for a reload.
+jobs: an older tab, or the page before a reload, says it is out of date and asks for a reload. A control that cannot work
+yet stays on the page, disabled, and its tooltip says why.
 
 The chat page (`/chat.html`, linked from the media page) talks to the user's installed `claude`. Claude can read the
 folder, ask for the timeline's selection and propose a plan; each plan shows as a card that the user allows or
