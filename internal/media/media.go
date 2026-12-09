@@ -1,5 +1,6 @@
-// Package media is the open-folder view: it lists the media files at the top of the folder, probes each with
-// `dalcy probe`, makes each video's `dalcy sheet`, and serves the media page.
+// Package media is the open-folder view and the timeline: it lists the media files at the top of the folder, probes
+// each with `dalcy probe`, makes each video's `dalcy sheet`, makes a project with New edit, loads the project with
+// `dalcy check`, and serves the page.
 package media
 
 import (
@@ -54,13 +55,16 @@ type App struct {
 	web    fs.FS
 	sheets sync.Mutex // sheets of one folder share sheet.graph.txt, sheet.log and label files, so they run one at a time
 
-	mu    sync.Mutex
-	lists map[*server.Session]*Listing
+	mu       sync.Mutex
+	lists    map[*server.Session]*Listing
+	projects map[*server.Session]Project
+	sels     map[*server.Session]*Selection
 }
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
 func New(folder string, run Runner, web fs.FS) *App {
-	return &App{folder: folder, run: run, web: web, lists: map[*server.Session]*Listing{}}
+	return &App{folder: folder, run: run, web: web, lists: map[*server.Session]*Listing{},
+		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{}}
 }
 
 // StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept
@@ -71,6 +75,7 @@ func (a *App) StartSession(s *server.Session) {
 	a.lists[s] = l
 	a.mu.Unlock()
 	go a.open(s, l)
+	go a.load(s)
 }
 
 // update changes the listing under the lock and sends the whole listing to the page.
@@ -192,21 +197,34 @@ func diagnostic(res sandbox.Result) string {
 	return fmt.Sprintf("dalcy exited with status %d", res.ExitCode)
 }
 
-// ServeSession serves the page, its assets and the listing.
+// ServeSession serves the page, its assets, the listing and the project, and takes New edit and the selection.
 func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Session) {
-	if r.Method != http.MethodGet {
-		http.NotFound(w, r)
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case "/api/edit/new":
+			a.newEdit(w, s)
+		case "/api/selection":
+			a.selectionPost(w, r, s)
+		default:
+			http.NotFound(w, r)
+		}
 		return
 	}
 	switch r.URL.Path {
-	case "/api/media":
+	case "/api/media", "/api/project":
 		a.mu.Lock()
-		b, _ := json.Marshal(a.lists[s]) // a Listing always marshals
+		var b []byte
+		if r.URL.Path == "/api/media" {
+			b, _ = json.Marshal(a.lists[s]) // a Listing always marshals
+		} else {
+			b, _ = json.Marshal(a.projects[s]) // so does a Project
+		}
 		a.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		_, _ = w.Write(b)
-	case "/", "/app.js", "/style.css", "/chat.html", "/chat.js":
+	case "/", "/app.js", "/timeline.js", "/style.css", "/chat.html", "/chat.js":
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")

@@ -6,6 +6,7 @@
 <title>dalcy-ui</title>
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
+<script src="/timeline.js" defer></script>
 </head>
 <body>
 <header>
@@ -13,6 +14,22 @@
   <p id="status">Opening the folder…</p>
 </header>
 <main>
+  <section id="edit" aria-label="Timeline">
+    <h2>Timeline <span class="label">before cuts</span> <span id="timeline-facts" class="facts-line"></span></h2>
+    <p id="timeline-status" class="note-line"></p>
+    <button id="new-edit" hidden>New edit</button>
+    <div id="timeline-box" hidden>
+      <div class="tools">
+        <button id="zoom-out" aria-label="Zoom out">−</button>
+        <button id="zoom-in" aria-label="Zoom in">+</button>
+        <button id="zoom-fit">Fit</button>
+        <span id="zoom-level" class="facts-line"></span>
+        <span class="facts-line">Space play · J K L shuttle · ← → one frame · I O marks · Ctrl+wheel zoom</span>
+      </div>
+      <canvas id="timeline"></canvas>
+      <ul id="chips" aria-label="Selection"></ul>
+    </div>
+  </section>
   <ul id="files"></ul>
 </main>
 <dialog id="viewer">

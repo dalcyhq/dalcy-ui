@@ -101,12 +101,24 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	w.WriteHeader(code)
 }
 
-// ServeAgent answers the MCP bridge's tool calls. Both tools are stubs until the timeline and plans exist.
-func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, _ *server.Session) {
+// Selector gives the page's selection as JSON, or nil when nothing is selected; the media app is one.
+type Selector interface {
+	Selection(s *server.Session) []byte
+}
+
+// ServeAgent answers the MCP bridge's tool calls. get_selection returns the timeline's selection; propose_plan is a
+// stub until plans exist.
+func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	switch r.URL.Path {
 	case "/agent/tool/get_selection":
-		_, _ = fmt.Fprint(w, `{"revision": "stub", "coordinate": "base", "clip": {"id": "clip-1"}, `+
-			`"frames": [0, 24], "playhead": 12}`)
+		var sel []byte
+		if next, ok := a.next.(Selector); ok {
+			sel = next.Selection(s)
+		}
+		if sel == nil {
+			sel = []byte(`{"selection": null, "note": "Nothing is selected on the timeline."}`)
+		}
+		_, _ = w.Write(sel)
 	case "/agent/tool/propose_plan":
 		var plan struct {
 			Revision string            `json:"revision"`

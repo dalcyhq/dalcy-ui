@@ -1,0 +1,531 @@
+"use strict";
+
+// The timeline: the project's base tracks and clips from `dalcy check --json`, before cuts, with each op as a marker.
+// It zooms from the whole program down to single frames and draws only the visible span. The server sends the whole
+// project as a "project" event; the page also loads it on start and on reconnect. The functions on T hold the
+// timeline's arithmetic and keys; they have no DOM, so the tests run them in node.
+
+const T = {};
+
+T.maxPPF = 64; // pixels per frame at the deepest zoom: one frame is a full thumbnail
+T.minTick = 70; // the ruler's labels are at least this many pixels apart
+
+// baseFrames is the length of the base timeline: the end of its last clip.
+T.baseFrames = (clips) => clips.reduce((n, c) => Math.max(n, c.end_frame), 0);
+
+// tracks groups the clips by track index, in track order.
+T.tracks = (clips) => {
+  const by = new Map();
+  for (const c of clips) {
+    if (!by.has(c.track)) by.set(c.track, []);
+    by.get(c.track).push(c);
+  }
+  return [...by.keys()].sort((a, b) => a - b).map((k) => ({ index: k, clips: by.get(k) }));
+};
+
+// toBase maps frame f of step i back to the base timeline. dalcy lists each step's frames in the program as the
+// earlier steps left it, so every earlier cut that starts at or before f is added back, latest first. end marks an
+// exclusive end frame, which stays put when it touches the start of a cut.
+T.toBase = (steps, i, f, end) => {
+  for (let k = i - 1; k >= 0; k--) {
+    const s = steps[k];
+    if (s.op !== "range.cut") continue;
+    if (end ? f > s.from_frame : f >= s.from_frame) f += s.to_frame - s.from_frame;
+  }
+  return f;
+};
+
+// markers places each step on the base timeline and keeps the frames dalcy listed.
+T.markers = (steps) => steps.map((s, i) => ({
+  index: s.index, op: s.op, id: s.id || "",
+  from: T.toBase(steps, i, s.from_frame, false), to: T.toBase(steps, i, s.to_frame, true),
+  listed: [s.from_frame, s.to_frame],
+}));
+
+// fit is the zoom that shows the whole timeline in width pixels.
+T.fit = (frames, width) => (frames > 0 ? width / frames : 1);
+
+// clampView keeps the zoom between the whole timeline and single frames, and the view inside the timeline.
+T.clampView = (v, frames) => {
+  const min = Math.min(T.fit(frames, v.width), T.maxPPF);
+  const ppf = Math.min(Math.max(v.ppf, min), T.maxPPF);
+  const span = v.width / ppf;
+  const start = Math.min(Math.max(v.start, 0), Math.max(frames - span, 0));
+  return { start, ppf, width: v.width };
+};
+
+// zoom scales the view by factor, within the zoom limits, and keeps frame anchor at the same x.
+T.zoom = (v, factor, anchor, frames) => {
+  const x = (anchor - v.start) * v.ppf;
+  const ppf = T.clampView({ ...v, ppf: v.ppf * factor }, frames).ppf;
+  return T.clampView({ start: anchor - x / ppf, ppf, width: v.width }, frames);
+};
+
+T.x = (v, f) => (f - v.start) * v.ppf;
+T.frameAt = (v, x) => Math.floor(v.start + x / v.ppf);
+
+// visible is the span of frames on screen, [first, end).
+T.visible = (v) => [Math.floor(v.start), Math.ceil(v.start + v.width / v.ppf)];
+
+// visibleClips are the clips that overlap the visible span; nothing else is drawn.
+T.visibleClips = (clips, v) => {
+  const [a, b] = T.visible(v);
+  return clips.filter((c) => c.end_frame > a && c.start_frame < b);
+};
+
+// tickStep is the ruler's step in frames: the smallest round step whose labels stay T.minTick pixels apart.
+T.tickStep = (ppf, fps) => {
+  const r = Math.round(fps);
+  const steps = [1, 2, 5, 10, r / 2, r, 2 * r, 5 * r, 10 * r, 30 * r, 60 * r, 300 * r, 600 * r, 1800 * r, 3600 * r];
+  for (const s of steps) if (s >= 1 && Number.isInteger(s) && s * ppf >= T.minTick) return s;
+  return steps[steps.length - 1];
+};
+
+// timecode shows frame f as minutes:seconds:frames.
+T.timecode = (f, fps) => {
+  const r = Math.round(fps);
+  const s = Math.floor(f / r);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + ":" + String(f % r).padStart(2, "0");
+};
+
+T.seconds = (f, fps) => (f / fps).toFixed(2) + "s";
+
+// tiles cuts the visible part of a clip into thumbnail tiles of about tileW pixels. Tiles sit on fixed frame
+// boundaries, so scrolling does not change which frame a tile shows. Each tile names its source frame.
+T.tiles = (c, v, tileW) => {
+  const per = Math.max(1, Math.round(tileW / v.ppf)); // frames per tile
+  const [a, b] = T.visible(v);
+  const first = Math.max(c.start_frame, c.start_frame + Math.floor((a - c.start_frame) / per) * per);
+  const out = [];
+  for (let f = first; f < Math.min(c.end_frame, b); f += per) {
+    const end = Math.min(f + per, c.end_frame);
+    out.push({ x: T.x(v, f), w: (end - f) * v.ppf, frame: c.in_frame + (f - c.start_frame) });
+  }
+  return out;
+};
+
+// key applies one of the slice 1 keys to the playhead state {playhead, speed, mark: [in, out]}. Space plays and
+// pauses, J/K/L shuttle (each J or L press doubles the speed up to 8), the arrows step one frame, I and O mark. It
+// returns null for any other key.
+T.key = (st, key, frames) => {
+  const n = { playhead: st.playhead, speed: st.speed, mark: st.mark.slice() };
+  const last = Math.max(frames - 1, 0);
+  switch (key) {
+    case " ": n.speed = st.speed ? 0 : 1; n.playhead = Math.round(st.playhead); break;
+    case "l": case "L": n.speed = st.speed <= 0 ? 1 : Math.min(st.speed * 2, 8); break;
+    case "j": case "J": n.speed = st.speed >= 0 ? -1 : Math.max(st.speed * 2, -8); break;
+    case "k": case "K": n.speed = 0; n.playhead = Math.round(st.playhead); break;
+    case "ArrowLeft": n.speed = 0; n.playhead = Math.max(Math.round(st.playhead) - 1, 0); break;
+    case "ArrowRight": n.speed = 0; n.playhead = Math.min(Math.round(st.playhead) + 1, last); break;
+    case "i": case "I":
+      n.mark[0] = Math.round(st.playhead);
+      if (n.mark[1] !== null && n.mark[1] <= n.mark[0]) n.mark[1] = null;
+      break;
+    case "o": case "O":
+      n.mark[1] = Math.round(st.playhead) + 1;
+      if (n.mark[0] !== null && n.mark[0] >= n.mark[1]) n.mark[0] = null;
+      break;
+    default: return null;
+  }
+  return n;
+};
+
+// advance moves a playing playhead by dt seconds and stops it at either end.
+T.advance = (st, dt, fps, frames) => {
+  if (!st.speed) return st;
+  const f = st.playhead + st.speed * fps * dt;
+  const last = Math.max(frames - 1, 0);
+  if (f <= 0 || f >= last) return { ...st, playhead: Math.min(Math.max(f, 0), last), speed: 0 };
+  return { ...st, playhead: f };
+};
+
+// selection is what the page sends to the server: the selected clip, the marked range and the playhead, in base
+// frames of the loaded revision.
+T.selection = (st, clip, revision) => {
+  const sel = { revision, coordinate: "base", playhead: Math.round(st.playhead) };
+  if (clip) sel.clip = clip.id;
+  if (st.mark[0] !== null && st.mark[1] !== null) sel.frames = [st.mark[0], st.mark[1]];
+  return sel;
+};
+
+// name is how the timeline names a clip's media: the file from the project's media map, else the key.
+T.name = (media, key) => (media && media[key] && media[key].file) || key;
+
+// chips are the selection as the user reads it. Each carries the coordinate and the revision it was made in.
+T.chips = (sel, check, media) => {
+  const fps = check.fps;
+  const tag = " · base · rev " + check.revision.slice(0, 8);
+  const out = [];
+  const c = sel.clip && check.clips.find((x) => x.id === sel.clip);
+  if (c) {
+    const range = T.seconds(c.start_frame, fps) + "–" + T.seconds(c.end_frame, fps);
+    out.push({ kind: "clip", text: c.id + " (" + T.name(media, c.media) + ", " + range + ")" + tag });
+  }
+  if (sel.frames) out.push({ kind: "range", text: "range " + T.seconds(sel.frames[0], fps) + "–" +
+    T.seconds(sel.frames[1], fps) + tag });
+  out.push({ kind: "playhead", text: "playhead " + T.timecode(sel.playhead, fps) + tag });
+  return out;
+};
+
+// Thumbs seeks one hidden <video> per media URL to each wanted frame and keeps the drawn tiles. A URL whose video
+// fails to load is marked bad and its clips are drawn without thumbnails.
+class Thumbs {
+  constructor(onReady, height) {
+    this.onReady = onReady;
+    this.height = height;
+    this.videos = new Map();
+    this.cache = new Map();
+  }
+
+  bad(url) { return this.videos.get(url)?.bad === true; }
+
+  aspect(url) {
+    const v = this.videos.get(url)?.video;
+    return v && v.videoWidth ? v.videoWidth / v.videoHeight : 16 / 9;
+  }
+
+  // get returns the tile for a source frame, or null after asking for it.
+  get(url, frame, fps) {
+    const key = url + "@" + frame;
+    const tile = this.cache.get(key);
+    if (tile) return tile;
+    const s = this.source(url);
+    if (!s.bad && !s.wanted.includes(frame)) s.wanted.push(frame);
+    s.fps = fps;
+    this.next(url, s);
+    return null;
+  }
+
+  // forget drops the frames asked for before a redraw, so only tiles still on screen are seeked.
+  forget() { for (const s of this.videos.values()) s.wanted = []; }
+
+  source(url) {
+    let s = this.videos.get(url);
+    if (s) return s;
+    const video = document.createElement("video");
+    s = { video, wanted: [], busy: false, ready: false, bad: false, fps: 24 };
+    this.videos.set(url, s);
+    video.muted = true;
+    video.preload = "auto";
+    video.addEventListener("loadedmetadata", () => { s.ready = true; this.next(url, s); });
+    video.addEventListener("error", () => { s.bad = true; s.busy = false; this.onReady(); });
+    video.addEventListener("seeked", () => this.seeked(url, s));
+    video.src = url;
+    return s;
+  }
+
+  next(url, s) {
+    if (s.busy || !s.ready || s.bad || s.wanted.length === 0) return;
+    s.busy = true;
+    s.frame = s.wanted.shift();
+    s.video.currentTime = (s.frame + 0.5) / s.fps;
+  }
+
+  seeked(url, s) {
+    const c = document.createElement("canvas");
+    c.height = this.height;
+    c.width = Math.round(this.height * this.aspect(url));
+    c.getContext("2d").drawImage(s.video, 0, 0, c.width, c.height);
+    this.cache.set(url + "@" + s.frame, c);
+    if (this.cache.size > 800) this.cache.delete(this.cache.keys().next().value);
+    s.busy = false;
+    this.onReady();
+    this.next(url, s);
+  }
+}
+
+// The page part below reads and draws the DOM.
+
+const RULER = 24, ROW = 16, TRACK = 56, THUMB = 44;
+
+const tl = {
+  project: null, rev: 0, csrf: "", view: null, selClip: null,
+  st: { playhead: 0, speed: 0, mark: [null, null] },
+  thumbs: null, frame: 0, sent: "", timer: 0,
+};
+
+function $(id) { return document.getElementById(id); }
+
+function check() { return tl.project && tl.project.state === "ready" ? tl.project.check : null; }
+
+function frames() { const c = check(); return c ? T.baseFrames(c.clips) : 0; }
+
+// lane is the height of the markers lane: one row per op, so overlapping ops stay readable.
+function lane() { const c = check(); return Math.max(c ? c.steps.length : 0, 1) * ROW + 6; }
+
+function showProject(p) {
+  if (!p || p.rev <= tl.rev) return; // an older project arrived after a newer one
+  tl.rev = p.rev;
+  tl.project = p;
+  tl.selClip = null;
+  tl.st = { playhead: 0, speed: 0, mark: [null, null] };
+  $("new-edit").hidden = p.state !== "none";
+  $("timeline-box").hidden = p.state !== "ready";
+  $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." :
+    p.state === "error" ? "dalcy check failed: " + p.error : "";
+  if (p.state === "ready") {
+    const c = p.check;
+    $("timeline-facts").textContent = c.clips.length + " clips · " + c.steps.length + " ops · " + c.fps + " fps · rev " +
+      c.revision.slice(0, 8);
+    tl.view = null;
+  }
+  update();
+}
+
+async function loadProject() {
+  const r = await fetch("/api/project", { cache: "no-store" });
+  if (!r.ok) return;
+  tl.csrf = r.headers.get("X-Dalcy-CSRF") || tl.csrf;
+  showProject(await r.json());
+}
+
+async function post(path, body) {
+  return fetch(path, {
+    method: "POST", cache: "no-store", body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
+  });
+}
+
+async function newEdit() {
+  const b = $("new-edit");
+  b.disabled = true;
+  $("timeline-status").textContent = "Running dalcy init…";
+  const r = await post("/api/edit/new", {});
+  b.disabled = false;
+  if (!r.ok) $("timeline-status").textContent = "New edit failed: " + (await r.text()).trim();
+}
+
+// sendSelection tells the server the selection a short while after it settles. A 409 means the project changed
+// under the page, so the page loads it again.
+function sendSelection() {
+  const c = check();
+  if (!c) return;
+  const body = JSON.stringify(T.selection(tl.st, tl.selClip, c.revision));
+  if (body === tl.sent) return;
+  clearTimeout(tl.timer);
+  tl.timer = setTimeout(async () => {
+    tl.sent = body;
+    const r = await post("/api/selection", JSON.parse(body));
+    if (r.status === 409) loadProject();
+  }, 250);
+}
+
+function showChips() {
+  const c = check();
+  const ul = $("chips");
+  if (!c) { ul.replaceChildren(); return; }
+  const sel = T.selection(tl.st, tl.selClip, c.revision);
+  ul.replaceChildren(...T.chips(sel, c, tl.project.media).map((chip) => {
+    const li = el("li", "chip", chip.text);
+    if (chip.kind !== "playhead") {
+      const x = el("button", "", "×");
+      x.setAttribute("aria-label", "Remove");
+      x.addEventListener("click", () => {
+        if (chip.kind === "clip") tl.selClip = null; else tl.st.mark = [null, null];
+        update();
+      });
+      li.append(x);
+    }
+    return li;
+  }));
+}
+
+function update() {
+  draw();
+  showChips();
+  sendSelection();
+}
+
+function draw() {
+  const c = check();
+  const canvas = $("timeline");
+  if (!c || !canvas.getContext) return;
+  const tracks = T.tracks(c.clips);
+  const dpr = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth;
+  const height = RULER + lane() + tracks.length * TRACK;
+  canvas.style.height = height + "px";
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  const n = frames();
+  tl.view = T.clampView(tl.view ? { ...tl.view, width } : { start: 0, ppf: T.fit(n, width), width }, n);
+  const v = tl.view;
+  const g = canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const css = getComputedStyle(canvas);
+  const color = (name) => css.getPropertyValue(name).trim();
+  g.fillStyle = color("--card");
+  g.fillRect(0, 0, width, height);
+  g.font = "11px system-ui, sans-serif";
+  g.textBaseline = "middle";
+  drawRuler(g, v, c, width, color);
+  drawMarkers(g, v, c, height, color);
+  tl.thumbs.forget();
+  tracks.forEach((t, i) => drawTrack(g, v, c, t, RULER + lane() + i * TRACK, color));
+  drawMarks(g, v, height, color);
+  const px = T.x(v, tl.st.playhead);
+  g.fillStyle = color("--error");
+  g.fillRect(Math.round(px) - 1, 0, 2, height);
+  $("zoom-level").textContent = v.ppf >= 1 ? v.ppf.toFixed(v.ppf < 10 ? 1 : 0) + " px per frame" :
+    (1 / v.ppf).toFixed(1) + " frames per px";
+}
+
+function drawRuler(g, v, c, width, color) {
+  const step = T.tickStep(v.ppf, c.fps);
+  const [a, b] = T.visible(v);
+  g.fillStyle = color("--muted");
+  for (let f = Math.floor(a / step) * step; f <= b; f += step) {
+    const x = T.x(v, f);
+    g.fillRect(Math.round(x), RULER - 8, 1, 8);
+    g.fillText(T.timecode(f, c.fps), x + 3, RULER / 2 - 2);
+  }
+  if (v.ppf >= 6) for (let f = a; f <= b; f++) g.fillRect(Math.round(T.x(v, f)), RULER - 3, 1, 3);
+  g.fillRect(0, RULER - 1, width, 1);
+}
+
+function drawMarkers(g, v, c, height, color) {
+  T.markers(c.steps).forEach((m, row) => {
+    const x0 = T.x(v, m.from), x1 = T.x(v, m.to);
+    if (x1 < 0 || x0 > v.width) return;
+    const cut = m.op === "range.cut";
+    const y = RULER + 3 + row * ROW;
+    g.globalAlpha = cut ? 0.18 : 0.35;
+    g.fillStyle = cut ? color("--error") : color("--muted");
+    if (cut) g.fillRect(x0, y, Math.max(x1 - x0, 1), height - y);
+    else g.fillRect(x0, y, Math.max(x1 - x0, 1), ROW - 2);
+    g.globalAlpha = 1;
+    g.fillStyle = color("--text");
+    const label = "op " + m.index + " " + m.op + (m.id ? " " + m.id : "") + " (listed " + m.listed.join("–") + ")";
+    g.fillText(label, Math.max(x0, 0) + 3, y + ROW / 2 - 1);
+  });
+}
+
+function drawTrack(g, v, c, t, y, color) {
+  const media = tl.project.media || {};
+  for (const clip of T.visibleClips(t.clips, v)) {
+    const x0 = T.x(v, clip.start_frame), x1 = T.x(v, clip.end_frame);
+    const left = Math.max(x0, 0), right = Math.min(x1, v.width);
+    g.fillStyle = color("--bg");
+    g.fillRect(left, y + 4, right - left, TRACK - 8);
+    const src = media[clip.media] || {};
+    let note = src.note || "";
+    if (src.url && tl.thumbs.bad(src.url)) note = "no thumbnails: the browser cannot play this file";
+    else if (!src.url && !note) note = "no thumbnails";
+    g.save();
+    g.beginPath();
+    g.rect(left, y + 4, right - left, TRACK - 8);
+    g.clip();
+    if (src.url && !note) {
+      const tileW = THUMB * tl.thumbs.aspect(src.url);
+      for (const tile of T.tiles(clip, v, tileW)) {
+        const img = tl.thumbs.get(src.url, tile.frame, c.fps);
+        if (img) g.drawImage(img, tile.x, y + 6, Math.min(tile.w, tileW), THUMB);
+      }
+    }
+    const label = clip.id + " · " + T.name(media, clip.media) + (note ? " · " + note : "");
+    g.fillStyle = color("--card");
+    g.fillRect(left + 2, y + TRACK - 20, g.measureText(label).width + 6, 14);
+    g.fillStyle = color("--text");
+    g.fillText(label, left + 5, y + TRACK - 13);
+    g.restore();
+    g.strokeStyle = tl.selClip && tl.selClip.id === clip.id ? color("--text") : color("--line");
+    g.lineWidth = tl.selClip && tl.selClip.id === clip.id ? 2 : 1;
+    g.strokeRect(x0 + 0.5, y + 4.5, x1 - x0 - 1, TRACK - 9);
+  }
+}
+
+function drawMarks(g, v, height, color) {
+  const [a, b] = tl.st.mark;
+  g.fillStyle = color("--text");
+  if (a !== null && b !== null) {
+    g.globalAlpha = 0.12;
+    g.fillRect(T.x(v, a), 0, (b - a) * v.ppf, height);
+    g.globalAlpha = 1;
+  }
+  for (const f of [a, b]) if (f !== null) g.fillRect(Math.round(T.x(v, f)), 0, 1, height);
+}
+
+// clipAt finds the clip under a point of the canvas.
+function clipAt(x, y) {
+  const c = check();
+  const i = Math.floor((y - RULER - lane()) / TRACK);
+  const t = T.tracks(c.clips)[i];
+  if (!t || y < RULER + lane()) return null;
+  const f = T.frameAt(tl.view, x);
+  return t.clips.find((cl) => f >= cl.start_frame && f < cl.end_frame) || null;
+}
+
+function zoomBy(factor, anchor) {
+  if (!tl.view) return;
+  tl.view = T.zoom(tl.view, factor, anchor ?? tl.st.playhead, frames());
+  draw();
+}
+
+// keepInView scrolls so a moving playhead stays on screen.
+function keepInView() {
+  const v = tl.view;
+  if (!v) return;
+  const x = T.x(v, tl.st.playhead);
+  if (x < 0 || x > v.width) tl.view = T.clampView({ ...v, start: tl.st.playhead - (x < 0 ? v.width / v.ppf : 0) }, frames());
+}
+
+function tick(now) {
+  const c = check();
+  if (c && tl.st.speed) {
+    const dt = tl.frame ? (now - tl.frame) / 1000 : 0;
+    tl.st = T.advance(tl.st, dt, c.fps, frames());
+    keepInView();
+    update();
+  }
+  tl.frame = now;
+  requestAnimationFrame(tick);
+}
+
+function onKey(e) {
+  if (!check() || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, button, select")) return;
+  if (e.key === "=" || e.key === "+") { zoomBy(2); e.preventDefault(); return; }
+  if (e.key === "-") { zoomBy(0.5); e.preventDefault(); return; }
+  const n = T.key(tl.st, e.key, frames());
+  if (!n) return;
+  e.preventDefault();
+  tl.st = n;
+  keepInView();
+  update();
+}
+
+function start() {
+  tl.thumbs = new Thumbs(() => draw(), THUMB);
+  const canvas = $("timeline");
+  canvas.addEventListener("click", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (!tl.view) return;
+    tl.selClip = y < RULER + lane() ? tl.selClip : clipAt(x, y);
+    tl.st = { ...tl.st, speed: 0, playhead: Math.min(Math.max(T.frameAt(tl.view, x), 0), Math.max(frames() - 1, 0)) };
+    update();
+  });
+  canvas.addEventListener("wheel", (e) => {
+    if (!tl.view) return;
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    if (e.ctrlKey || e.metaKey) zoomBy(e.deltaY < 0 ? 1.25 : 0.8, T.frameAt(tl.view, e.clientX - r.left));
+    else {
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      tl.view = T.clampView({ ...tl.view, start: tl.view.start + d / tl.view.ppf }, frames());
+      draw();
+    }
+  }, { passive: false });
+  $("zoom-in").addEventListener("click", () => zoomBy(2));
+  $("zoom-out").addEventListener("click", () => zoomBy(0.5));
+  $("zoom-fit").addEventListener("click", () => zoomBy(0));
+  $("new-edit").addEventListener("click", newEdit);
+  document.addEventListener("keydown", onKey);
+  window.addEventListener("resize", draw);
+  events.addEventListener("project", (e) => showProject(JSON.parse(e.data)));
+  events.addEventListener("open", loadProject);
+  loadProject();
+  requestAnimationFrame(tick);
+}
+
+if (typeof module === "object") module.exports = { T };
+else start();
