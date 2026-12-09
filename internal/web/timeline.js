@@ -195,30 +195,32 @@ T.chips = (sel, check, media) => {
 };
 
 // sender returns the one queue of selection posts: a function that takes the latest body the page wants on the
-// server. A new body restarts the wait of delay ms. One post runs at a time; post(body, signal) resolves when the
-// server took the body and throws when it did not, and a post that has not settled after limit ms is aborted. Every
-// outcome (success, failure, timeout, abort) ends the same way: the queue looks at the latest body and posts it when
-// it differs from the last body the server took, at once after a success and after a wait that doubles up to 8 s
-// after a failure. report gets each failure's message, and null after a success.
-T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000) => {
-  let want = null, sent = null, busy = false, t = 0, wait = delay;
-  const attempt = (body) => new Promise((done) => {
+// server. Each new body gets the next sequence number, which grows across page loads, so a return to an earlier
+// selection is newer than the one it replaces. The server keeps only the highest number and takes a lower or equal
+// one as a no-op, so a post can be sent again, or arrive late, without moving the selection back.
+// A new body restarts the wait of delay ms. One post runs at a time; post(body, seq, signal) resolves when the server
+// answered and throws when it did not, and a post with no answer after limit ms is aborted. Every outcome ends the
+// same way: while the server has not answered the latest number, the queue posts it again, at once after an answer
+// and after a wait that doubles up to 8 s after a failure. report gets each failure's message, and null after an answer.
+T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000, now = Date.now) => {
+  let want = null, seq = 0, acked = 0, busy = false, t = 0, wait = delay;
+  const attempt = (w) => new Promise((done) => {
     const ctl = new AbortController();
     const stop = timer(() => { ctl.abort(); done("no answer within " + limit / 1000 + " s"); }, limit);
-    Promise.resolve().then(() => post(body, ctl.signal))
+    Promise.resolve().then(() => post(w.body, w.seq, ctl.signal))
       .then(() => done(null), (e) => done((e && e.message) || String(e) || "the post failed"))
       .finally(() => cancel(stop));
   });
   const flush = async () => {
-    if (busy || want === sent) return;
+    if (busy || !want || acked >= want.seq) return;
     busy = true;
-    const body = want;
-    const err = await attempt(body);
+    const w = want;
+    const err = await attempt(w);
     busy = false;
     report(err);
     cancel(t);
     if (err === null) {
-      sent = body;
+      acked = Math.max(acked, w.seq);
       wait = delay;
       flush();
       return;
@@ -227,7 +229,10 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     wait = Math.min(wait * 2, 8000);
   };
   return (body) => {
-    want = body;
+    if (!want || body !== want.body) {
+      seq = Math.max(now(), seq + 1);
+      want = { body, seq };
+    }
     cancel(t);
     t = timer(flush, delay);
   };
@@ -307,7 +312,7 @@ const RULER = 24, ROW = 16, TRACK = 56, THUMB = 44;
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
-  thumbs: null, frame: 0, send: null, seq: 0,
+  thumbs: null, frame: 0, send: null,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -555,12 +560,10 @@ function onKey(e) {
 
 function start() {
   tl.thumbs = new Thumbs(() => draw(), THUMB);
-  // seq grows with every post, across page loads too, so the server keeps the newest selection when an aborted post
-  // arrives late. A 409 means the project changed under the page: the page loads it again and sends a selection for
-  // it, so the old body counts as handled. Any other refusal is retried.
-  tl.send = T.sender(async (body, signal) => {
-    tl.seq = Math.max(Date.now(), tl.seq + 1);
-    const r = await post("/api/selection", { ...JSON.parse(body), seq: tl.seq }, signal);
+  // A 409 means the project changed under the page: the page loads it again and sends a selection for it, so the old
+  // body counts as answered. Any other refusal is retried.
+  tl.send = T.sender(async (body, seq, signal) => {
+    const r = await post("/api/selection", { ...JSON.parse(body), seq }, signal);
     if (r.status === 409) loadProject();
     else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
   }, 250, setTimeout, clearTimeout, (err) => {
