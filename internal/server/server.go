@@ -171,6 +171,8 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && len(r.URL.Path) > 3 && r.URL.Path[:3] == "/a/":
 		ss.serveArtifact(w, r, r.URL.Path[3:])
+	case r.Method == http.MethodGet && r.URL.Path == "/api/events":
+		ss.serveEvents(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/session/end":
 		in.end(ss)
 		w.WriteHeader(http.StatusNoContent)

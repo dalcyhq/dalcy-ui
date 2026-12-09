@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f4;
+  --card: #ffffff;
+  --text: #1d1d1b;
+  --muted: #6b6b66;
+  --line: #deded8;
+  --error: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --card: #22221f; --text: #ecece8; --muted: #a0a09a; --line: #34342f; --error: #f2b8b5; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+header { padding: 20px 24px 8px; }
+h1 { margin: 0; font-size: 20px; font-weight: 600; }
+h1 span { color: var(--muted); font-weight: 400; margin-left: 8px; }
+#status { margin: 4px 0 0; color: var(--muted); }
+main { padding: 8px 24px 24px; }
+#files { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.file { display: grid; grid-template-columns: minmax(160px, 360px) 1fr; gap: 16px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.thumb { display: flex; align-items: center; justify-content: center; min-height: 90px; background: var(--bg);
+  border-radius: 4px; overflow: hidden; }
+.thumb img { width: 100%; display: block; cursor: zoom-in; }
+.note { color: var(--muted); font-size: 13px; padding: 8px; text-align: center; }
+.info h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; word-break: break-all; }
+.facts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted);
+  font-variant-numeric: tabular-nums; }
+.error { color: var(--error); margin: 8px 0 0; }
+dialog { max-width: min(96vw, 1400px); border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+  color: var(--text); padding: 12px 16px 16px; }
+dialog::backdrop { background: rgb(0 0 0 / 60%); }
+dialog h2 { margin: 0 0 8px; font-size: 16px; }
+dialog img { max-width: 100%; display: block; }
+dialog form { float: right; }
+dialog button { font-size: 20px; background: none; border: 0; color: var(--text); cursor: pointer; }
+@media (max-width: 640px) {
+  header, main { padding-left: 16px; padding-right: 16px; }
+  .file { grid-template-columns: 1fr; }
+}

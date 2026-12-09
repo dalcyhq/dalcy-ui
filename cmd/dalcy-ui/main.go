@@ -1,12 +1,98 @@
 // Command dalcy-ui opens a folder of media in the browser and edits it with dalcy.
+//
+//	dalcy-ui [--no-open] <folder>
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/dalcyhq/dalcy-ui/internal/media"
+	"github.com/dalcyhq/dalcy-ui/internal/preflight"
+	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
+	"github.com/dalcyhq/dalcy-ui/internal/server"
+	"github.com/dalcyhq/dalcy-ui/internal/web"
 )
 
 func main() {
-	fmt.Fprintln(os.Stderr, "usage: dalcy-ui <folder>")
-	os.Exit(2)
+	noOpen := flag.Bool("no-open", false, "print the URL and do not open a browser")
+	flag.Usage = func() { fmt.Fprintln(os.Stderr, "usage: dalcy-ui [--no-open] <folder>") }
+	flag.Parse()
+	if flag.NArg() != 1 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, flag.Arg(0), !*noOpen); err != nil {
+		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, arg string, open bool) error {
+	tools, problems, warnings := preflight.Find(ctx)
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "dalcy-ui: warning:", w)
+	}
+	if len(problems) > 0 {
+		for _, p := range problems {
+			fmt.Fprintln(os.Stderr, "dalcy-ui: missing:", p)
+		}
+		return errors.New("cannot start until the programs above are installed")
+	}
+	folder, err := folderPath(arg)
+	if err != nil {
+		return err
+	}
+	if err := sandbox.CheckFolder(folder); err != nil {
+		return err
+	}
+	launcher, err := sandbox.New(sandbox.Config{Bwrap: tools.Bwrap, Dalcy: tools.Dalcy, FFmpeg: tools.FFmpeg})
+	if err != nil {
+		return err
+	}
+	ctrl, err := server.New(folder, media.New(folder, launcher, web.Files)).Run(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println("dalcy-ui: open", ctrl.LaunchURL())
+	if open {
+		openBrowser(ctrl.LaunchURL())
+	}
+	if err := ctrl.Wait(); !errors.Is(err, server.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// folderPath makes arg absolute without cleaning it, so the sandbox still sees and refuses a "." or ".." part. A bare
+// "." or a leading "./" names the working directory.
+func folderPath(arg string) (string, error) {
+	wd, err := os.Getwd()
+	if err != nil || arg == "." {
+		return wd, err
+	}
+	if filepath.IsAbs(arg) {
+		return strings.TrimSuffix(arg, "/"), nil
+	}
+	return wd + "/" + strings.TrimSuffix(strings.TrimPrefix(arg, "./"), "/"), nil
+}
+
+// openBrowser starts $BROWSER, wslview (WSL) or xdg-open with the URL, the first that exists.
+func openBrowser(url string) {
+	for _, prog := range []string{os.Getenv("BROWSER"), "wslview", "xdg-open"} {
+		if p, err := exec.LookPath(prog); err == nil && exec.Command(p, url).Start() == nil {
+			return
+		}
+	}
+	fmt.Fprintln(os.Stderr, "dalcy-ui: no browser found; open the URL above")
 }

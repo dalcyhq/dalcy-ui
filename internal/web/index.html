@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dalcy-ui</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>dalcy-ui <span id="folder"></span></h1>
+  <p id="status">Opening the folder…</p>
+</header>
+<main>
+  <ul id="files"></ul>
+</main>
+<dialog id="viewer">
+  <form method="dialog"><button aria-label="Close">×</button></form>
+  <h2 id="viewer-title"></h2>
+  <img id="viewer-img" alt="">
+</dialog>
+</body>
+</html>

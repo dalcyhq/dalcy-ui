@@ -27,6 +27,9 @@ type Session struct {
 
 	mu        sync.Mutex
 	artifacts map[string]artifact
+	subs      map[chan struct{}]struct{} // wake channels of open event streams
+	latest    map[string][]byte          // latest event message of each name
+	names     []string                   // event names in first-publish order
 }
 
 type artifact struct{ rel, ctype string }
@@ -34,7 +37,7 @@ type artifact struct{ rel, ctype string }
 func newSession(base context.Context, root *os.Root) *Session {
 	ctx, cancel := context.WithCancel(base)
 	return &Session{id: randHex(32), csrf: randHex(32), root: root, ctx: ctx, cancel: cancel,
-		artifacts: map[string]artifact{}}
+		artifacts: map[string]artifact{}, subs: map[chan struct{}]struct{}{}, latest: map[string][]byte{}}
 }
 
 // Context is cancelled when the session ends or the server stops.
