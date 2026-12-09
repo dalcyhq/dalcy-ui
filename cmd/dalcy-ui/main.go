@@ -39,10 +39,8 @@ func main() {
 	noOpen := flag.Bool("no-open", false, "print the URL and do not open a browser")
 	var listen server.Listen
 	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
-	flag.Func("allow-host", "accept this `name` in the Host and Origin headers; repeatable", func(s string) error {
-		listen.AllowHosts = append(listen.AllowHosts, s)
-		return nil
-	})
+	addHost := func(s string) error { listen.AllowHosts = append(listen.AllowHosts, s); return nil }
+	flag.Func("allow-host", "accept this `name` in the Host and Origin headers; repeatable", addHost)
 	const usage = "usage: dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... <folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
