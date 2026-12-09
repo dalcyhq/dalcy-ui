@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -27,12 +26,13 @@ type Config struct {
 	Model    string              // passed as --model when set
 }
 
-// Pages is the media app as the chat needs it: the page token check, the loaded revision and the selection.
+// Pages is the media app as the chat needs it: the page token check, the loaded revision, the selection and plans.
 type Pages interface {
 	server.App
 	Current(w http.ResponseWriter, s *server.Session, token int64) bool
 	Revision(s *server.Session) string
 	Selection(s *server.Session) []byte
+	ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error)
 }
 
 // App serves the drawer's chat routes and the agent's tools, and passes every other request to the next app.
@@ -122,8 +122,8 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	w.WriteHeader(code)
 }
 
-// ServeAgent answers the MCP bridge's tool calls. get_selection returns the timeline's selection; propose_plan is a
-// stub until plans exist.
+// ServeAgent answers the MCP bridge's tool calls. get_selection returns the timeline's selection; propose_plan makes
+// a plan card, which only the user's Apply can apply.
 func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	switch r.URL.Path {
 	case "/agent/tool/get_selection":
@@ -141,8 +141,12 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
 			return
 		}
-		_, _ = fmt.Fprintf(w, "dalcy-ui does not build plans yet: the plan of %d op(s) at revision %q was not run, "+
-			"and the project did not change.", len(plan.Ops), plan.Revision)
+		b, err := a.next.ProposePlan(s, plan.Revision, plan.Ops)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		_, _ = w.Write(b)
 	default:
 		http.NotFound(w, r)
 	}

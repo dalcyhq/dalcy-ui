@@ -300,6 +300,23 @@ func stale(res sandbox.Result) bool {
 	return false
 }
 
+// ProposePlan is the agent's propose_plan: the same plan as a user action, named as Claude's. It returns dalcy's
+// plan JSON, or the reason there is none.
+func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error) {
+	a.mu.Lock()
+	frame := 0
+	if sel := a.sels[s]; sel != nil {
+		frame = sel.Playhead
+	}
+	a.mu.Unlock()
+	c, _, msg := a.newCard(s, "agent", "Claude's plan", revision, ops, frame)
+	if c == nil {
+		return nil, errors.New(msg)
+	}
+	a.setCards(s, func() {})
+	return a.makePlan(s, c, ops)
+}
+
 // planPost takes the page's requests for cards: a new plan of a user action, a preview, Apply and Discard. Each kind
 // has its own seq, and a request at or below the newest one taken is answered with no change.
 func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session, kind string) {

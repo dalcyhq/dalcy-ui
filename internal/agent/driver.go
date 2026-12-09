@@ -26,7 +26,7 @@ var allowedTools = []string{"Glob", "Grep", "Read", "mcp__dalcy__get_selection",
 
 const instruction = "You run inside dalcy-ui, a video editor, in the user's project folder, which you can read but " +
 	"not change. Call get_selection to see what the user selected. To change the edit, call propose_plan with dalcy " +
-	"ops; the user allows or declines each plan."
+	"ops at the selection's revision; the user allows the call, sees the plan as a card, and applies it or not."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
