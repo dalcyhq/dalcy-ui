@@ -8,10 +8,11 @@
 <script src="/app.js" defer></script>
 <script src="/timeline.js" defer></script>
 <script src="/viewer.js" defer></script>
+<script src="/drawer.js" defer></script>
 </head>
 <body>
 <header>
-  <h1>dalcy-ui <span id="folder"></span> <a href="/chat.html">chat</a></h1>
+  <h1>dalcy-ui <span id="folder"></span></h1>
   <p id="status">Opening the folder…</p>
   <p id="stale" class="note-line" role="alert"></p>
 </header>
@@ -34,6 +35,8 @@
     </div>
   </section>
   <section id="viewer-box" aria-label="Viewer">
+    <form id="bar" hidden><input id="bar-text" placeholder="Ask Claude about the selection (Enter sends, Esc closes)"
+      autocomplete="off"></form>
     <div class="tools">
       <button id="viewer-play">Play/pause</button>
       <button id="draft-here">Draft here (D)</button>
@@ -58,6 +61,21 @@
   </section>
   <ul id="files"></ul>
 </main>
+<aside id="drawer" aria-label="Claude">
+  <h2>Claude</h2>
+  <p id="drawer-status" class="facts-line">Connecting…</p>
+  <p class="facts-line"><span id="resume-offer"></span> <button id="resume">Resume</button>
+    <button id="start-new">Start new</button> <button id="restart">Restart Claude</button></p>
+  <ol id="drawer-log"></ol>
+  <ul id="drawer-requests"></ul>
+  <p id="drawer-note" class="note-line" role="status"></p>
+  <ul id="drawer-chips" aria-label="The next message carries"></ul>
+  <form id="drawer-form">
+    <textarea id="drawer-text" rows="3" placeholder="Ask Claude (Ctrl-K or / from anywhere)"></textarea>
+    <button id="drawer-send">Send</button>
+  </form>
+</aside>
+<div id="ask-menu" hidden><button id="ask-this">Ask about this</button></div>
 <dialog id="viewer">
   <form method="dialog"><button aria-label="Close">×</button></form>
   <h2 id="viewer-title"></h2>

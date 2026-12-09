@@ -21,29 +21,39 @@ type Sandbox interface {
 
 // Config is what the driver launches.
 type Config struct {
-	Folder  string              // the opened folder, absolute
-	Sandbox sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
-	Model   string              // passed as --model when set
+	Folder   string              // the opened folder, absolute
+	StateDir string              // where the conversation is saved for a later dalcy-ui; "" saves nothing
+	Sandbox  sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
+	Model    string              // passed as --model when set
 }
 
-// App serves the chat page and the agent's tools, and passes every other request to the next app.
+// Pages is the media app as the chat needs it: the page token check, the loaded revision and the selection.
+type Pages interface {
+	server.App
+	Current(w http.ResponseWriter, s *server.Session, token int64) bool
+	Revision(s *server.Session) string
+	Selection(s *server.Session) []byte
+}
+
+// App serves the drawer's chat routes and the agent's tools, and passes every other request to the next app.
 type App struct {
 	cfg  Config
 	box  Sandbox
-	next server.App
+	next Pages
 
 	mu    sync.Mutex
 	convs map[*server.Session]*conv
 }
 
 // New returns the chat app. box and next must not be nil.
-func New(cfg Config, box Sandbox, next server.App) *App {
+func New(cfg Config, box Sandbox, next Pages) *App {
 	return &App{cfg: cfg, box: box, next: next, convs: map[*server.Session]*conv{}}
 }
 
 // StartSession makes the session's conversation and stops its Claude when the session ends.
 func (a *App) StartSession(s *server.Session) {
 	c := &conv{app: a, s: s, st: State{Status: "idle", Messages: []Message{}, Requests: []*Request{}}}
+	c.offer()
 	a.mu.Lock()
 	a.convs[s] = c
 	a.mu.Unlock()
@@ -57,21 +67,27 @@ func (a *App) StartSession(s *server.Session) {
 	a.next.StartSession(s)
 }
 
-// ServeSession serves the chat routes. The page itself comes from the next app with the other web files.
+// ServeSession serves the chat routes. The page itself comes from the next app with the other web files. Every write
+// carries the page token, and only the session's newest page may write.
 func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	a.mu.Lock()
 	c := a.convs[s]
 	a.mu.Unlock()
 	var body struct {
-		Text  string `json:"text"`
-		ID    string `json:"id"`
-		Allow bool   `json:"allow"`
+		Text, ID, Revision string
+		Allow, Resume      bool
+		Token, Seq         int64
+		Chips              []string
 	}
 	// Only the chat's own writes are read here; every other request reaches the next app with its body untouched.
-	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/chat/") &&
-		json.NewDecoder(r.Body).Decode(&body) != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/chat/") {
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if !a.next.Current(w, s, body.Token) {
+			return
+		}
 	}
 	code, msg := http.StatusNoContent, ""
 	switch r.Method + " " + r.URL.Path {
@@ -85,7 +101,9 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		_, _ = w.Write(b)
 		return
 	case "POST /api/chat/send":
-		code, msg = c.send(body.Text)
+		code, msg = c.send(body.Token, body.Seq, body.Text, body.Revision, body.Chips, a.next.Revision(s))
+	case "POST /api/chat/resume":
+		code, msg = c.pick(body.Resume)
 	case "POST /api/chat/answer":
 		code, msg = c.answer(body.ID, body.Allow)
 	case "POST /api/chat/restart":
@@ -104,20 +122,12 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	w.WriteHeader(code)
 }
 
-// Selector gives the page's selection as JSON, or nil when nothing is selected; the media app is one.
-type Selector interface {
-	Selection(s *server.Session) []byte
-}
-
 // ServeAgent answers the MCP bridge's tool calls. get_selection returns the timeline's selection; propose_plan is a
 // stub until plans exist.
 func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	switch r.URL.Path {
 	case "/agent/tool/get_selection":
-		var sel []byte
-		if next, ok := a.next.(Selector); ok {
-			sel = next.Selection(s)
-		}
+		sel := a.next.Selection(s)
 		if sel == nil {
 			sel = []byte(`{"selection": null, "note": "Nothing is selected on the timeline."}`)
 		}

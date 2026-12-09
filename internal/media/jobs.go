@@ -73,6 +73,21 @@ func (a *App) current(w http.ResponseWriter, s *server.Session, token int64) boo
 	return false
 }
 
+// Current is current for other apps' routes: it refuses a request of a page that is not the session's newest, or of a
+// token the session never gave, and reports whether the request may go on.
+func (a *App) Current(w http.ResponseWriter, s *server.Session, token int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.current(w, s, token)
+}
+
+// Revision is the revision of the session's loaded project, or "" when none is loaded.
+func (a *App) Revision(s *server.Session) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.projects[s].revision
+}
+
 // take reports whether the request (token, seq) is newer than the newest the kind took, and records it if so. Each
 // kind keeps its own; a request is ordered by its page's token first, so no request of an older page replaces a
 // newer page's, and a resend or late copy of a request already taken changes nothing. a.mu is held.

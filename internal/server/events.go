@@ -8,7 +8,8 @@ import (
 
 // Publish sets the session's latest event of this name, with data as JSON, and wakes every event stream. Each event
 // name carries a whole state: a stream that falls behind skips older events of a name and still gets the latest one,
-// and a stream that opens later starts with the latest event of every name.
+// and a stream that opens later starts with the latest event of every name. A stream writes only the names published
+// since its last write.
 func (s *Session) Publish(name string, data any) error {
 	b, err := json.Marshal(data)
 	if err != nil {
@@ -20,6 +21,7 @@ func (s *Session) Publish(name string, data any) error {
 		s.names = append(s.names, name)
 	}
 	s.latest[name] = fmt.Appendf(nil, "event: %s\ndata: %s\n\n", name, b)
+	s.vers[name]++
 	for wake := range s.subs {
 		select {
 		case wake <- struct{}{}:
@@ -49,7 +51,7 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	wake := make(chan struct{}, 1)
+	wake, sent := make(chan struct{}, 1), map[string]int{}
 	wake <- struct{}{}
 	s.mu.Lock()
 	s.subs[wake] = r.URL.Query().Get("page")
@@ -69,7 +71,9 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			var out []byte
 			for _, name := range s.names {
-				out = append(out, s.latest[name]...)
+				if sent[name] != s.vers[name] {
+					out, sent[name] = append(out, s.latest[name]...), s.vers[name]
+				}
 			}
 			s.mu.Unlock()
 			if _, err := w.Write(out); err != nil {

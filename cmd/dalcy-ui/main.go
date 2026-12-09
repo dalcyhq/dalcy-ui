@@ -93,18 +93,24 @@ func run(ctx context.Context, arg string, open bool) error {
 	return nil
 }
 
-// chat puts the chat page and Claude in front of next when claude is installed.
-func chat(folder string, launcher *sandbox.Launcher, next server.App) (server.App, error) {
+// chat puts the drawer's chat routes and Claude in front of next when claude is installed. The conversation is saved
+// under $XDG_STATE_HOME/dalcy-ui (~/.local/state/dalcy-ui by default), outside the folder.
+func chat(folder string, launcher *sandbox.Launcher, next *media.App) (server.App, error) {
 	claude, err := exec.LookPath("claude")
 	if err != nil {
-		return next, nil // the chat page says Claude is not installed
+		return next, nil // the drawer says Claude is not installed
 	}
 	home, herr := os.UserHomeDir()
 	self, serr := os.Executable()
 	if err := errors.Join(herr, serr); err != nil {
 		return nil, err
 	}
-	cfg := agent.Config{Folder: folder, Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}}
+	state := os.Getenv("XDG_STATE_HOME")
+	if !filepath.IsAbs(state) {
+		state = filepath.Join(home, ".local", "state")
+	}
+	cfg := agent.Config{Folder: folder, StateDir: filepath.Join(state, "dalcy-ui"),
+		Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}}
 	return agent.New(cfg, launcher, next), nil
 }
 

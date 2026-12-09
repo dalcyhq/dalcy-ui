@@ -3,8 +3,8 @@ package web
 
 import "embed"
 
-// Files holds the media page and timeline (index.html, app.js, timeline.js), the chat page (chat.html, chat.js) and
-// style.css.
+// Files holds the media page: index.html, app.js, the timeline (timeline.js), the viewer (viewer.js), the agent
+// drawer (drawer.js) and style.css.
 //
-//go:embed index.html app.js timeline.js viewer.js style.css chat.html chat.js
+//go:embed index.html app.js timeline.js viewer.js drawer.js style.css
 var Files embed.FS

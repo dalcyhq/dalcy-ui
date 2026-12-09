@@ -85,7 +85,7 @@ async function load() {
   if (r.ok) render(await r.json());
 }
 
-const events = new EventSource("/api/events");
+const events = new EventSource("/api/events?page=media");
 events.addEventListener("media", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
 events.addEventListener("error", () => {

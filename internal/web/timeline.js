@@ -380,7 +380,18 @@ function controls() {
     "zoom-out": noProject, "zoom-in": noProject, "zoom-fit": noProject, "scopes-toggle": noProject,
     "viewer-play": noProject || video, "draft-here": ask || noProject, "scope-check": ask || noProject,
   };
-  for (const [id, reason] of Object.entries(why)) Object.assign($(id), { disabled: !!reason, title: reason });
+  // The drawer: Claude must be installed and its chat loaded, and a saved conversation picked or dropped first.
+  const d = typeof dw === "object" ? dw : { missing: false, st: null, cards: [] };
+  const chat = ask || (d.missing ? "Claude is not installed; install Claude Code and sign in to it to use the drawer." :
+    !d.st ? "The drawer is still loading." : "");
+  const talk = chat || (d.st.resume ? "Resume the saved conversation or start a new one first." : "");
+  const send = talk || (d.st.status === "working" ? "Claude is answering." : d.sending ? "Sending…" : "");
+  Object.assign(why, { "drawer-send": send, "drawer-text": send, "bar-text": send, "ask-this": talk,
+    "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? "Claude is not running." : ""),
+    "resume": chat || (d.st.resume ? "" : "There is no saved conversation.") });
+  why["start-new"] = why.resume;
+  const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk])];
+  for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason }); // Allow, Decline: d.cards
 }
 
 // recover gets the page's CSRF value again after dalcy-ui refused it (403). It runs once until a request succeeds

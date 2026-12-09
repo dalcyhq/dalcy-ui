@@ -30,9 +30,20 @@ shows FFmpeg's waveform and vectorscope beside them. Only the page opened last c
 jobs: an older tab, or the page before a reload, says it is out of date and asks for a reload. A control that cannot work
 yet stays on the page, disabled, and its tooltip says why.
 
-The chat page (`/chat.html`, linked from the media page) talks to the user's installed `claude`. Claude can read the
-folder, ask for the timeline's selection and propose a plan; each plan shows as a card that the user allows or
-declines. Plans are stubs: an allowed plan changes nothing.
+The drawer on the right talks to the user's installed `claude`, and its replies stream in as Claude writes them. A
+message carries the selection chips shown above the input (clip, range, playhead, each with the project revision),
+sent to Claude as a short block before the words; × leaves a chip out of the next message. Each message in the
+conversation keeps the chips it was sent with. When the project revision changes, the chips made at the old revision
+are dropped and the drawer says so. Ctrl-K, or / outside a text field, opens a one-line bar over the viewer that sends the same
+way. Right-clicking a clip or the marked range on the timeline offers "Ask about this", which leaves that item as the
+only chip and starts the question. Claude can read the folder, ask for the timeline's selection and propose a plan;
+each plan shows as a card that the user allows or declines. Plans are stubs: an allowed plan changes nothing. Notices
+from dalcy-ui (a refused tool, a hook that ran, a failed start) show in the conversation.
+
+After each answer dalcy-ui saves the conversation (Claude's session ID, the last 200 messages and the time) to
+`$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by the user
+and outside the folder. The next dalcy-ui on that folder offers Resume or Start new and sends nothing until the user
+picks; Resume shows the saved messages and continues the conversation with `claude --resume`.
 
 ## Run
 
@@ -59,7 +70,7 @@ token file, its session folder for this folder under `~/.claude/projects/` and a
 for each run. It has the host network. Its only other tools are dalcy-ui's `get_selection` and `propose_plan`, reached
 through `dalcy-ui mcp`, a bridge that calls the server with a token of the browser session. dalcy-ui answers
 `get_selection` at once, shows `propose_plan` to the user, and refuses any other tool. When Claude reports another
-tool list than that, dalcy-ui stops it. Closing the chat tab stops Claude within about ten seconds; a plan
+tool list than that, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about ten seconds; a plan
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
 
@@ -67,7 +78,7 @@ still waiting for an answer is then refused and can no longer be answered. A rel
 
 Linux or WSL, Go 1.26, `dalcy`, FFmpeg 9.1 or newer with `ffprobe` beside `ffmpeg`, and bubblewrap (`bwrap`) with
 unprivileged user namespaces. At start-up dalcy-ui names each missing program and exits 1. It warns when neither
-`claude` nor `codex` is installed; the chat page needs `claude`. A Chromium-based browser (Edge, Chrome) is the one tested.
+`claude` nor `codex` is installed; the drawer needs `claude`. A Chromium-based browser (Edge, Chrome) is the one tested.
 
 ## License
 
