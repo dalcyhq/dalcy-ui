@@ -60,3 +60,16 @@ dialog button { font-size: 20px; background: none; border: 0; color: var(--text)
 .chip { font-size: 13px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 12px;
   font-variant-numeric: tabular-nums; }
 .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 6px; }
+#viewer-box { margin-bottom: 16px; padding: 12px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; }
+#viewer-video, #viewer-still { display: block; width: 100%; max-height: 40vh; background: #000; object-fit: contain; }
+#viewer-video[hidden], #viewer-still[hidden], #scopes canvas[hidden], #scopes img[hidden] { display: none; }
+#scopes canvas, #scopes img { height: 192px; margin: 6px 6px 0 0; background: #111; image-rendering: pixelated; }
+#scope-hist { width: 256px; height: 128px !important; }
+#jobs { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--muted);
+  font-variant-numeric: tabular-nums; }
+.job.running { color: inherit; } .job.failed, .job.stopped { color: #c44; }
+.job .bar { display: inline-block; width: 80px; height: 4px; margin-left: 8px; vertical-align: middle;
+  background: linear-gradient(90deg, transparent, currentColor, transparent) no-repeat; background-size: 40% 100%;
+  animation: job-bar 1.2s linear infinite; }
+@keyframes job-bar { from { background-position: -60% 0; } to { background-position: 160% 0; } }

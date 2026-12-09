@@ -7,18 +7,20 @@
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 <script src="/timeline.js" defer></script>
+<script src="/viewer.js" defer></script>
 </head>
 <body>
 <header>
   <h1>dalcy-ui <span id="folder"></span> <a href="/chat.html">chat</a></h1>
   <p id="status">Opening the folder…</p>
+  <p id="stale" class="note-line" role="alert"></p>
 </header>
 <main>
   <section id="edit" aria-label="Timeline">
     <h2>Timeline <span class="label">before cuts</span> <span id="timeline-facts" class="facts-line"></span></h2>
     <p id="timeline-status" class="note-line"></p>
-    <button id="new-edit" hidden>New edit</button>
-    <div id="timeline-box" hidden>
+    <button id="new-edit">New edit</button>
+    <div id="timeline-box">
       <div class="tools">
         <button id="zoom-out" aria-label="Zoom out">−</button>
         <button id="zoom-in" aria-label="Zoom in">+</button>
@@ -30,6 +32,29 @@
       <ul id="chips" aria-label="Selection"></ul>
       <p id="selection-status" class="note-line" role="status"></p>
     </div>
+  </section>
+  <section id="viewer-box" aria-label="Viewer">
+    <div class="tools">
+      <button id="viewer-play">Play/pause</button>
+      <button id="draft-here">Draft here (D)</button>
+      <button id="scopes-toggle">Scopes</button>
+      <span id="viewer-label" class="facts-line" role="status"></span>
+    </div>
+    <video id="viewer-video" muted playsinline preload="auto"></video>
+    <img id="viewer-still" alt="Still from dalcy" hidden>
+    <div id="scopes" hidden>
+      <p class="facts-line"><span class="label">approximate</span> Browser scopes from the viewer's frame,
+        <span id="scope-mode"></span>. <button id="scope-check">Check with dalcy</button></p>
+      <p id="scope-note" class="note-line"></p>
+      <canvas id="scope-gl" width="768" height="256"></canvas>
+      <canvas id="scope-wave" hidden></canvas><canvas id="scope-vec" hidden></canvas>
+      <canvas id="scope-hist"></canvas>
+      <div id="scope-dalcy" hidden>
+        <p id="scope-dalcy-status" class="facts-line"></p>
+        <img id="dalcy-waveform" alt="dalcy waveform" hidden><img id="dalcy-vectorscope" alt="dalcy vectorscope" hidden>
+      </div>
+    </div>
+    <ol id="jobs" aria-label="Jobs"></ol>
   </section>
   <ul id="files"></ul>
 </main>

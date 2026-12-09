@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,7 +25,8 @@ type Project struct {
 	Check json.RawMessage   `json:"check,omitempty"`
 	Media map[string]Source `json:"media,omitempty"`
 
-	revision string // the revision in Check
+	revision    string // the revision in Check
+	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
 // Source is one media key's file. File is empty when the project's media map could not be read; the page then shows
@@ -43,7 +45,8 @@ type Selection struct {
 	Path       string  `json:"path,omitempty"` // its place in the project, as dalcy check gives it
 	Frames     *[2]int `json:"frames,omitempty"`
 	Playhead   int     `json:"playhead"`
-	Seq        int64   `json:"seq"` // grows with each new selection; a lower or equal one is answered and ignored
+	Seq        int64   `json:"seq"` // grows with each new selection of a page; a lower or equal one is answered
+	// and ignored
 }
 
 // load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
@@ -66,13 +69,16 @@ func (a *App) check(s *server.Session) Project {
 	}
 	var out struct {
 		Revision string
+		Fps      float64
+		Frames   int
 		Clips    []struct{ Media string }
 	}
 	if res.ExitCode != 0 || json.Unmarshal(res.Stdout, &out) != nil || out.Revision == "" {
 		return Project{State: "error", Error: diagnostic(res)}
 	}
 	files := mediaFiles(a.folder)
-	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision}
+	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision,
+		fps: int(math.Round(out.Fps)), frames: out.Frames}
 	for _, c := range out.Clips {
 		if c.Media == "" {
 			continue // a color or text clip
@@ -107,8 +113,17 @@ func mediaFiles(folder string) map[string]string {
 }
 
 // newEdit runs `dalcy init` for a folder without a project. The server refuses when the project exists, and dalcy
-// refuses again (without --force) when one appears in between, so an existing project is never replaced.
-func (a *App) newEdit(w http.ResponseWriter, s *server.Session) {
+// refuses again (without --force) when one appears in between, so an existing project is never replaced. Only the
+// session's newest page may ask.
+func (a *App) newEdit(w http.ResponseWriter, r *http.Request, s *server.Session) {
+	var req struct{ Token int64 }
+	_ = json.NewDecoder(r.Body).Decode(&req) // a body without a token is refused below
+	a.mu.Lock()
+	ok := a.current(w, s, req.Token)
+	a.mu.Unlock()
+	if !ok {
+		return
+	}
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
 		http.Error(w, projectFile+" already exists; dalcy-ui never replaces a project", http.StatusConflict)
 		return
@@ -128,20 +143,29 @@ func (a *App) newEdit(w http.ResponseWriter, s *server.Session) {
 // selectionPost keeps the page's selection for get_selection. It must name the loaded revision and the base
 // coordinate, the only one the timeline has before dalcy reports the program after cuts.
 func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
-	var sel Selection
-	if err := json.NewDecoder(r.Body).Decode(&sel); err != nil || sel.Coordinate != "base" {
+	var req struct {
+		Selection
+		Token int64 // the page token; the agent never sees it
+	}
+	err := json.NewDecoder(r.Body).Decode(&req)
+	sel := req.Selection
+	if err != nil || sel.Coordinate != "base" {
 		http.Error(w, "a selection takes revision, coordinate base, clip or path, frames, playhead, seq",
 			http.StatusBadRequest)
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if p := a.projects[s]; p.State != "ready" || p.revision != sel.Revision {
+	if !a.current(w, s, req.Token) {
+		return
+	}
+	p := a.projects[s]
+	if p.State != "ready" || p.revision != sel.Revision {
 		http.Error(w, "the selection names a revision that is not loaded", http.StatusConflict)
 		return
 	}
-	if sel.Seq > a.seqs[s] {
-		a.sels[s], a.seqs[s] = &sel, sel.Seq
+	if _, newer := a.take(s, "selection", req.Token, sel.Seq); newer {
+		a.sels[s] = &sel
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

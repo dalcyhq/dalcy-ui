@@ -35,6 +35,16 @@ T.toBase = (steps, i, f, end) => {
   return f;
 };
 
+// toProgram maps base frame f to the program after every step, or null when a cut removed it.
+T.toProgram = (steps, f) => {
+  for (const s of steps) {
+    if (s.op !== "range.cut" || f < s.from_frame) continue;
+    if (f < s.to_frame) return null;
+    f -= s.to_frame - s.from_frame;
+  }
+  return f;
+};
+
 // markers places each step on the base timeline and keeps the frames dalcy listed.
 T.markers = (steps) => steps.map((s, i) => ({
   index: s.index, op: s.op, id: s.id || "",
@@ -194,15 +204,21 @@ T.chips = (sel, check, media) => {
   return out;
 };
 
-// sender returns the one queue of selection posts: a function that takes the latest body the page wants on the
-// server. Each new body gets the next sequence number, which grows across page loads, so a return to an earlier
-// selection is newer than the one it replaces. The server keeps only the highest number and takes a lower or equal
-// one as a no-op, so a post can be sent again, or arrive late, without moving the selection back.
+// counter is the page's one source of request numbers, shared by every kind of request (selections, viewer requests,
+// scope checks), so no two requests of a page share a number. It never reads a clock. Requests also carry the page's
+// token, which the server gives each page load, so numbers of different pages never meet.
+T.counter = (n = 0) => ({ next: () => ++n });
+
+// sender returns the one queue of posts of a kind: a function that takes the latest body the page wants on the
+// server. Each new body gets the next number from next (the page's counter), so a return to an earlier body is newer
+// than the one it replaces. The server keeps only the highest number of the kind and takes a lower or equal one as a
+// no-op, so a post can be sent again, or arrive late, without moving the server back.
 // A new body restarts the wait of delay ms. One post runs at a time; post(body, seq, signal) resolves when the server
 // answered and throws when it did not, and a post with no answer after limit ms is aborted. Every outcome ends the
 // same way: while the server has not answered the latest number, the queue posts it again, at once after an answer
 // and after a wait that doubles up to 8 s after a failure. report gets each failure's message, and null after an answer.
-T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000, now = Date.now) => {
+T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000,
+  next = T.counter().next) => {
   let want = null, seq = 0, acked = 0, busy = false, t = 0, wait = delay;
   const attempt = (w) => new Promise((done) => {
     const ctl = new AbortController();
@@ -228,14 +244,16 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     t = timer(flush, wait);
     wait = Math.min(wait * 2, 8000);
   };
-  return (body) => {
+  const send = (body) => {
     if (!want || body !== want.body) {
-      seq = Math.max(now(), seq + 1);
+      seq = next();
       want = { body, seq };
     }
     cancel(t);
     t = timer(flush, delay);
   };
+  send.latest = () => (want ? want.seq : 0);
+  return send;
 };
 
 // Thumbs seeks one hidden <video> per media URL to each wanted frame and keeps the drawn tiles. A URL whose video
@@ -309,10 +327,12 @@ class Thumbs {
 
 const RULER = 24, ROW = 16, TRACK = 56, THUMB = 44;
 
+const ids = T.counter();
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
-  thumbs: null, frame: 0, send: null,
+  thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false,
+  online: false, busy: false, fixing: false, fixed: false,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -328,10 +348,9 @@ function showProject(p) {
   if (!p || p.rev <= tl.rev) return; // an older project arrived after a newer one
   tl.rev = p.rev;
   tl.project = p;
+  document.dispatchEvent(new CustomEvent("project", { detail: p }));
   tl.selClip = null;
   tl.st = { playhead: 0, speed: 0, mark: [null, null] };
-  $("new-edit").hidden = p.state !== "none";
-  $("timeline-box").hidden = p.state !== "ready";
   $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." :
     p.state === "error" ? "dalcy check failed: " + p.error : "";
   if (p.state === "ready") {
@@ -341,29 +360,139 @@ function showProject(p) {
     tl.view = null;
   }
   update();
+  controls();
+}
+
+// controls sets every control of the media page from the whole state: the page's CSRF value and token, whether a
+// later page took over, the event stream, the project, a running New edit and the viewer's picture. It is the only
+// code that enables or disables a control, and every change of that state calls it. A control that cannot work yet
+// stays shown, disabled, with the reason as its title.
+function controls() {
+  const p = tl.project, ready = p && p.state === "ready";
+  const ask = tl.stale ? "This page is out of date; reload it to work here." :
+    !tl.online ? "dalcy-ui is not reachable; reconnecting." :
+    !tl.csrf || !tl.token || !p ? "The page is still loading." : "";
+  const noProject = ready ? "" : !p ? "The page is still loading." : "The folder has no project dalcy check accepts.";
+  const video = typeof vw === "object" && vw.shown && vw.shown.mode !== "still" ? "" : "No video is in the viewer.";
+  const why = {
+    "new-edit": ask || (tl.busy ? "dalcy init is running." : p.state !== "none" ? "The folder already has a project." : ""),
+    "zoom-out": noProject, "zoom-in": noProject, "zoom-fit": noProject, "scopes-toggle": noProject,
+    "viewer-play": noProject || video, "draft-here": ask || noProject, "scope-check": ask || noProject,
+  };
+  for (const [id, reason] of Object.entries(why)) Object.assign($(id), { disabled: !!reason, title: reason });
+}
+
+// recover gets the page's CSRF value again after dalcy-ui refused it (403). It runs once until a request succeeds
+// again, and a refusal while it runs changes nothing, so refusals never loop.
+function recover() {
+  if (tl.fixing || tl.fixed) return;
+  [tl.fixing, tl.fixed, tl.csrf] = [true, true, ""];
+  controls();
+  loadProject().finally(() => { tl.fixing = false; controls(); });
+}
+
+// refused handles dalcy-ui refusing the page itself, and reports whether r was such a refusal: a later page took
+// over (the page is out of date), the token is unknown (the page asks for a new one), or the CSRF value was refused.
+function refused(r) {
+  const page = r.headers.get("X-Dalcy-Page");
+  if (page && r.headers.get("X-Dalcy-Token") !== String(tl.token)) return true; // about a token the page dropped
+  if (page === "stale") outOfDate();
+  else if (page === "unknown") pageToken(true).catch(() => {});
+  else if (r.status === 403) recover();
+  else {
+    if (r.ok) tl.fixed = false;
+    return false;
+  }
+  return true;
 }
 
 async function loadProject() {
   const r = await fetch("/api/project", { cache: "no-store" });
   if (!r.ok) return;
   tl.csrf = r.headers.get("X-Dalcy-CSRF") || tl.csrf;
-  showProject(await r.json());
+  const p = await r.json();
+  try { await pageToken(); } catch { return; } finally { controls(); } // the project shows once the page has its token
+  showProject(p);
 }
 
+// pageToken returns the page's one token, the number dalcy-ui gives each page load. It is the only code that asks for
+// one (POST /api/page). Callers at the same time share one request and its answer. renew, for when dalcy-ui does not
+// know the held token, drops it and asks again. An answer becomes the held token only when it answers the newest
+// request; a caller waiting on an older request gets the newest one's token.
+function pageToken(renew = false) {
+  if (renew) [tl.token, tl.tokenWait] = [0, null];
+  if (tl.token) return Promise.resolve(tl.token);
+  if (tl.tokenWait) return tl.tokenWait;
+  if (!tl.csrf) return Promise.reject(new Error("The page is still loading.")); // never a request dalcy-ui refuses
+  const ask = ++tl.tokenAsk;
+  tl.tokenWait = (async () => {
+    let token;
+    try {
+      const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}",
+        headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf } });
+      if (r.status === 403) recover();
+      if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " to the page token request");
+      token = (await r.json()).token;
+    } catch (err) {
+      if (ask !== tl.tokenAsk) return pageToken();
+      tl.tokenWait = null; // the next caller asks again
+      throw err;
+    }
+    if (ask !== tl.tokenAsk) return pageToken();
+    [tl.token, tl.tokenWait] = [token, null];
+    controls();
+    return token;
+  })();
+  return tl.tokenWait;
+}
+
+// answer takes dalcy-ui's answer to a numbered request of this page. A refusal of the page (see refused) or an answer
+// for another token counts as no answer, so the request is sent again, unless the page is out of date: then it stops
+// asking. A 409 means the project changed under the page: it loads the project again, and the old request counts as
+// answered. Any other refusal is retried.
+async function answer(r) {
+  if (refused(r)) {
+    if (!tl.stale) throw new Error("dalcy-ui refused the page (" + r.status + "); the page is setting itself up again");
+  } else if (r.headers.get("X-Dalcy-Token") !== String(tl.token)) throw new Error("the answer was for another page");
+  else if (r.status === 409) loadProject();
+  else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
+}
+
+// outOfDate stops the page's requests and says why, once.
+function outOfDate() {
+  if (tl.stale) return;
+  tl.stale = true;
+  controls();
+  $("stale").textContent = "This page is out of date: the folder was opened again in another tab or by a reload. " +
+    "Reload this page to work here.";
+}
+
+// post sends a request that changes dalcy-ui's state, with the page's token. Every POST of the page but the token
+// request itself goes through it.
 async function post(path, body, signal) {
+  const token = await pageToken();
   return fetch(path, {
-    method: "POST", cache: "no-store", body: JSON.stringify(body), signal,
+    method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
     headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
   });
 }
 
+// newEdit asks dalcy-ui to run dalcy init. Whatever happens, New edit is set from the state again at the end.
 async function newEdit() {
-  const b = $("new-edit");
-  b.disabled = true;
-  $("timeline-status").textContent = "Running dalcy init…";
-  const r = await post("/api/edit/new", {});
-  b.disabled = false;
-  if (!r.ok) $("timeline-status").textContent = "New edit failed: " + (await r.text()).trim();
+  tl.busy = true;
+  controls();
+  const status = $("timeline-status");
+  status.textContent = "Running dalcy init…";
+  try {
+    const r = await post("/api/edit/new", {});
+    if (refused(r) && !tl.stale) status.textContent = "New edit failed: the page was setting itself up; try again.";
+    else if (!r.ok && !tl.stale) status.textContent = "New edit failed: " + (await r.text()).trim();
+  } catch (err) {
+    status.textContent = "New edit failed: " + err.message;
+  } finally {
+    tl.busy = false;
+    controls();
+  }
 }
 
 // sendSelection tells the server the current selection once it settles. A 409 means the project changed under the
@@ -393,10 +522,12 @@ function showChips() {
   }));
 }
 
+// update redraws after the playhead, marks or selection changed, and tells the viewer.
 function update() {
   draw();
   showChips();
   sendSelection();
+  document.dispatchEvent(new Event("timeline"));
 }
 
 function draw() {
@@ -560,15 +691,11 @@ function onKey(e) {
 
 function start() {
   tl.thumbs = new Thumbs(() => draw(), THUMB);
-  // A 409 means the project changed under the page: the page loads it again and sends a selection for it, so the old
-  // body counts as answered. Any other refusal is retried.
   tl.send = T.sender(async (body, seq, signal) => {
-    const r = await post("/api/selection", { ...JSON.parse(body), seq }, signal);
-    if (r.status === 409) loadProject();
-    else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
+    if (!tl.stale) await answer(await post("/api/selection", { ...JSON.parse(body), seq }, signal));
   }, 250, setTimeout, clearTimeout, (err) => {
     $("selection-status").textContent = err ? "The selection did not reach dalcy-ui; retrying. " + err : "";
-  });
+  }, 5000, ids.next);
   const canvas = $("timeline");
   canvas.addEventListener("click", (e) => {
     const r = canvas.getBoundingClientRect();
@@ -596,7 +723,10 @@ function start() {
   document.addEventListener("keydown", onKey);
   window.addEventListener("resize", draw);
   events.addEventListener("project", (e) => showProject(JSON.parse(e.data)));
-  events.addEventListener("open", loadProject);
+  events.addEventListener("open", () => { tl.online = true; loadProject(); });
+  events.addEventListener("error", () => { tl.online = false; controls(); });
+  tl.online = events.readyState === 1;
+  controls();
   loadProject();
   requestAnimationFrame(tick);
 }

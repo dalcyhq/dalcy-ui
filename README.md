@@ -16,9 +16,23 @@ playhead, each with the coordinate (`base`) and the revision it was made in. The
 dalcy-ui for `get_selection`. When a send fails or gets no answer within 5 seconds, the page says so under the chips
 and sends the latest selection again until dalcy-ui takes it.
 
+The viewer under the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
+Draft here) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
+render --range --draft`), and the viewer plays it. While the viewer's video plays, it moves the playhead. A clip whose
+file the browser cannot play shows a still from `dalcy still` instead. Until the draft or still asked for last is
+ready, the viewer shows its state and no picture. The label says what the viewer shows and the
+playhead's place in the program, after cuts. The progress strip lists dalcy's jobs (sheets, drafts, stills and scope
+checks) with their state and running time. Jobs run one at a time; a new draft or still supersedes the one before it,
+which stops first. Scopes shows a waveform, a vectorscope and a luma histogram of the viewer's frame, drawn by the
+browser and marked approximate: with WebGL2 they use every pixel, or every fourth pixel when a frame takes over 8 ms,
+and without WebGL2 they use canvas 2D at 480×270. Check with dalcy runs `dalcy scope` on the same program frame and
+shows FFmpeg's waveform and vectorscope beside them. Only the page opened last can change the selection or ask for
+jobs: an older tab, or the page before a reload, says it is out of date and asks for a reload. A control that cannot work
+yet stays on the page, disabled, and its tooltip says why.
+
 The chat page (`/chat.html`, linked from the media page) talks to the user's installed `claude`. Claude can read the
 folder, ask for the timeline's selection and propose a plan; each plan shows as a card that the user allows or
-declines. Plans are stubs: an allowed plan changes nothing. Previews come later.
+declines. Plans are stubs: an allowed plan changes nothing.
 
 ## Run
 
@@ -33,7 +47,8 @@ dalcy-ui ~/videos/trip
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
-sheet images that dalcy wrote for its own session and the media files the project names, inside the folder.
+sheets, drafts, stills and scope images that dalcy wrote under `.dalcy/preview/` for its own session and the media
+files the project names, inside the folder.
 dalcy-ui reads the project's `media:` map only to name each clip's file; when it cannot read the map, the timeline
 shows the media keys. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
 that is a symlink or a file.

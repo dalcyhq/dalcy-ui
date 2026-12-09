@@ -5,13 +5,16 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -82,7 +85,9 @@ func fileExists(p string) bool {
 // It returns a *RefusedError, before any process starts, when the folder path holds a symlink, a "." or ".." part, or
 // (for DalcyRead) a .dalcy that is a symlink, not a directory or owned by another user. It also returns one, after the
 // sandbox started but before dalcy did, when a mount is not the folder or .dalcy it checked (see mountCheck).
-// Cancelling ctx kills the sandbox and every process in it.
+// Cancelling ctx kills the sandbox's first process, which bubblewrap reports on its info pipe. Linux then kills every
+// other process in the sandbox's process namespace before that process finishes exiting, and bubblewrap exits only
+// after it, so Run returns only when no process of the run is left.
 func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...string) (Result, error) {
 	root, err := openDir(folder)
 	if err != nil {
@@ -116,13 +121,37 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	}
 	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
 		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
-	b := box{home: sandboxHome, mounts: mounts, env: env, checks: checks}
+	info, infoW, err := os.Pipe()
+	if err != nil {
+		return Result{}, fmt.Errorf("sandbox: %w", err)
+	}
+	defer func() { _ = info.Close() }()
+	files = append(files, infoW)
+	b := box{home: sandboxHome, mounts: mounts, env: env, checks: checks, info: 2 + len(files)}
 	cmd := exec.CommandContext(ctx, l.bwrap, b.args(folder, append([]string{l.dalcy}, args...))...)
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	pid := make(chan int, 1)
+	cmd.Cancel = func() error {
+		if p := <-pid; p > 0 {
+			return syscall.Kill(p, syscall.SIGKILL)
+		}
+		return cmd.Process.Kill() // bubblewrap ended before it started the sandbox
+	}
+	err = cmd.Start()
+	_ = infoW.Close()
+	if err == nil {
+		go func() {
+			var st struct {
+				Pid int `json:"child-pid"`
+			}
+			_ = json.NewDecoder(info).Decode(&st) // ends at EOF when bubblewrap exits without writing
+			pid <- st.Pid
+		}()
+		err = cmd.Wait()
+	}
 	res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && ctx.Err() == nil {
@@ -203,12 +232,16 @@ type box struct {
 	env    [][2]string
 	net    bool
 	checks []string // mount points and the identities mountCheck compares
+	info   int      // the descriptor bubblewrap writes the sandbox's first process ID to, or 0
 }
 
 func (b box) args(folder string, cmd []string) []string {
 	a := []string{"--die-with-parent", "--new-session", "--unshare-all", "--clearenv"}
 	if b.net {
 		a = append(a, "--share-net")
+	}
+	if b.info > 0 {
+		a = append(a, "--info-fd", strconv.Itoa(b.info))
 	}
 	a = append(a, "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
 		"--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin",
