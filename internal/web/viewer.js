@@ -216,10 +216,10 @@ function program() {
 }
 
 // latestJob is the job of the newest request of a kind ("viewer" or "scope"), or undefined. A job is matched by its
-// number and its kind, so a job of another kind never stands in for it.
+// page token, number and kind, so a job of another page or kind never stands in for it.
 function latestJob(kind) {
   const seq = (kind === "scope" ? vw.scopeSend : vw.send).latest();
-  return vw.jobs.find((j) => seq > 0 && j.id === seq && V.kind(j.kind) === kind);
+  return vw.jobs.find((j) => seq > 0 && j.token === tl.token && j.id === seq && V.kind(j.kind) === kind);
 }
 
 // drawable is the one check for every path that draws from the viewer's picture: it returns the element showing the
@@ -365,9 +365,7 @@ function scopeLoop() {
 
 function viewerSender(set) {
   return T.sender(async (body, seq, signal) => {
-    const r = await post("/api/view", { ...JSON.parse(body), seq }, signal);
-    if (r.status === 409) loadProject();
-    else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
+    if (!tl.stale) await answer(await post("/api/view", { ...JSON.parse(body), seq, token: tl.token }, signal));
   }, 250, setTimeout, clearTimeout, (err) => { set(err ? "the request did not reach dalcy-ui; retrying. " + err : ""); },
   5000, ids.next);
 }

@@ -24,9 +24,6 @@ type Project struct {
 	Error string            `json:"error,omitempty"`
 	Check json.RawMessage   `json:"check,omitempty"`
 	Media map[string]Source `json:"media,omitempty"`
-	// Seq is the highest seq the session's pages sent with a selection or a viewer request. It outlives a reload of the
-	// project, and a reloaded page numbers its requests above it.
-	Seq int64 `json:"seq"`
 
 	revision    string // the revision in Check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
@@ -48,8 +45,8 @@ type Selection struct {
 	Path       string  `json:"path,omitempty"` // its place in the project, as dalcy check gives it
 	Frames     *[2]int `json:"frames,omitempty"`
 	Playhead   int     `json:"playhead"`
-	Seq        int64   `json:"seq"` // grows with each new selection; a lower or equal one is answered and ignored, also
-	// across a reload of the project
+	Seq        int64   `json:"seq"` // grows with each new selection of a page; a lower or equal one is answered
+	// and ignored
 }
 
 // load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
@@ -59,7 +56,7 @@ func (a *App) load(s *server.Session) {
 		p = a.check(s)
 	}
 	a.mu.Lock()
-	p.Rev, p.Seq = a.projects[s].Rev+1, a.projects[s].Seq
+	p.Rev = a.projects[s].Rev + 1
 	a.projects[s], a.sels[s] = p, nil // a new load may change the revision, so the old selection is dropped
 	a.mu.Unlock()
 	_ = s.Publish("project", p)
@@ -137,20 +134,28 @@ func (a *App) newEdit(w http.ResponseWriter, s *server.Session) {
 // selectionPost keeps the page's selection for get_selection. It must name the loaded revision and the base
 // coordinate, the only one the timeline has before dalcy reports the program after cuts.
 func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
-	var sel Selection
-	if err := json.NewDecoder(r.Body).Decode(&sel); err != nil || sel.Coordinate != "base" {
+	var req struct {
+		Selection
+		Token int64 // the page token; the agent never sees it
+	}
+	err := json.NewDecoder(r.Body).Decode(&req)
+	sel := req.Selection
+	if err != nil || sel.Coordinate != "base" {
 		http.Error(w, "a selection takes revision, coordinate base, clip or path, frames, playhead, seq",
 			http.StatusBadRequest)
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.current(w, s, req.Token) {
+		return
+	}
 	p := a.projects[s]
 	if p.State != "ready" || p.revision != sel.Revision {
 		http.Error(w, "the selection names a revision that is not loaded", http.StatusConflict)
 		return
 	}
-	if _, newer := a.take(s, "selection", sel.Seq); newer {
+	if _, newer := a.take(s, "selection", req.Token, sel.Seq); newer {
 		a.sels[s] = &sel
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -63,6 +63,7 @@ type App struct {
 	jobs     map[*server.Session][]*Job
 	views    map[*server.Session]map[string]*view
 	jobRev   map[*server.Session]int64
+	tokens   map[*server.Session]int64 // the newest page token each session gave
 }
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
@@ -70,7 +71,7 @@ func New(folder string, run Runner, web fs.FS) *App {
 	return &App{folder: folder, run: run, web: web, queue: make(chan struct{}, 1), lists: map[*server.Session]*Listing{},
 		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
 		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{},
-		jobRev: map[*server.Session]int64{}}
+		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}}
 }
 
 // StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept
@@ -195,6 +196,8 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/edit/new":
 		a.newEdit(w, s)
+	case "POST /api/page":
+		a.pagePost(w, s)
 	case "POST /api/selection":
 		a.selectionPost(w, r, s)
 	case "POST /api/view":

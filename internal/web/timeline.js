@@ -205,9 +205,9 @@ T.chips = (sel, check, media) => {
 };
 
 // counter is the page's one source of request numbers, shared by every kind of request (selections, viewer requests,
-// scope checks), so no two requests of a page share a number. It never reads a clock. floor(n) raises it to the
-// highest number the server took for the session, so a reloaded page numbers above the page before it.
-T.counter = (n = 0) => ({ next: () => ++n, floor: (m) => { n = Math.max(n, m); } });
+// scope checks), so no two requests of a page share a number. It never reads a clock. Requests also carry the page's
+// token, which the server gives each page load, so numbers of different pages never meet.
+T.counter = (n = 0) => ({ next: () => ++n });
 
 // sender returns the one queue of posts of a kind: a function that takes the latest body the page wants on the
 // server. Each new body gets the next number from next (the page's counter), so a return to an earlier body is newer
@@ -331,7 +331,7 @@ const ids = T.counter();
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
-  thumbs: null, frame: 0, send: null,
+  thumbs: null, frame: 0, send: null, token: 0, stale: false,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -347,7 +347,6 @@ function showProject(p) {
   if (!p || p.rev <= tl.rev) return; // an older project arrived after a newer one
   tl.rev = p.rev;
   tl.project = p;
-  ids.floor(p.seq || 0);
   document.dispatchEvent(new CustomEvent("project", { detail: p }));
   tl.selClip = null;
   tl.st = { playhead: 0, speed: 0, mark: [null, null] };
@@ -368,7 +367,27 @@ async function loadProject() {
   const r = await fetch("/api/project", { cache: "no-store" });
   if (!r.ok) return;
   tl.csrf = r.headers.get("X-Dalcy-CSRF") || tl.csrf;
-  showProject(await r.json());
+  const p = await r.json();
+  if (!tl.token) { // the page's token, before it can make any request
+    const t = await post("/api/page", {});
+    if (!t.ok) return;
+    tl.token = (await t.json()).token;
+  }
+  showProject(p);
+}
+
+// answer takes dalcy-ui's answer to a numbered request of this page. An answer for another page's token counts as no
+// answer, so the request is sent again. A 410 means a later page of the session took over: this page says so and
+// stops asking. A 409 means the project changed under the page: it loads the project again, and the old request
+// counts as answered. Any other refusal is retried.
+async function answer(r) {
+  if (r.headers.get("X-Dalcy-Token") !== String(tl.token)) throw new Error("the answer was for another page");
+  if (r.status === 410) {
+    tl.stale = true;
+    $("stale").textContent = "This page is out of date: the folder was opened again in another tab or by a reload. " +
+      "Reload this page to work here.";
+  } else if (r.status === 409) loadProject();
+  else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
 }
 
 async function post(path, body, signal) {
@@ -583,12 +602,8 @@ function onKey(e) {
 
 function start() {
   tl.thumbs = new Thumbs(() => draw(), THUMB);
-  // A 409 means the project changed under the page: the page loads it again and sends a selection for it, so the old
-  // body counts as answered. Any other refusal is retried.
   tl.send = T.sender(async (body, seq, signal) => {
-    const r = await post("/api/selection", { ...JSON.parse(body), seq }, signal);
-    if (r.status === 409) loadProject();
-    else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
+    if (!tl.stale) await answer(await post("/api/selection", { ...JSON.parse(body), seq, token: tl.token }, signal));
   }, 250, setTimeout, clearTimeout, (err) => {
     $("selection-status").textContent = err ? "The selection did not reach dalcy-ui; retrying. " + err : "";
   }, 5000, ids.next);

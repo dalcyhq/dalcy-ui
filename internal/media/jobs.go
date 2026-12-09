@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 // Job is one dalcy command that writes .dalcy/preview/, as the progress strip shows it. Sheets, drafts, stills and
 // scopes all write there and reuse file names, so the folder runs them one at a time.
 type Job struct {
+	Token   int64             `json:"token"`          // the page token of the request; 0 for a sheet
 	ID      int64             `json:"id"`             // the page's request seq; 0 for a sheet
 	Kind    string            `json:"kind"`           // sheet, draft, still or scope
 	Name    string            `json:"name,omitempty"` // a sheet's file
@@ -36,16 +38,43 @@ var roles = map[string]map[string]string{"sheet": {"output": "image"}, "draft": 
 	"still": {"output": "image"}, "scope": {"waveform": "waveform", "vectorscope": "vectorscope"}}
 
 // view is one kind of a session's numbered requests: "selection", "viewer" (drafts and stills) or "scope" (Check
-// with dalcy). seq is the highest request number it took; cancel stops its current job.
+// with dalcy). token and seq name the newest request it took; cancel stops its current job.
 type view struct {
-	seq    int64
-	cancel context.CancelFunc
+	token, seq int64
+	cancel     context.CancelFunc
 }
 
-// take reports whether seq is above every request number the kind took, and records it if so, also as the project's
-// seq that a reloaded page numbers above. Each kind keeps its own number, so a request of one kind never makes the
-// server ignore another kind's. a.mu is held.
-func (a *App) take(s *server.Session, kind string, seq int64) (*view, bool) {
+// pagePost gives a loading page its token: a number from the session's own counter, above every token before it.
+// The page sends it with each request, and the server answers it in X-Dalcy-Token.
+func (a *App) pagePost(w http.ResponseWriter, s *server.Session) {
+	a.mu.Lock()
+	a.tokens[s]++
+	t := a.tokens[s]
+	a.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprintf(w, `{"token": %d}`, t)
+}
+
+// current answers a request of a page that is not the session's newest with 410, and of a token the session never
+// gave with 400, and reports whether the request may go on. It echoes the token, so the page can tell its answers.
+// a.mu is held.
+func (a *App) current(w http.ResponseWriter, s *server.Session, token int64) bool {
+	w.Header().Set("X-Dalcy-Token", strconv.FormatInt(token, 10))
+	switch {
+	case token >= 1 && token < a.tokens[s]:
+		http.Error(w, "another page of this session loaded later; reload this one to work here", http.StatusGone)
+	case token < 1 || token > a.tokens[s]:
+		http.Error(w, "the request names a page token this session never gave", http.StatusBadRequest)
+	default:
+		return true
+	}
+	return false
+}
+
+// take reports whether the request (token, seq) is newer than the newest the kind took, and records it if so. Each
+// kind keeps its own; a request is ordered by its page's token first, so no request of an older page replaces a
+// newer page's, and a resend or late copy of a request already taken changes nothing. a.mu is held.
+func (a *App) take(s *server.Session, kind string, token, seq int64) (*view, bool) {
 	if a.views[s] == nil {
 		a.views[s] = map[string]*view{}
 	}
@@ -54,12 +83,10 @@ func (a *App) take(s *server.Session, kind string, seq int64) (*view, bool) {
 		v = &view{}
 		a.views[s][kind] = v
 	}
-	if seq <= v.seq {
+	if token < v.token || token == v.token && seq <= v.seq {
 		return v, false
 	}
-	p := a.projects[s]
-	v.seq, p.Seq = seq, max(p.Seq, seq)
-	a.projects[s] = p
+	v.token, v.seq = token, seq
 	return v, true
 }
 
@@ -165,17 +192,21 @@ func (a *App) artifact(s *server.Session, file string) (string, error) {
 // supersedes the one before it, which stops before the new one starts.
 func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	var req struct {
+		Token    int64
 		Seq      int64
 		Kind     string
 		Revision string
 		Frame    int
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || roles[req.Kind] == nil || req.Kind == "sheet" {
-		http.Error(w, "a viewer request takes seq, kind (draft, still or scope), revision and frame", 400)
+		http.Error(w, "a viewer request takes token, seq, kind (draft, still or scope), revision and frame", 400)
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.current(w, s, req.Token) {
+		return
+	}
 	p := a.projects[s]
 	if p.State != "ready" || p.revision != req.Revision {
 		http.Error(w, "the request names a revision that is not loaded", http.StatusConflict)
@@ -185,7 +216,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, fmt.Sprintf("frame %d is outside the program (0 to %d)", req.Frame, p.frames-1), 400)
 		return
 	}
-	v, newer := a.take(s, map[bool]string{true: "scope", false: "viewer"}[req.Kind == "scope"], req.Seq)
+	v, newer := a.take(s, map[bool]string{true: "scope", false: "viewer"}[req.Kind == "scope"], req.Token, req.Seq)
 	if !newer {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -195,7 +226,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	}
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
-	j := &Job{ID: req.Seq, Kind: req.Kind, From: req.Frame, To: req.Frame + 1}
+	j := &Job{Token: req.Token, ID: req.Seq, Kind: req.Kind, From: req.Frame, To: req.Frame + 1}
 	args := []string{req.Kind, "--at", fmt.Sprintf("%df", req.Frame), "--json"}
 	if req.Kind == "draft" { // from one second before the frame to four after it
 		j.From, j.To = max(req.Frame-p.fps, 0), min(req.Frame+4*p.fps, p.frames)

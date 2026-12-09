@@ -26,7 +26,8 @@ checks) with their state and running time. Jobs run one at a time; a new draft o
 which stops first. Scopes shows a waveform, a vectorscope and a luma histogram of the viewer's frame, drawn by the
 browser and marked approximate: with WebGL2 they use every pixel, or every fourth pixel when a frame takes over 8 ms,
 and without WebGL2 they use canvas 2D at 480×270. Check with dalcy runs `dalcy scope` on the same program frame and
-shows FFmpeg's waveform and vectorscope beside them.
+shows FFmpeg's waveform and vectorscope beside them. Only the page opened last can change the selection or ask for
+jobs: an older tab, or the page before a reload, says it is out of date and asks for a reload.
 
 The chat page (`/chat.html`, linked from the media page) talks to the user's installed `claude`. Claude can read the
 folder, ask for the timeline's selection and propose a plan; each plan shows as a card that the user allows or
