@@ -53,7 +53,7 @@ dalcy runs, and otherwise runs `dalcy edit plan`.
 Each plan shows as a card beside the conversation, with each step's op and program frames (op times are program times
 at that step, after the earlier ops), the frame counts before and after, and the lines the plan changes in the project
 file. dalcy-ui then makes a still of the project and one of the plan at the playhead, which the card shows split, with
-a slider that moves the line between them; Draft adds a draft of the plan around that frame. dalcy-ui moves each
+a slider that moves the line between them; Draft adds a draft of the plan around that frame. dalcy-ui copies each
 preview's files to `.dalcy/ui/cards/`, one folder per card, preview and side (before, after, draft), so no other card,
 side or later job writes over them. Preview again replaces the stills and the record of what the preview read, and
 drops the draft; a draft that fails leaves the stills as they were. While dalcy makes the plan's still or draft,

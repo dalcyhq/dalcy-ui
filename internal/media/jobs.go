@@ -220,8 +220,10 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, out string,
 	return res.Stdout, r, true
 }
 
-// artifact registers a file dalcy wrote, which must be under dir, a folder of .dalcy/. With keep, the file first
-// moves into that folder, where no later job writes.
+// artifact registers a file dalcy wrote, which must be under dir, a folder of .dalcy/. With keep, a copy of the file
+// in that folder, where no later job writes, is registered instead; the file dalcy wrote stays for whoever else
+// shows it, such as the viewer. runJob calls it while the job still holds the queue, so no other job has written
+// over the file yet.
 func (a *App) artifact(s *server.Session, dir, keep, file string) (string, error) {
 	rel, err := filepath.Rel(filepath.Join(a.folder, dir), file)
 	if err != nil || !filepath.IsAbs(file) || rel == ".." || strings.HasPrefix(rel, "../") {
@@ -230,7 +232,10 @@ func (a *App) artifact(s *server.Session, dir, keep, file string) (string, error
 	rel = filepath.Join(dir, rel)
 	if keep != "" {
 		to := filepath.Join(keep, filepath.Base(rel))
-		if err := a.inRoot(func(r *os.Root) error { return cmp.Or(r.MkdirAll(keep, 0o700), r.Rename(rel, to)) }); err != nil {
+		if err = a.inRoot(func(r *os.Root) error {
+			b, err := r.ReadFile(rel)
+			return cmp.Or(err, r.MkdirAll(keep, 0o700), r.WriteFile(to, b, 0o600))
+		}); err != nil {
 			return "", err
 		}
 		rel = to

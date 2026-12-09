@@ -180,8 +180,7 @@ func (a *App) write(file string, b []byte) error {
 // texts reads two files of the folder.
 func (a *App) texts(from, to string) ([]string, error) {
 	var x, y []byte
-	err := a.inRoot(func(r *os.Root) error {
-		var err error
+	err := a.inRoot(func(r *os.Root) (err error) {
 		if x, err = r.ReadFile(from); err == nil {
 			y, err = r.ReadFile(to)
 		}
@@ -231,8 +230,7 @@ func (c *Card) settle(gen int64, kind string, before, j *Job, rec record, ok boo
 	switch {
 	case gen != c.next: // a newer preview was asked for: only it may replace the one shown
 	case ok && kind == "draft":
-		c.records, c.Draft, c.State, c.Note = append(c.records, rec), j.Files["video"], "ready", ""
-		return ""
+		c.records, c.Draft, c.State, c.Note, own = append(c.records, rec), j.Files["video"], "ready", "", ""
 	case ok: // the new record set replaces the old one whole; the old draft goes with its generation
 		c.records, c.Before, c.After, c.Draft, c.State, c.Note = []record{rec}, before.Files["image"],
 			j.Files["image"], "", "ready", ""
