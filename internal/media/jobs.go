@@ -35,15 +35,43 @@ type Job struct {
 var roles = map[string]map[string]string{"sheet": {"output": "image"}, "draft": {"output": "video"},
 	"still": {"output": "image"}, "scope": {"waveform": "waveform", "vectorscope": "vectorscope"}}
 
-// view is one of a session's two viewers: "viewer" (drafts and stills) and "scope" (Check with dalcy). seq is the
-// highest request number it took; cancel stops its current job.
+// view is one kind of a session's numbered requests: "selection", "viewer" (drafts and stills) or "scope" (Check
+// with dalcy). seq is the highest request number it took; cancel stops its current job.
 type view struct {
 	seq    int64
 	cancel context.CancelFunc
 }
 
+// take reports whether seq is above every request number the kind took, and records it if so, also as the project's
+// seq that a reloaded page numbers above. Each kind keeps its own number, so a request of one kind never makes the
+// server ignore another kind's. a.mu is held.
+func (a *App) take(s *server.Session, kind string, seq int64) (*view, bool) {
+	if a.views[s] == nil {
+		a.views[s] = map[string]*view{}
+	}
+	v := a.views[s][kind]
+	if v == nil {
+		v = &view{}
+		a.views[s][kind] = v
+	}
+	if seq <= v.seq {
+		return v, false
+	}
+	p := a.projects[s]
+	v.seq, p.Seq = seq, max(p.Seq, seq)
+	a.projects[s] = p
+	return v, true
+}
+
+// jobList is the session's jobs as the strip gets them. rev grows with every change, so the page keeps the newest
+// list when an answer to GET /api/jobs and a jobs event arrive out of order.
+type jobList struct {
+	Rev  int64 `json:"rev"`
+	Jobs []Job `json:"jobs"`
+}
+
 // jobsLocked returns the session's jobs with each one's elapsed time as of now. a.mu is held.
-func (a *App) jobsLocked(s *server.Session) []Job {
+func (a *App) jobsLocked(s *server.Session) jobList {
 	out := []Job{}
 	for _, j := range a.jobs[s] {
 		c := *j
@@ -55,13 +83,14 @@ func (a *App) jobsLocked(s *server.Session) []Job {
 		}
 		out = append(out, c)
 	}
-	return out
+	return jobList{a.jobRev[s], out}
 }
 
 // setJob changes a job under the lock and sends the session's jobs.
 func (a *App) setJob(s *server.Session, j *Job, change func()) {
 	a.mu.Lock()
 	change()
+	a.jobRev[s]++
 	jobs := a.jobsLocked(s)
 	a.mu.Unlock()
 	_ = s.Publish("jobs", jobs)
@@ -156,21 +185,11 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, fmt.Sprintf("frame %d is outside the program (0 to %d)", req.Frame, p.frames-1), 400)
 		return
 	}
-	name := map[bool]string{true: "scope", false: "viewer"}[req.Kind == "scope"]
-	if a.views[s] == nil {
-		a.views[s] = map[string]*view{}
-	}
-	v := a.views[s][name]
-	if v == nil {
-		v = &view{}
-		a.views[s][name] = v
-	}
-	if req.Seq <= v.seq {
+	v, newer := a.take(s, map[bool]string{true: "scope", false: "viewer"}[req.Kind == "scope"], req.Seq)
+	if !newer {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	v.seq, p.Seq = req.Seq, max(p.Seq, req.Seq)
-	a.projects[s] = p
 	if v.cancel != nil {
 		v.cancel()
 	}

@@ -189,7 +189,10 @@ function plot(canvas, counts, w, h, bars) {
   g.putImageData(img, 0, 0);
 }
 
-const vw = { mode: null, clip: null, jobs: [], at: 0, send: null, scopeSend: null, scopes: null, err: "" };
+// vw.mode is what the user asked the viewer for; vw.shown is the picture on screen and what it is (its mode, clip or
+// job), or null while the asked-for picture is not ready. jobsRev is the newest job list's number.
+const vw = { mode: null, clip: null, jobs: [], jobsRev: 0, at: 0, send: null, scopeSend: null, scopes: null, err: "",
+  shown: null };
 
 // program is the playhead's program frame, or null when a cut removed it.
 function program() {
@@ -205,55 +208,65 @@ function request(send, kind) {
   send(JSON.stringify({ kind, revision: c.revision, frame: f }));
 }
 
-// show sets the viewer from the current state: the mode, the clip, the playhead and the latest job.
+// show sets the viewer from the current state: the mode, the clip, the playhead and the job of the latest viewer
+// request. A picture shows only when it is the one asked for: a draft or still that is not ready yet shows its state
+// with no picture, never an older picture under its label.
 function show() {
   const c = check(), video = $("viewer-video"), img = $("viewer-still");
   if (!c || !vw.mode) return;
   const f = program(), fps = c.fps, tc = (n) => T.timecode(n, fps);
   const at = f === null ? "this frame is cut from the program" : "program " + tc(f);
-  let label = "", url = "", still = false, seek = null;
   const job = shownJob(vw.send.latest());
+  const pending = (kind, j) => !j ? kind + " pending · asking dalcy-ui" : V.jobName(j, fps) + " · " +
+    (j.state === "waiting" || j.state === "running" ? "pending, " : "") + V.jobState(j, elapsed(j, performance.now()));
+  let pic = null, label = "";
   if (vw.mode === "source") {
     const m = tl.project.media[vw.clip.media] || {};
     const s = T.sourceFrame(vw.clip, Math.round(tl.st.playhead));
-    label = "Source " + (m.file || vw.clip.media || vw.clip.kind) + " · " + at;
-    if (!m.url) still = true;
-    else if (s === null || tl.st.playhead < vw.clip.start_frame || tl.st.playhead >= vw.clip.end_frame) {
-      label += " · the playhead is outside this clip";
-    } else [url, seek] = [m.url, (s + 0.5) / fps];
-  } else if (vw.mode === "draft") {
-    label = "Draft · " + at;
-    if (job && job.kind === "draft" && job.state === "done") {
-      label = "Draft " + tc(job.from) + "–" + tc(job.to) + " · " + at;
-      url = job.files.video;
-      if (f !== null && f >= job.from && f < job.to) seek = V.draftTime(job, f, fps);
-      else label += " · outside this draft; press D for a new one";
+    const inside = s !== null && tl.st.playhead >= vw.clip.start_frame && tl.st.playhead < vw.clip.end_frame;
+    if (!m.url) vw.mode = "still";
+    else {
+      label = "Source " + (m.file || vw.clip.media) + " · " + at + (inside ? "" : " · the playhead is outside this clip");
+      pic = { url: m.url, seek: inside ? (s + 0.5) / fps : null, shown: { mode: "source", clip: vw.clip } };
     }
-  } else still = true;
-  if (still) {
-    if (vw.mode !== "still") vw.mode = "still";
-    if (f !== null && !(job && job.kind === "still" && job.from === f)) request(vw.send, "still");
-    label = "Still from dalcy · " + at;
   }
-  const done = still && job && job.kind === "still" && job.state === "done";
-  img.hidden = !still;
-  video.hidden = still;
-  if (done && img.getAttribute("src") !== job.files.image) img.src = job.files.image;
-  if (!still && url && video.getAttribute("src") !== url) video.src = url;
-  if (!still && video.paused && seek !== null && Math.abs(video.currentTime - seek) > 0.5 / fps) video.currentTime = seek;
-  $("viewer-label").textContent = label + (vw.err ? " · " + vw.err : "") +
-    (job && (job.state === "failed" || job.state === "stopped") ? " · " + V.jobState(job, 0) : "");
+  if (vw.mode === "draft") {
+    if (job && job.kind === "draft" && job.state === "done") {
+      const inside = f !== null && f >= job.from && f < job.to;
+      label = "Draft " + tc(job.from) + "–" + tc(job.to) + " · " + at +
+        (inside ? "" : " · outside this draft; press D for a new one");
+      pic = { url: job.files.video, seek: inside ? V.draftTime(job, f, fps) : null, shown: { mode: "draft", job } };
+    } else label = pending("Draft", job && job.kind === "draft" ? job : null);
+  }
+  if (vw.mode === "still") {
+    const mine = job && job.kind === "still" && job.from === f ? job : null;
+    if (f === null) label = "Still · " + at;
+    else if (!mine) request(vw.send, "still");
+    if (f !== null && mine && mine.state === "done") {
+      label = "Still from dalcy · " + at;
+      pic = { image: mine.files.image, shown: { mode: "still", job: mine } };
+    } else if (f !== null) label = pending("Still", mine);
+  }
+  if (pic && pic.image && img.getAttribute("src") !== pic.image) img.src = pic.image;
+  if (pic && pic.image && !(img.complete && img.naturalWidth)) [pic, label] = [null, label + " · loading"];
+  if (pic && pic.url && video.getAttribute("src") !== pic.url) video.src = pic.url;
+  if (pic && pic.url && video.paused && pic.seek !== null && Math.abs(video.currentTime - pic.seek) > 0.5 / fps) {
+    video.currentTime = pic.seek;
+  }
+  img.hidden = !(pic && pic.image);
+  video.hidden = !(pic && pic.url);
+  if (video.hidden && !video.paused) video.pause();
+  vw.shown = pic ? pic.shown : null;
+  $("viewer-label").textContent = label + (vw.err ? " · " + vw.err : "");
 }
 
-// follow sets the playhead from the viewer's playing video.
+// follow sets the playhead from the viewer's playing video, through what the video shows.
 function follow() {
-  const c = check(), video = $("viewer-video");
-  if (!c || video.paused || video.hidden) return;
+  const c = check(), video = $("viewer-video"), sh = vw.shown;
+  if (!c || !sh || video.paused || video.hidden) return;
   let base = null;
-  const f = Math.floor(video.currentTime * c.fps + 1e-6);
-  if (vw.mode === "source") base = V.sourceBase(vw.clip, f);
-  const job = shownJob(vw.send.latest());
-  if (vw.mode === "draft" && job) base = T.toBase(c.steps, c.steps.length, V.draftFrame(job, video.currentTime, c.fps));
+  if (sh.mode === "source") base = V.sourceBase(sh.clip, Math.floor(video.currentTime * c.fps + 1e-6));
+  if (sh.mode === "draft") base = T.toBase(c.steps, c.steps.length, V.draftFrame(sh.job, video.currentTime, c.fps));
   if (base === null || base === Math.round(tl.st.playhead)) return;
   tl.st = { ...tl.st, playhead: base, speed: 0 };
   keepInView();
@@ -284,17 +297,19 @@ function showJobs(times) {
     $("scope-dalcy-status").textContent = "dalcy scope at " + T.timecode(sj.from, fps) + " (FFmpeg) · " +
       V.jobState(sj, elapsed(sj, now));
     for (const k of ["waveform", "vectorscope"]) {
-      const el = $("dalcy-" + k);
-      el.hidden = sj.state !== "done";
-      if (sj.state === "done" && el.getAttribute("src") !== sj.files[k]) el.src = sj.files[k];
+      const el = $("dalcy-" + k), done = sj.state === "done";
+      if (done && el.getAttribute("src") !== sj.files[k]) el.src = sj.files[k];
+      el.hidden = !(done && el.complete && el.naturalWidth); // an earlier check's image never shows under this one
     }
   }
 }
 
 function elapsed(j, now) { return j.elapsed_s + (j.state === "running" ? (now - vw.at) / 1000 : 0); }
 
-function setJobs(jobs) {
-  vw.jobs = jobs || [];
+// setJobs takes a job list from GET /api/jobs or a jobs event, unless the page already has a newer one.
+function setJobs(list) {
+  if (!list || list.rev <= vw.jobsRev) return;
+  [vw.jobs, vw.jobsRev] = [list.jobs || [], list.rev];
   vw.at = performance.now();
   showJobs();
   show();
@@ -336,9 +351,10 @@ function startViewer() {
   document.addEventListener("project", (e) => {
     vw.send.floor(e.detail.seq || 0);
     vw.scopeSend.floor(e.detail.seq || 0);
-    vw.mode = vw.clip = null;
+    vw.mode = vw.clip = vw.shown = null;
     $("viewer-box").hidden = e.detail.state !== "ready";
     video.removeAttribute("src");
+    video.hidden = $("viewer-still").hidden = true;
     $("viewer-label").textContent = "Click a clip to see its source, or press D for a draft of the program here.";
   });
   document.addEventListener("timeline", () => {
@@ -352,6 +368,8 @@ function startViewer() {
   });
   video.addEventListener("error", () => { if (video.getAttribute("src")) { vw.mode = "still"; show(); } });
   video.addEventListener("play", () => { tl.st = { ...tl.st, speed: 0 }; });
+  $("viewer-still").addEventListener("load", show);
+  for (const k of ["waveform", "vectorscope"]) $("dalcy-" + k).addEventListener("load", () => showJobs());
   $("viewer-play").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
   $("draft-here").addEventListener("click", draft);
   $("scopes-toggle").addEventListener("click", () => {
@@ -361,7 +379,7 @@ function startViewer() {
   $("scope-check").addEventListener("click", () => request(vw.scopeSend, "scope"));
   events.addEventListener("jobs", (e) => setJobs(JSON.parse(e.data)));
   events.addEventListener("open", loadJobs);
-  setInterval(() => { if (vw.jobs.some((j) => j.state === "running")) showJobs(true); }, 500);
+  setInterval(() => { if (vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);
   loadJobs();
   requestAnimationFrame(scopeLoop);
 }

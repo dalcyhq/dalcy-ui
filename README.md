@@ -19,7 +19,8 @@ and sends the latest selection again until dalcy-ui takes it.
 The viewer under the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
 Draft here) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
 render --range --draft`), and the viewer plays it. While the viewer's video plays, it moves the playhead. A clip whose
-file the browser cannot play shows a still from `dalcy still` instead. The label says what the viewer shows and the
+file the browser cannot play shows a still from `dalcy still` instead. Until the draft or still asked for last is
+ready, the viewer shows its state and no picture. The label says what the viewer shows and the
 playhead's place in the program, after cuts. The progress strip lists dalcy's jobs (sheets, drafts, stills and scope
 checks) with their state and running time. Jobs run one at a time; a new draft or still supersedes the one before it,
 which stops first. Scopes shows a waveform, a vectorscope and a luma histogram of the viewer's frame, drawn by the
