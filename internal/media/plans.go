@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,10 +43,11 @@ type Card struct {
 	next    int64    // the generation of the newest preview asked for: only it may replace the one shown
 }
 
-// dir is where the card keeps the files of one preview generation: named by the card, its plan (dalcy's ID of the
-// ops and the base revision) and the generation, so no other card or generation shares it.
-func (c *Card) dir(gen int64) string {
-	return fmt.Sprintf(".dalcy/ui/cards/%d/%s-%d", c.Key, c.Plan, gen)
+// dir names where the card keeps a file it shows: by the card, its plan (dalcy's ID of the ops and the base
+// revision), the preview generation and the side (before, after or draft; "" is the generation's folder), so no other
+// card, generation or side shares it.
+func (c *Card) dir(gen int64, side string) string {
+	return filepath.Join(fmt.Sprintf(".dalcy/ui/cards/%d/%s-%d", c.Key, c.Plan, gen), side)
 }
 
 // cardList is the session's cards; rev grows with every change, as for jobs.
@@ -189,47 +191,60 @@ func (a *App) texts(from, to string) ([]string, error) {
 }
 
 // preview makes the card's still (the live project's and the plan's, at the card's frame) or the plan's draft
-// around that frame. The plan's job runs under the read-set recorder; a still preview starts the card's record
-// over, a draft adds one.
+// around that frame. The plan's job runs under the read-set recorder; a still preview starts a new generation of the
+// card, with its own record set, and a draft adds to the generation shown.
 func (a *App) preview(s *server.Session, c *Card, kind string) {
 	a.mu.Lock()
-	if kind == "still" { // a new generation: a draft adds to the one shown
+	if kind == "still" {
 		c.next++
 	}
 	plan, f, frames, fps, gen := c.Plan, c.Frame, c.Frames, max(a.projects[s].fps, 1), c.next
 	a.mu.Unlock()
 	f = min(f, frames-1)
-	before := &Job{Kind: "still", From: f, To: f + 1, keep: c.dir(gen)}
-	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1, keep: c.dir(gen)}
+	before := &Job{Kind: "still", From: f, To: f + 1, keep: c.dir(gen, "before")}
+	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1, keep: c.dir(gen, "after")}
 	args := []string{"still", "--plan", plan, "--at", fmt.Sprintf("%df", f), "--json"}
+	ok := true
 	if kind == "draft" { // from one second before the frame to four after it, as the viewer's drafts
-		j.From, j.To = max(f-fps, 0), min(f+4*fps, frames)
+		j.From, j.To, j.keep = max(f-fps, 0), min(f+4*fps, frames), c.dir(gen, "draft")
 		args = []string{"render", "--plan", plan, "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--draft", "--json"}
-	} else if _, _, ok := a.runJob(s.Context(), s, before, "", "still", "--at", fmt.Sprintf("%df", c.Frame),
-		"--json"); !ok {
-		a.setCards(s, func() { c.State, c.Note = "failed", "the live still failed: "+before.Error })
-		return
+	} else {
+		_, _, ok = a.runJob(s.Context(), s, before, "", "still", "--at", fmt.Sprintf("%df", c.Frame), "--json")
 	}
-	_, rec, ok := a.runJob(s.Context(), s, j, ".dalcy/plans/"+plan+"/preview", args...)
-	drop := c.dir(gen) // the folder of the generation this preview replaces, or its own when it shows nothing
-	a.setCards(s, func() {
-		switch {
-		case gen != c.next: // a newer preview was asked for: only it may replace the one shown
-		case ok && kind == "draft":
-			c.records, c.Draft, c.State, c.Note, drop = append(c.records, rec), j.Files["video"], "ready", "", ""
-		case ok: // the new record set replaces the old one whole; the old draft goes with its generation
-			c.records, c.Before, c.After, c.Draft, c.State, c.Note = []record{rec}, before.Files["image"],
-				j.Files["image"], "", "ready", ""
-			drop, c.Gen = c.dir(c.Gen), gen
-		case j.State == "discarded":
-			c.State, c.Note = "discarded", "the preview was thrown away: "+j.Error
-		default:
-			c.State, c.Note = "failed", "the preview failed: "+j.Error
-		}
-	})
+	var rec record
+	if ok {
+		_, rec, ok = a.runJob(s.Context(), s, j, ".dalcy/plans/"+plan+"/preview", args...)
+	}
+	var drop string
+	a.setCards(s, func() { drop = c.settle(gen, kind, before, j, rec, ok) })
 	if drop != "" {
 		_ = a.inRoot(func(r *os.Root) error { return r.RemoveAll(drop) })
 	}
+}
+
+// settle is the one place a finished preview changes what the card shows, under the lock. It returns the folder
+// whose files go with that change: the generation a new still replaced, or the preview's own files when the card
+// does not show them (a failed or outdated still's whole generation, a failed or outdated draft's folder). A failed
+// draft leaves the stills and the record set as they were.
+func (c *Card) settle(gen int64, kind string, before, j *Job, rec record, ok bool) string {
+	own := map[bool]string{true: j.keep, false: c.dir(gen, "")}[kind == "draft"]
+	switch {
+	case gen != c.next: // a newer preview was asked for: only it may replace the one shown
+	case ok && kind == "draft":
+		c.records, c.Draft, c.State, c.Note = append(c.records, rec), j.Files["video"], "ready", ""
+		return ""
+	case ok: // the new record set replaces the old one whole; the old draft goes with its generation
+		c.records, c.Before, c.After, c.Draft, c.State, c.Note = []record{rec}, before.Files["image"],
+			j.Files["image"], "", "ready", ""
+		own, c.Gen = c.dir(c.Gen, ""), gen
+	case before.State == "failed":
+		c.State, c.Note = "failed", "the live still failed: "+before.Error
+	case j.State == "discarded":
+		c.State, c.Note = "discarded", "the preview was thrown away: "+j.Error
+	default:
+		c.State, c.Note = "failed", "the preview failed: "+j.Error
+	}
+	return own
 }
 
 // apply runs Apply for the card: the candidate must be the one the card showed, and every preview's read set and
