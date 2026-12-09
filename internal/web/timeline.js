@@ -394,16 +394,17 @@ const ACTIONS = [
 ];
 
 // row finds the ACTIONS row of a user event and the element it acts on: the button or form, or none for a key. A key
-// typed in a field (but a field row's), or with Ctrl, ⌘ or Alt held (but a mod row's Ctrl or ⌘), has no row.
+// typed in a field (but a field row's), or with Ctrl, ⌘ or Alt held (but a mod row's Ctrl or ⌘), has no row. A form's
+// own submit button (one with no row) is the form's row; buttons the page makes are type="button" and submit nothing.
 function row(e) {
   if (e.type === "keydown") {
     const typing = e.target.closest?.("input, textarea, select, button"), mod = !!(e.ctrlKey || e.metaKey);
     return [ACTIONS.find((a) => a.keys?.includes(e.key) && !e.altKey && !!a.mod === mod && (a.field || !typing)), null];
   }
+  const named = (x) => x && ACTIONS.find((a) => !a.keys && a.name === (x.dataset?.action || x.id));
   let el = e.type === "submit" ? e.target : e.target.closest?.("button, [data-action]");
-  if (el?.type === "submit" && el.form) el = el.form; // a form's submit button is the form's row
-  const name = el && (el.dataset?.action || el.id);
-  return [name ? ACTIONS.find((a) => !a.keys && a.name === name) : undefined, el];
+  if (!named(el) && el?.type === "submit" && el.form) el = el.form;
+  return [named(el), el];
 }
 
 // input is the page's one listener for the user's clicks, keys and form submits; start() adds it in the capture phase,
@@ -656,6 +657,7 @@ function showChips() {
     const li = el("li", "chip", chip.text);
     if (chip.kind !== "playhead") {
       const x = el("button", "", "×");
+      x.type = "button";
       x.setAttribute("aria-label", "Remove");
       Object.assign(x.dataset, { action: "remove-chip", kind: chip.kind });
       li.append(x);

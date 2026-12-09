@@ -37,6 +37,7 @@ function showDrawerChips() {
   const { chips } = selected();
   for (const id of ["drawer-chips", "bar-chips"]) $(id).replaceChildren(...chips.map((ch) => {
     const li = tag("li", "chip", ch.text), x = tag("button", "", "×");
+    x.type = "button"; // in the command bar's form, a click must not send the message
     x.setAttribute("aria-label", "Leave out of the next message");
     Object.assign(x.dataset, { action: "drop-chip", text: ch.text });
     li.append(x);
@@ -73,6 +74,7 @@ function showChat(st) {
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
       const b = tag("button", "", allow ? "Allow" : "Decline");
+      b.type = "button";
       Object.assign(b.dataset, { action: "answer", id: q.id, allow: String(allow) });
       dw.cards.push(b);
       li.append(b);
