@@ -118,6 +118,21 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	return res, nil
 }
 
+// CheckFolder makes the mount-source checks of a DalcyRead run without starting a process, creating .dalcy when it is
+// missing. It returns the same *RefusedError Run would.
+func CheckFolder(folder string) error {
+	root, err := openDir(folder)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	work, err := openChildDir(root, ".dalcy", true)
+	if err != nil {
+		return err
+	}
+	return work.Close()
+}
+
 // fdPath names the i-th of cmd.ExtraFiles as bubblewrap sees it: extra files start at descriptor 3.
 func fdPath(i int) string { return fmt.Sprintf("/proc/self/fd/%d", 3+i) }
 

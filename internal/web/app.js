@@ -1,0 +1,93 @@
+"use strict";
+
+// The media page: one card per file with dalcy probe's facts and the file's dalcy sheet. The server sends the whole
+// listing as a "media" event each time something changes; the page also loads it once on start and on reconnect.
+
+function size(n) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(1)) + " " + units[i];
+}
+
+function length(s) {
+  if (s === undefined) return "";
+  const m = Math.floor(s / 60), sec = s - m * 60;
+  return m + ":" + sec.toFixed(2).padStart(5, "0");
+}
+
+function rate(v) {
+  const fps = v.rate_num / v.rate_den;
+  return (Number.isInteger(fps) ? fps : fps.toFixed(3)) + " fps";
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function facts(f) {
+  const out = [size(f.size)];
+  const p = f.probe;
+  if (!p) return out;
+  out.push(length(p.duration_s));
+  if (p.video) out.push(p.video.width + "×" + p.video.height, rate(p.video), p.video.codec);
+  if (p.audio) out.push(p.audio.codec + " " + p.audio.sample_rate / 1000 + " kHz " + p.audio.channels + " ch");
+  return out;
+}
+
+function card(f) {
+  const li = el("li", "file");
+  const thumb = el("div", "thumb");
+  if (f.sheet) {
+    const img = el("img");
+    img.src = f.sheet;
+    img.alt = "Sheet of " + f.name;
+    img.addEventListener("click", () => openSheet(f));
+    thumb.append(img);
+  } else {
+    const wait = f.probe ? "making sheet…" : "reading…";
+    thumb.append(el("span", "note", f.error || f.sheet_error || (f.done ? "no picture" : wait)));
+  }
+  const info = el("div", "info");
+  info.append(el("h2", "", f.name));
+  const ul = el("ul", "facts");
+  for (const x of facts(f)) ul.append(el("li", "", x));
+  info.append(ul);
+  if (f.error) info.append(el("p", "error", f.error));
+  li.append(thumb, info);
+  return li;
+}
+
+function openSheet(f) {
+  document.getElementById("viewer-title").textContent = f.name;
+  document.getElementById("viewer-img").src = f.sheet;
+  document.getElementById("viewer").showModal();
+}
+
+function render(listing) {
+  if (!listing) return;
+  document.getElementById("folder").textContent = listing.folder;
+  const files = listing.files;
+  document.getElementById("files").replaceChildren(...files.map(card));
+  const done = files.filter((f) => f.done).length;
+  document.getElementById("status").textContent = files.length === 0 ? "No media files in this folder." :
+    done === files.length ? files.length + " media files" : "Reading " + done + " of " + files.length + " files…";
+}
+
+async function load() {
+  const r = await fetch("/api/media", { cache: "no-store" });
+  if (r.ok) render(await r.json());
+}
+
+const events = new EventSource("/api/events");
+events.addEventListener("media", (e) => render(JSON.parse(e.data)));
+events.addEventListener("open", load);
+events.addEventListener("error", () => {
+  if (events.readyState === EventSource.CLOSED) {
+    document.getElementById("status").textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+  }
+});
+load();
