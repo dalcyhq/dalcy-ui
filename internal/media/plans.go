@@ -1,13 +1,11 @@
 package media
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,15 +37,9 @@ type Card struct {
 	State string `json:"state"`
 	Note  string `json:"note,omitempty"`
 
-	records []record // what each preview of the card read; Apply needs every one to still hold
-	next    int64    // the generation of the newest preview asked for: only it may replace the one shown
-}
-
-// dir names where the card keeps a file it shows: by the card, its plan (dalcy's ID of the ops and the base
-// revision), the preview generation and the side (before, after or draft; "" is the generation's folder), so no other
-// card, generation or side shares it.
-func (c *Card) dir(gen int64, side string) string {
-	return filepath.Join(fmt.Sprintf(".dalcy/ui/cards/%d/%s-%d", c.Key, c.Plan, gen), side)
+	records []record  // what each preview of the card read; Apply needs every one to still hold
+	next    int64     // the generation of the newest preview asked for: only it may replace the one shown
+	dirs    [3]string // the folders of the jobs that made Before, After and Draft, which the card owns
 }
 
 // cardList is the session's cards; rev grows with every change, as for jobs.
@@ -200,41 +192,40 @@ func (a *App) preview(s *server.Session, c *Card, kind string) {
 	plan, f, frames, fps, gen := c.Plan, c.Frame, c.Frames, max(a.projects[s].fps, 1), c.next
 	a.mu.Unlock()
 	f = min(f, frames-1)
-	before := &Job{Kind: "still", From: f, To: f + 1, keep: c.dir(gen, "before")}
-	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1, keep: c.dir(gen, "after")}
+	before := &Job{Kind: "still", From: f, To: f + 1}
+	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1}
 	args := []string{"still", "--plan", plan, "--at", fmt.Sprintf("%df", f), "--json"}
 	ok := true
 	if kind == "draft" { // from one second before the frame to four after it, as the viewer's drafts
-		j.From, j.To, j.keep = max(f-fps, 0), min(f+4*fps, frames), c.dir(gen, "draft")
+		j.From, j.To = max(f-fps, 0), min(f+4*fps, frames)
 		args = []string{"render", "--plan", plan, "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--draft", "--json"}
 	} else {
-		_, _, ok = a.runJob(s.Context(), s, before, "", "still", "--at", fmt.Sprintf("%df", c.Frame), "--json")
+		_, _, ok = a.runJob(s.Context(), s, before, ".dalcy/preview", "still", "--at", fmt.Sprintf("%df", c.Frame), "--json")
 	}
 	var rec record
 	if ok {
 		_, rec, ok = a.runJob(s.Context(), s, j, ".dalcy/plans/"+plan+"/preview", args...)
 	}
-	var drop string
+	var drop []string
 	a.setCards(s, func() { drop = c.settle(gen, kind, before, j, rec, ok) })
-	if drop != "" {
-		_ = a.inRoot(func(r *os.Root) error { return r.RemoveAll(drop) })
-	}
+	_ = a.remove(drop...)
 }
 
-// settle is the one place a finished preview changes what the card shows, under the lock. It returns the folder
-// whose files go with that change: the generation a new still replaced, or the preview's own files when the card
-// does not show them (a failed or outdated still's whole generation, a failed or outdated draft's folder). A failed
-// draft leaves the stills and the record set as they were.
-func (c *Card) settle(gen int64, kind string, before, j *Job, rec record, ok bool) string {
-	own := map[bool]string{true: j.keep, false: c.dir(gen, "")}[kind == "draft"]
+// settle is the one place a finished preview changes what the card shows, under the lock. It returns the job folders
+// that go with that change: the ones whose files the card showed and no longer does, or the preview's own when the
+// card does not show them (a failed or outdated preview). A failed draft leaves the stills and the record set as they
+// were.
+func (c *Card) settle(gen int64, kind string, before, j *Job, rec record, ok bool) []string {
+	own := []string{before.dir, j.dir} // before did not run for a draft
 	switch {
 	case gen != c.next: // a newer preview was asked for: only it may replace the one shown
 	case ok && kind == "draft":
-		c.records, c.Draft, c.State, c.Note, own = append(c.records, rec), j.Files["video"], "ready", "", ""
+		c.records, c.Draft, c.State, c.Note = append(c.records, rec), j.Files["video"], "ready", ""
+		own, c.dirs[2] = []string{c.dirs[2]}, j.dir
 	case ok: // the new record set replaces the old one whole; the old draft goes with its generation
 		c.records, c.Before, c.After, c.Draft, c.State, c.Note = []record{rec}, before.Files["image"],
 			j.Files["image"], "", "ready", ""
-		own, c.Gen = c.dir(c.Gen, ""), gen
+		own, c.dirs, c.Gen = slices.Clone(c.dirs[:]), [3]string{before.dir, j.dir}, gen // not c.dirs[:], which the new array fills
 	case before.State == "failed":
 		c.State, c.Note = "failed", "the live still failed: "+before.Error
 	case j.State == "discarded":
@@ -387,7 +378,7 @@ func (a *App) previewAgain(s *server.Session, c *Card, what string) (int, string
 	return http.StatusNoContent, ""
 }
 
-// discard drops a card that no job is working for, with its preview folders, and its plan's directory unless
+// discard drops a card that no job is working for, with its job folders, and its plan's directory unless
 // another card of any session has the same plan or is still making one. The lock is held while the folders go, so
 // no new card starts its plan in between.
 func (a *App) discard(s *server.Session, c *Card) (int, string) {
@@ -396,7 +387,7 @@ func (a *App) discard(s *server.Session, c *Card) (int, string) {
 		a.mu.Unlock()
 		return http.StatusConflict, "this plan is " + c.State
 	}
-	dirs, shared := []string{fmt.Sprintf(".dalcy/ui/cards/%d", c.Key)}, c.Plan == ""
+	dirs, shared := c.dirs[:], c.Plan == ""
 	for _, cards := range a.plans {
 		for _, x := range cards {
 			shared = shared || x != c && (x.Plan == c.Plan || x.State == "making")
@@ -406,10 +397,7 @@ func (a *App) discard(s *server.Session, c *Card) (int, string) {
 		dirs = append(dirs, ".dalcy/plans/"+c.Plan)
 	}
 	a.plans[s] = slices.DeleteFunc(a.plans[s], func(x *Card) bool { return x == c })
-	var err error
-	for _, d := range dirs {
-		err = cmp.Or(err, a.inRoot(func(r *os.Root) error { return r.RemoveAll(d) }))
-	}
+	err := a.remove(dirs...)
 	a.mu.Unlock()
 	a.setCards(s, func() {})
 	if err != nil {

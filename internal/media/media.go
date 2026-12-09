@@ -23,9 +23,12 @@ import (
 var mediaExts = map[string]struct{}{".mp4": {}, ".mov": {}, ".mkv": {}, ".m4v": {}, ".webm": {}, ".avi": {},
 	".mxf": {}, ".m4a": {}, ".wav": {}, ".mp3": {}, ".aac": {}, ".flac": {}, ".png": {}, ".jpg": {}, ".jpeg": {}}
 
-// Runner runs a dalcy command in a sandbox profile; *sandbox.Launcher is one.
+// Runner runs a dalcy command in a sandbox profile, or in DalcyRead with a folder of its own mounted at dalcy's fixed
+// output folder; *sandbox.Launcher is one.
 type Runner interface {
 	Run(ctx context.Context, p sandbox.Profile, folder string, args ...string) (sandbox.Result, error)
+	RunInto(ctx context.Context, p sandbox.Profile, folder, out string, into *os.File, args ...string) (sandbox.Result,
+		error)
 }
 
 // File is one media file as the page shows it.
@@ -53,7 +56,7 @@ type App struct {
 	folder string
 	run    Runner
 	web    fs.FS
-	queue  chan struct{}  // holds the one job that writes .dalcy/preview/ (or applies a plan) at a time
+	queue  chan struct{}  // holds the one job that runs (or applies a plan) at a time
 	work   sync.WaitGroup // every goroutine that runs dalcy
 	hashes hashCache      // the SHA-256 of the files previews read
 
@@ -67,7 +70,9 @@ type App struct {
 	tokens   map[*server.Session]int64 // the newest page token each session gave
 	plans    map[*server.Session][]*Card
 	planRev  map[*server.Session]int64
-	planN    int64 // the folder's last card number
+	planN    int64                      // the folder's last card number
+	jobDirs  map[*server.Session]string // each session's folder of job folders, which goes when the session ends
+	jobN     int64                      // the last job folder's number
 }
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
@@ -76,7 +81,7 @@ func New(folder string, run Runner, web fs.FS) *App {
 		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
 		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{},
 		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}, plans: map[*server.Session][]*Card{},
-		planRev: map[*server.Session]int64{}}
+		planRev: map[*server.Session]int64{}, jobDirs: map[*server.Session]string{}}
 }
 
 // StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept
@@ -171,7 +176,7 @@ func (a *App) probe(ctx context.Context, name string) (json.RawMessage, string) 
 // sheet runs `dalcy sheet --json` on one file as a job and returns the image's URL and the tile times.
 func (a *App) sheet(s *server.Session, name string) (string, json.RawMessage, string) {
 	j := &Job{Kind: "sheet", Name: name}
-	b, _, ok := a.runJob(s.Context(), s, j, "", "sheet", "--json", arg(name))
+	b, _, ok := a.runJob(s.Context(), s, j, ".dalcy/preview", "sheet", "--json", arg(name))
 	if !ok {
 		return "", nil, j.Error
 	}

@@ -89,6 +89,14 @@ func fileExists(p string) bool {
 // other process in the sandbox's process namespace before that process finishes exiting, and bubblewrap exits only
 // after it, so Run returns only when no process of the run is left.
 func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...string) (Result, error) {
+	return l.RunInto(ctx, p, folder, "", nil, args...)
+}
+
+// RunInto is Run with the open directory into, which the caller opened inside .dalcy, mounted at out (for DalcyRead):
+// dalcy writes the files it would write in out, a fixed folder of .dalcy such as .dalcy/preview, in into instead, so
+// each run can have a folder of its own. mountCheck compares what is mounted at out with into.
+func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, into *os.File, args ...string) (Result,
+	error) {
 	root, err := openDir(folder)
 	if err != nil {
 		return Result{}, err
@@ -105,12 +113,16 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 		defer func() { _ = work.Close() }()
 		files = append(files, work)
 		mounts = append(mounts, "--ro-bind", fdPath(0), folder, "--bind", fdPath(1), filepath.Join(folder, ".dalcy"))
+		if into != nil {
+			files = append(files, into)
+			mounts = append(mounts, "--bind", fdPath(2), filepath.Join(folder, out))
+		}
 	case DalcyInit, DalcyWrite:
 		mounts = append(mounts, "--bind", fdPath(0), folder)
 	default:
 		return Result{}, errors.New("sandbox: unknown profile")
 	}
-	checks, err := identities(files, folder, filepath.Join(folder, ".dalcy"))
+	checks, err := identities(files, folder, filepath.Join(folder, ".dalcy"), filepath.Join(folder, out))
 	if err != nil {
 		return Result{}, err
 	}

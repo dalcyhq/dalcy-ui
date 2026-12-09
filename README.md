@@ -53,19 +53,19 @@ dalcy runs, and otherwise runs `dalcy edit plan`.
 Each plan shows as a card beside the conversation, with each step's op and program frames (op times are program times
 at that step, after the earlier ops), the frame counts before and after, and the lines the plan changes in the project
 file. dalcy-ui then makes a still of the project and one of the plan at the playhead, which the card shows split, with
-a slider that moves the line between them; Draft adds a draft of the plan around that frame. dalcy-ui copies each
-preview's files to `.dalcy/ui/cards/`, one folder per card, preview and side (before, after, draft), so no other card,
-side or later job writes over them. Preview again replaces the stills and the record of what the preview read, and
-drops the draft; a draft that fails leaves the stills as they were. While dalcy makes the plan's still or draft,
-dalcy-ui records with inotify every file in the folder that dalcy opens, and the folder's symlinks, and keeps a
-SHA-256 digest of them. A preview is thrown away, and the card says why, when one of those files changes during the
-job (also when a rename replaces it), when inotify's queue overflows, or when a directory cannot be watched or read.
-Apply, which cannot be undone yet, runs `dalcy edit apply` only while the files and links give the same digest, and
-refuses with "files changed since this preview" otherwise; Preview again makes a new preview. One Apply has one
-outcome on the card: applied, files changed, stale (dalcy's `stale_base`: the project changed since the plan; on
-Claude's card Rebuild asks Claude for a new plan) or failed. Discard, refused while dalcy works for the card, removes
-the card with its preview files, and the plan's folder under `.dalcy/plans/` unless another card has the same plan.
-The card states are making, previewing, ready, discarded, changed, applying, applied, stale and failed.
+a slider that moves the line between them; Draft adds a draft of the plan around that frame. Every dalcy job, of a
+card or of the viewer, writes into a folder of its own under `.dalcy/ui/jobs/`, mounted in the sandbox where dalcy
+writes its previews, so no job writes over another's files. Preview again replaces the stills and the record of what
+the preview read, and drops the draft; a draft that fails leaves the stills as they were. While dalcy makes the plan's
+still or draft, dalcy-ui records with inotify every file in the folder that dalcy opens, and the folder's symlinks,
+and keeps a SHA-256 digest of them. A preview is thrown away, and the card says why, when one of those files changes
+during the job (also when a rename replaces it), when inotify's queue overflows, or when a directory cannot be watched
+or read. Apply, which cannot be undone yet, runs `dalcy edit apply` only while the files and links give the same
+digest, and refuses with "files changed since this preview" otherwise; Preview again makes a new preview. One Apply
+has one outcome on the card: applied, files changed, stale (dalcy's `stale_base`: the project changed since the plan;
+on Claude's card Rebuild asks Claude for a new plan) or failed. Discard, refused while dalcy works for the card,
+removes the card with its preview files, and the plan's folder under `.dalcy/plans/` unless another card has the same
+plan. The card states are making, previewing, ready, discarded, changed, applying, applied, stale and failed.
 
 After each answer dalcy-ui saves the conversation (Claude's session ID, the last 200 messages and the time) to
 `$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by the user.
@@ -118,7 +118,7 @@ network, such as a tailnet.
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
-sheets, drafts, stills and scope images that dalcy wrote under `.dalcy/preview/` for its own session and the media
+sheets, drafts, stills and scope images that dalcy wrote in its own session's job folders, under `.dalcy/ui/jobs/`, and the media
 files the project names, inside the folder.
 dalcy-ui reads the project's `media:` map only to name each clip's file; when it cannot read the map, the timeline
 shows the media keys. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
