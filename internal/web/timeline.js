@@ -332,7 +332,7 @@ const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
   thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false,
-  online: false, busy: false, fixing: false, fixed: false,
+  online: false, busy: false, fixing: false, fixed: false, renewing: false,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -371,7 +371,8 @@ function controls() {
   const p = tl.project, ready = p && p.state === "ready";
   const ask = tl.stale ? "This page is out of date; reload it to work here." :
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
-    !tl.csrf || !tl.token || !p ? "The page is still loading." : "";
+    tl.tokenWait && tl.renewing ? "The page is getting a new token from dalcy-ui." :
+    tl.tokenWait || !tl.csrf || !p ? "The page is still loading." : ""; // with no token asked for, a click asks
   const noProject = ready ? "" : !p ? "The page is still loading." : "The folder has no project dalcy check accepts.";
   const video = typeof vw === "object" && vw.shown && vw.shown.mode !== "still" ? "" : "No video is in the viewer.";
   const why = {
@@ -418,31 +419,34 @@ async function loadProject() {
 // pageToken returns the page's one token, the number dalcy-ui gives each page load. It is the only code that asks for
 // one (POST /api/page). Callers at the same time share one request and its answer. renew, for when dalcy-ui does not
 // know the held token, drops it and asks again. An answer becomes the held token only when it answers the newest
-// request; a caller waiting on an older request gets the newest one's token.
+// request; a caller waiting on an older request gets the newest one's token. Every end of the newest request
+// (a token, a refusal, a network error, an abort) clears it in one place and sets the controls again.
 function pageToken(renew = false) {
   if (renew) [tl.token, tl.tokenWait] = [0, null];
   if (tl.token) return Promise.resolve(tl.token);
   if (tl.tokenWait) return tl.tokenWait;
   if (!tl.csrf) return Promise.reject(new Error("The page is still loading.")); // never a request dalcy-ui refuses
   const ask = ++tl.tokenAsk;
+  tl.renewing = renew;
   tl.tokenWait = (async () => {
-    let token;
     try {
       const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}",
         headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf } });
       if (r.status === 403) recover();
       if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " to the page token request");
-      token = (await r.json()).token;
+      const { token } = await r.json();
+      if (ask !== tl.tokenAsk) return pageToken();
+      tl.token = token;
+      return token;
     } catch (err) {
       if (ask !== tl.tokenAsk) return pageToken();
-      tl.tokenWait = null; // the next caller asks again
       throw err;
+    } finally {
+      if (ask === tl.tokenAsk) [tl.tokenWait, tl.renewing] = [null, false]; // the next caller asks again
+      controls();
     }
-    if (ask !== tl.tokenAsk) return pageToken();
-    [tl.token, tl.tokenWait] = [token, null];
-    controls();
-    return token;
   })();
+  controls(); // the controls wait with the request
   return tl.tokenWait;
 }
 
