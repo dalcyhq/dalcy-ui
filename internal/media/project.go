@@ -1,0 +1,158 @@
+package media
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
+	"github.com/dalcyhq/dalcy-ui/internal/server"
+)
+
+// projectFile is the project dalcy init writes and every other dalcy command reads.
+const projectFile = "edit.dalcy.yaml"
+
+// Project is the edit as the timeline shows it. Check is `dalcy check --json` as dalcy printed it: the base timeline,
+// before cuts. Media gives each media key of the clips a file name and URL for display.
+type Project struct {
+	Rev   int               `json:"rev"`
+	State string            `json:"state"` // none (no project), ready or error
+	Error string            `json:"error,omitempty"`
+	Check json.RawMessage   `json:"check,omitempty"`
+	Media map[string]Source `json:"media,omitempty"`
+
+	revision string // the revision in Check
+}
+
+// Source is one media key's file. File is empty when the project's media map could not be read; the page then shows
+// the key. URL is empty when the file cannot be served, and Note says why.
+type Source struct {
+	File string `json:"file,omitempty"`
+	URL  string `json:"url,omitempty"`
+	Note string `json:"note,omitempty"`
+}
+
+// Selection is what the page has selected, in the coordinate and revision it was made in.
+type Selection struct {
+	Revision   string  `json:"revision"`
+	Coordinate string  `json:"coordinate"`
+	Clip       string  `json:"clip,omitempty"` // the clip's ID, or for a clip without one
+	Path       string  `json:"path,omitempty"` // its place in the project, as dalcy check gives it
+	Frames     *[2]int `json:"frames,omitempty"`
+	Playhead   int     `json:"playhead"`
+	Seq        int64   `json:"seq"` // grows with each new selection; a lower or equal one is answered and ignored
+}
+
+// load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
+func (a *App) load(s *server.Session) {
+	p := Project{State: "none"}
+	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
+		p = a.check(s)
+	}
+	a.mu.Lock()
+	p.Rev = a.projects[s].Rev + 1
+	a.projects[s], a.sels[s] = p, nil // a new load may change the revision, so the old selection is dropped
+	a.mu.Unlock()
+	_ = s.Publish("project", p)
+}
+
+func (a *App) check(s *server.Session) Project {
+	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, "check", "--json")
+	if err != nil {
+		return Project{State: "error", Error: err.Error()}
+	}
+	var out struct {
+		Revision string
+		Clips    []struct{ Media string }
+	}
+	if res.ExitCode != 0 || json.Unmarshal(res.Stdout, &out) != nil || out.Revision == "" {
+		return Project{State: "error", Error: diagnostic(res)}
+	}
+	files := mediaFiles(a.folder)
+	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision}
+	for _, c := range out.Clips {
+		if c.Media == "" {
+			continue // a color or text clip
+		}
+		src := Source{File: files[c.Media]}
+		if src.File == "" {
+			src.Note = "no thumbnails: dalcy-ui could not read this key's file from " + projectFile
+		} else if url, err := s.Register(src.File); err != nil {
+			src.Note = "no thumbnails: dalcy-ui does not send this file to the browser"
+		} else {
+			src.URL = url
+		}
+		p.Media[c.Media] = src
+	}
+	return p
+}
+
+// mediaFiles reads only the media map of the project, for display: a file name per key. dalcy-ui reads nothing else
+// of the project file. Any failure returns no names, and the timeline shows the keys.
+func mediaFiles(folder string) map[string]string {
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	b, err := root.ReadFile(projectFile)
+	var doc struct{ Media map[string]string }
+	if err != nil || yaml.Unmarshal(b, &doc) != nil {
+		return nil
+	}
+	return doc.Media
+}
+
+// newEdit runs `dalcy init` for a folder without a project. The server refuses when the project exists, and dalcy
+// refuses again (without --force) when one appears in between, so an existing project is never replaced.
+func (a *App) newEdit(w http.ResponseWriter, s *server.Session) {
+	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
+		http.Error(w, projectFile+" already exists; dalcy-ui never replaces a project", http.StatusConflict)
+		return
+	}
+	res, err := a.run.Run(s.Context(), sandbox.DalcyInit, a.folder, "init", "--json", ".")
+	switch {
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	case res.ExitCode != 0:
+		http.Error(w, diagnostic(res), http.StatusConflict)
+	default:
+		a.load(s)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// selectionPost keeps the page's selection for get_selection. It must name the loaded revision and the base
+// coordinate, the only one the timeline has before dalcy reports the program after cuts.
+func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
+	var sel Selection
+	if err := json.NewDecoder(r.Body).Decode(&sel); err != nil || sel.Coordinate != "base" {
+		http.Error(w, "a selection takes revision, coordinate base, clip or path, frames, playhead, seq",
+			http.StatusBadRequest)
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if p := a.projects[s]; p.State != "ready" || p.revision != sel.Revision {
+		http.Error(w, "the selection names a revision that is not loaded", http.StatusConflict)
+		return
+	}
+	if sel.Seq > a.seqs[s] {
+		a.sels[s], a.seqs[s] = &sel, sel.Seq
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Selection returns the session's selection as JSON for the agent's get_selection, or nil when nothing is selected.
+func (a *App) Selection(s *server.Session) []byte {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sels[s] == nil {
+		return nil
+	}
+	b, _ := json.Marshal(a.sels[s]) // a Selection always marshals
+	return b
+}

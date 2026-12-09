@@ -2,10 +2,23 @@
 
 dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy), in its first stage. Today it
 opens a folder and lists the media files at its top level with their size, picture size, frame rate, length and
-codecs from `dalcy probe`, and each video's `dalcy sheet` (a labelled still for every second). Its chat page
-(`/chat.html`, linked from the media page) talks to the user's installed `claude`. Claude can read the folder, ask for
-the selection and propose a plan; each plan shows as a card that the user allows or declines. The selection and plans
-are stubs: no timeline exists yet, and an allowed plan changes nothing. The timeline and previews come later.
+codecs from `dalcy probe`, and each video's `dalcy sheet` (a labelled still for every second).
+
+In a folder without a project, New edit runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
+file. dalcy-ui refuses New edit when that file exists, and dalcy refuses too. The timeline shows the project's tracks
+and clips from `dalcy check`, before cuts: clips stay at their base frames, and each op is a marker at the base frames
+it covers. Clips show frames that the browser decodes from the media file, read through the clip's speed; a clip
+whose file the browser cannot play, or is not sent, or that has a speed ramp, shows its name and why. The timeline
+zooms from the whole project to single frames (Ctrl+wheel, `+` and `-`). Space plays and pauses the playhead, J, K
+and L shuttle, the arrow keys step one frame, and I and O mark a range. The chips under the timeline show the
+selected clip (by its ID, or by its place such as `tracks[0].clips[1]` when it has none), the marked range and the
+playhead, each with the coordinate (`base`) and the revision it was made in. The page sends the latest selection to
+dalcy-ui for `get_selection`. When a send fails or gets no answer within 5 seconds, the page says so under the chips
+and sends the latest selection again until dalcy-ui takes it.
+
+The chat page (`/chat.html`, linked from the media page) talks to the user's installed `claude`. Claude can read the
+folder, ask for the timeline's selection and propose a plan; each plan shows as a card that the user allows or
+declines. Plans are stubs: an allowed plan changes nothing. Previews come later.
 
 ## Run
 
@@ -18,9 +31,11 @@ dalcy-ui ~/videos/trip
 `--no-open` only prints it. Ctrl-C stops the server.
 
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
-programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder; its `/tmp` is
-an empty one of its own. The browser receives only the
-sheet images that dalcy wrote for its own session. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
+programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
+init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
+sheet images that dalcy wrote for its own session and the media files the project names, inside the folder.
+dalcy-ui reads the project's `media:` map only to name each clip's file; when it cannot read the map, the timeline
+shows the media keys. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
 that is a symlink or a file.
 
 Claude runs inside bubblewrap too, launched with `--restricted --tools Read,Glob,Grep --strict-mcp-config`. It sees
