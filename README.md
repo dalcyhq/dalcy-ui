@@ -73,7 +73,8 @@ dalcy-ui ~/videos/trip
 every interface. The server accepts only requests whose Host is `127.0.0.1` or `localhost` (when loopback reaches the
 listener), the listen IP, or a name given with `--allow-host name` (repeatable, at most 16, without a port), each with
 the bound port. Writes must also come from that same origin. dalcy-ui refuses to start on an address that is not
-loopback without `--allow-host`, and the printed URL names the first `--allow-host`:
+loopback without `--allow-host`, and the printed URL names the first `--allow-host`. It also refuses port 80, an IPv6
+zone and an IPv4-mapped IPv6 address, because a browser rewrites them in the URL and its Host would not match:
 
 ```sh
 dalcy-ui --no-open --listen 0.0.0.0:8080 --allow-host box.example.ts.net ~/videos/trip
