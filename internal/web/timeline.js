@@ -400,7 +400,7 @@ function recover() {
   if (tl.fixing || tl.fixed) return;
   [tl.fixing, tl.fixed, tl.csrf] = [true, true, ""];
   controls();
-  loadProject().finally(() => { tl.fixing = false; controls(); });
+  loadProject().catch(() => {}).finally(() => { tl.fixing = false; controls(); });
 }
 
 // refused handles dalcy-ui refusing the page itself, and reports whether r was such a refusal: a later page took
@@ -418,11 +418,31 @@ function refused(r) {
   return true;
 }
 
+// WAIT_MS is how long the page waits for an answer of dalcy-ui that holds a control off: the page token, the CSRF
+// value, and a chat message with its answer.
+const WAIT_MS = 10000;
+
+// timed is the page's one deadline: it runs step(signal) and rejects once WAIT_MS has passed or outer aborts, and then
+// aborts signal too, so the step's request ends with the wait.
+async function timed(step, outer) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT_MS);
+  outer?.addEventListener("abort", () => stop.abort());
+  const late = new Promise((_, fail) => stop.signal.addEventListener("abort",
+    () => fail(new Error("dalcy-ui did not answer within " + WAIT_MS / 1000 + " s."))));
+  try {
+    return await Promise.race([step(stop.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function loadProject() {
-  const r = await fetch("/api/project", { cache: "no-store" });
+  const [r, p] = await timed(async (signal) => {
+    const r = await fetch("/api/project", { cache: "no-store", signal });
+    return [r, r.ok ? await r.json() : null];
+  });
   if (!r.ok) return;
   tl.csrf = r.headers.get("X-Dalcy-CSRF") || tl.csrf;
-  const p = await r.json();
   try { await pageToken(); } catch { return; } finally { controls(); } // the project shows once the page has its token
   showProject(p);
 }
@@ -441,11 +461,13 @@ function pageToken(renew = false) {
   tl.renewing = renew;
   tl.tokenWait = (async () => {
     try {
-      const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}",
-        headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf } });
+      const [r, token] = await timed(async (signal) => {
+        const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}", signal,
+          headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf } });
+        return [r, r.ok ? (await r.json()).token : 0];
+      });
       if (r.status === 403) recover();
       if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " to the page token request");
-      const { token } = await r.json();
       if (ask !== tl.tokenAsk) return pageToken();
       tl.token = token;
       return token;

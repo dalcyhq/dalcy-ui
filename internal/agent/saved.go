@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -37,11 +38,16 @@ type saved struct {
 var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 // statePath is the folder's file in the state directory: the SHA-256 of the folder path in hex, so no folder name
-// can name another file. It is an error when the state directory is a path Claude's sandbox shows, or inside one.
+// can name another file. It is an error when the state directory and a mount of Claude's sandbox, as AgentCommand
+// builds it, are the same directory or one holds the other.
 func (a *App) statePath() (string, error) {
 	sum := sha256.Sum256([]byte(a.cfg.Folder))
-	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"),
-		sandbox.Outside(a.cfg.StateDir, sandbox.AgentRoots(a.cfg.Sandbox, a.cfg.Folder))
+	cmd, release, err := a.box.AgentCommand(context.Background(), a.cfg.Sandbox, a.cfg.Folder)
+	defer release()
+	if err == nil {
+		err = sandbox.Outside(a.cfg.StateDir, sandbox.MountSources(cmd))
+	}
+	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"), err
 }
 
 // offer reads the saved conversation, if any, and offers it. A file that cannot be read is not offered, and the

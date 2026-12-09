@@ -72,7 +72,8 @@ header { grid-column: 1; }
 #drawer h2 { margin: 0; font-size: 15px; }
 #drawer-log, #drawer-requests, #drawer-chips { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 #drawer-log { flex: 1; overflow-y: auto; align-content: start; grid-template-columns: minmax(0, 1fr); }
-#drawer-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#drawer-chips, #bar-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#bar-chips { list-style: none; margin: 0 0 4px; padding: 0; }
 .msg { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
 .msg.user { border-color: var(--text); }
 .msg.tool, .msg.notice { color: var(--muted); font-size: 13px; }

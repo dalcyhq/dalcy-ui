@@ -8,8 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"syscall"
 )
 
 // agentEtc are the /etc entries the agent sees beyond the common ones: Claude needs them to reach its service.
@@ -119,42 +119,74 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	return cmd, release, nil
 }
 
-// AgentRoots are the host paths the agent profile shows to Claude: the folder, Claude's program folder, ~/.claude,
-// /usr and the /etc entries.
-func AgentRoots(cfg AgentConfig, folder string) []string {
-	return append([]string{folder, filepath.Join(cfg.Home, ".local", "share", "claude"), filepath.Join(cfg.Home,
-		".claude"), "/usr"}, append(etcEntries, agentEtc...)...)
+// MountSources are the host paths that cmd, from AgentCommand, mounts in its sandbox, read from its bubblewrap
+// arguments, so they are always the mounts the sandbox gets.
+func MountSources(cmd *exec.Cmd) []string {
+	var out []string
+	for i := 1; i+2 < len(cmd.Args) && cmd.Args[i] != "--"; i++ {
+		switch cmd.Args[i] {
+		case "--bind", "--ro-bind", "--ro-bind-try", "--dev-bind":
+			src := cmd.Args[i+1]
+			if n, ok := strings.CutPrefix(src, "/proc/self/fd/"); ok {
+				k, _ := strconv.Atoi(n) // the descriptor bubblewrap gets; this process's own gives the path
+				src, _ = os.Readlink("/proc/self/fd/" + strconv.Itoa(int(cmd.ExtraFiles[k-3].Fd())))
+			}
+			if src != "" {
+				out = append(out, src)
+			}
+			i += 2
+		}
+	}
+	return out
 }
 
-// Outside returns a *RefusedError when dir is one of roots or inside one. It resolves dir's deepest existing part and
-// compares it and each of its parents with the roots by device and inode, so a symlink or a bind mount of a root is
-// caught too.
-func Outside(dir string, roots []string) error {
-	ids := map[[2]uint64]string{}
-	for _, r := range roots {
-		if st, err := os.Stat(r); err == nil {
-			s := st.Sys().(*syscall.Stat_t)
-			ids[[2]uint64{uint64(s.Dev), s.Ino}] = r
+// Outside returns a *RefusedError when dir and one of sources are the same directory or one holds the other. Each
+// path is resolved through symlinks and then, with /proc/self/mountinfo, to its device and its path inside that
+// filesystem, so a bind mount of a source, of a parent of it or of a folder inside it reaches the same answer. A dir
+// that does not exist yet is resolved through its deepest existing parent.
+func Outside(dir string, sources []string) error {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return refuse(dir, err.Error())
+	}
+	var mounts [][3]string // device, root inside the filesystem, mount point
+	esc := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) > 4 {
+			mounts = append(mounts, [3]string{f[2], esc.Replace(f[3]), esc.Replace(f[4])})
 		}
 	}
-	p := filepath.Clean(dir)
-	for _, err := os.Lstat(p); err != nil && p != "/"; _, err = os.Lstat(p) {
-		p = filepath.Dir(p)
+	within := func(p, root string) bool { return p == root || root == "/" || strings.HasPrefix(p, root+"/") }
+	place := func(p string) (string, string, error) {
+		p, rest := filepath.Clean(p), ""
+		for _, err := os.Lstat(p); err != nil && p != "/"; _, err = os.Lstat(p) {
+			rest, p = filepath.Join(filepath.Base(p), rest), filepath.Dir(p)
+		}
+		p, err := filepath.EvalSymlinks(p)
+		best := -1
+		for i, m := range mounts {
+			if err == nil && within(p, m[2]) && (best < 0 || len(m[2]) >= len(mounts[best][2])) {
+				best = i // the last mount on the longest mount point is the one on top
+			}
+		}
+		if best < 0 {
+			return "", "", fmt.Errorf("no mount holds %s: %v", p, err)
+		}
+		m := mounts[best]
+		return m[0], filepath.Join(m[1], strings.TrimPrefix(p, m[2]), rest), nil
 	}
-	p, err := filepath.EvalSymlinks(p)
-	for err == nil {
-		st, err := os.Stat(p)
-		if err != nil {
-			return refuse(dir, err.Error())
-		}
-		s := st.Sys().(*syscall.Stat_t)
-		if r, ok := ids[[2]uint64{uint64(s.Dev), s.Ino}]; ok {
-			return refuse(dir, "it is "+r+" or inside it, and Claude's sandbox shows "+r)
-		}
-		if p == "/" {
-			return nil
-		}
-		p = filepath.Dir(p)
+	dev, path, err := place(dir)
+	if err != nil {
+		return refuse(dir, err.Error())
 	}
-	return refuse(dir, err.Error())
+	for _, src := range sources {
+		sdev, spath, serr := place(src)
+		a, aerr := os.Stat(dir)
+		s, sterr := os.Stat(src)
+		if serr != nil || aerr == nil && sterr == nil && os.SameFile(a, s) ||
+			dev == sdev && (within(path, spath) || within(spath, path)) {
+			return refuse(dir, "it is "+src+", inside it or holds it, and Claude's sandbox shows "+src)
+		}
+	}
+	return nil
 }
