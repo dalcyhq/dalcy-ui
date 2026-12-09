@@ -332,7 +332,7 @@ const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
   thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false,
-  online: false, busy: false, fixing: false, fixed: false,
+  online: false, busy: false, fixing: false, fixed: false, renewing: false,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -371,6 +371,7 @@ function controls() {
   const p = tl.project, ready = p && p.state === "ready";
   const ask = tl.stale ? "This page is out of date; reload it to work here." :
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
+    tl.renewing ? "The page is getting a new token from dalcy-ui." :
     !tl.csrf || !tl.token || !p ? "The page is still loading." : "";
   const noProject = ready ? "" : !p ? "The page is still loading." : "The folder has no project dalcy check accepts.";
   const video = typeof vw === "object" && vw.shown && vw.shown.mode !== "still" ? "" : "No video is in the viewer.";
@@ -420,7 +421,10 @@ async function loadProject() {
 // know the held token, drops it and asks again. An answer becomes the held token only when it answers the newest
 // request; a caller waiting on an older request gets the newest one's token.
 function pageToken(renew = false) {
-  if (renew) [tl.token, tl.tokenWait] = [0, null];
+  if (renew) {
+    [tl.token, tl.tokenWait, tl.renewing] = [0, null, true];
+    controls(); // the controls wait with the requests
+  }
   if (tl.token) return Promise.resolve(tl.token);
   if (tl.tokenWait) return tl.tokenWait;
   if (!tl.csrf) return Promise.reject(new Error("The page is still loading.")); // never a request dalcy-ui refuses
@@ -439,7 +443,7 @@ function pageToken(renew = false) {
       throw err;
     }
     if (ask !== tl.tokenAsk) return pageToken();
-    [tl.token, tl.tokenWait] = [token, null];
+    [tl.token, tl.tokenWait, tl.renewing] = [token, null, false];
     controls();
     return token;
   })();
