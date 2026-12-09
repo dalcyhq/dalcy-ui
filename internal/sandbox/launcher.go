@@ -83,7 +83,7 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 	if err != nil {
 		return Result{}, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	files := []*os.File{root}
 	mounts := []string{}
 	switch p {
@@ -92,7 +92,7 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 		if err != nil {
 			return Result{}, err
 		}
-		defer work.Close()
+		defer func() { _ = work.Close() }()
 		files = append(files, work)
 		mounts = append(mounts, "--ro-bind", fdPath(0), folder, "--bind", fdPath(1), filepath.Join(folder, ".dalcy"))
 	case DalcyInit, DalcyWrite:

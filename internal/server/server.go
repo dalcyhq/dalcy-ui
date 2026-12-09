@@ -98,7 +98,7 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		root.Close()
+		_ = root.Close()
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
@@ -112,7 +112,7 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	go func() { served <- srv.Serve(ln) }()
 	go func() {
 		defer close(ctrl.done)
-		defer root.Close()
+		defer func() { _ = root.Close() }()
 		var err error
 		select {
 		case <-ctx.Done():

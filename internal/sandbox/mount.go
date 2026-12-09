@@ -57,11 +57,11 @@ func openDir(path string) (*os.File, error) {
 	f := os.NewFile(uintptr(fd), path)
 	var opened, named unix.Stat_t
 	if err := unix.Fstat(fd, &opened); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	if err := unix.Stat(path, &named); err != nil || named.Dev != opened.Dev || named.Ino != opened.Ino {
-		f.Close()
+		_ = f.Close()
 		return nil, refuse(path, "the directory changed while it was checked")
 	}
 	return f, nil

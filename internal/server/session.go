@@ -55,7 +55,7 @@ func (s *Session) Register(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f.Close()
+	_ = f.Close()
 	id := randHex(16)
 	s.mu.Lock()
 	s.artifacts[id] = artifact{rel: rel, ctype: ctype}
@@ -72,7 +72,7 @@ func (s *Session) open(rel string) (*os.File, os.FileInfo, error) {
 	}
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		f.Close()
+		_ = f.Close()
 		return nil, nil, fmt.Errorf("server: %s is not a regular file", rel)
 	}
 	return f, st, nil
@@ -91,7 +91,7 @@ func (s *Session) serveArtifact(w http.ResponseWriter, r *http.Request, id strin
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := w.Header()
 	h.Set("Content-Type", a.ctype)
 	h.Set("X-Content-Type-Options", "nosniff")
