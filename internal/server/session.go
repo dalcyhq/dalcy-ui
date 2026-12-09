@@ -1,0 +1,100 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"sync"
+)
+
+// artifactTypes are the only file types the browser receives, with the type sent for each. It is never sniffed.
+var artifactTypes = map[string]string{
+	".mp4": "video/mp4", ".mov": "video/quicktime", ".m4a": "audio/mp4", ".wav": "audio/wav",
+	".png": "image/png", ".jpg": "image/jpeg",
+}
+
+// Session is one browser session. Its artifacts are reachable only with its cookie.
+type Session struct {
+	id     string
+	csrf   string
+	root   *os.Root
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu        sync.Mutex
+	artifacts map[string]artifact
+}
+
+type artifact struct{ rel, ctype string }
+
+func newSession(base context.Context, root *os.Root) *Session {
+	ctx, cancel := context.WithCancel(base)
+	return &Session{id: randHex(32), csrf: randHex(32), root: root, ctx: ctx, cancel: cancel,
+		artifacts: map[string]artifact{}}
+}
+
+// Context is cancelled when the session ends or the server stops.
+func (s *Session) Context() context.Context { return s.ctx }
+
+// CSRF is the token the page sends in the X-Dalcy-CSRF header on writes.
+func (s *Session) CSRF() string { return s.csrf }
+
+// Register makes rel, a path relative to the folder, servable to this session and returns its URL. It refuses a type
+// outside the artifact list, a path that leaves the folder (including through a symlink), and anything but a regular
+// file.
+func (s *Session) Register(rel string) (string, error) {
+	ctype, ok := artifactTypes[strings.ToLower(path.Ext(rel))]
+	if !ok {
+		return "", fmt.Errorf("server: %s is not a file type the UI serves", rel)
+	}
+	f, _, err := s.open(rel)
+	if err != nil {
+		return "", err
+	}
+	f.Close()
+	id := randHex(16)
+	s.mu.Lock()
+	s.artifacts[id] = artifact{rel: rel, ctype: ctype}
+	s.mu.Unlock()
+	return "/a/" + id, nil
+}
+
+// open opens rel through the folder's os.Root at request time, so a file replaced by a symlink that leaves the folder
+// after registration is refused too.
+func (s *Session) open(rel string) (*os.File, os.FileInfo, error) {
+	f, err := s.root.Open(rel)
+	if err != nil {
+		return nil, nil, fmt.Errorf("server: %w", err)
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, fmt.Errorf("server: %s is not a regular file", rel)
+	}
+	return f, st, nil
+}
+
+func (s *Session) serveArtifact(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	a, ok := s.artifacts[id]
+	s.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	f, st, err := s.open(a.rel)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	h := w.Header()
+	h.Set("Content-Type", a.ctype)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	http.ServeContent(w, r, "", st.ModTime(), f)
+}
