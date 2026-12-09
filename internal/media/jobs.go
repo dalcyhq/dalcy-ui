@@ -35,6 +35,7 @@ type Job struct {
 	Files   map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
+	keep           string // a card's preview folder its files move to, if any
 }
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
@@ -209,7 +210,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, out string,
 	}
 	for key, role := range roles[j.Kind] {
 		file, _ := printed[key].(string)
-		url, err := a.artifact(s, cmp.Or(out, ".dalcy/preview"), file)
+		url, err := a.artifact(s, cmp.Or(out, ".dalcy/preview"), j.keep, file)
 		if err != nil {
 			return end("failed", err.Error())
 		}
@@ -219,13 +220,22 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, out string,
 	return res.Stdout, r, true
 }
 
-// artifact registers a file dalcy wrote, which must be under dir, a folder of .dalcy/.
-func (a *App) artifact(s *server.Session, dir, file string) (string, error) {
+// artifact registers a file dalcy wrote, which must be under dir, a folder of .dalcy/. With keep, the file first
+// moves into that folder, where no later job writes.
+func (a *App) artifact(s *server.Session, dir, keep, file string) (string, error) {
 	rel, err := filepath.Rel(filepath.Join(a.folder, dir), file)
 	if err != nil || !filepath.IsAbs(file) || rel == ".." || strings.HasPrefix(rel, "../") {
 		return "", errors.New("dalcy wrote a preview outside " + dir + "/")
 	}
-	return s.Register(filepath.Join(dir, rel))
+	rel = filepath.Join(dir, rel)
+	if keep != "" {
+		to := filepath.Join(keep, filepath.Base(rel))
+		if err := a.inRoot(func(r *os.Root) error { return cmp.Or(r.MkdirAll(keep, 0o700), r.Rename(rel, to)) }); err != nil {
+			return "", err
+		}
+		rel = to
+	}
+	return s.Register(rel)
 }
 
 // viewPost takes a viewer request: a draft of the program around a frame, a still of it, or dalcy's scopes of it.

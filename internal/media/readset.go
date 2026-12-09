@@ -41,6 +41,7 @@ type recorder struct {
 	fd           int
 	dirs         map[int]string // watch descriptor to directory, relative to the folder
 	links        map[string]string
+	read         map[string]bool // files opened while they held what they held before the job: the inputs
 }
 
 // watch takes the link table and starts the watches before the job starts. It fails when a directory of the folder
@@ -54,7 +55,7 @@ func watch(folder, skip string) (*recorder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dalcy-ui cannot watch the folder: %w", err)
 	}
-	r := &recorder{folder: folder, skip: skip, fd: fd, dirs: map[int]string{}, links: links}
+	r := &recorder{folder: folder, skip: skip, fd: fd, dirs: map[int]string{}, links: links, read: map[string]bool{}}
 	err = filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
@@ -79,9 +80,11 @@ func watch(folder, skip string) (*recorder, error) {
 	return r, nil
 }
 
+// close closes the inotify descriptor. runJob, which made the recorder, is its one owner and calls it once.
 func (r *recorder) close() { _ = unix.Close(r.fd) }
 
-// drain reads every queued event and returns, by path, the events each file got. A queue overflow is an error: some
+// drain reads every queued event and returns, by path, the events each file got. A file opened before the job made
+// it (created or moved it in) is an input, in r.read; one made first is an output. A queue overflow is an error: some
 // events were lost, so the read set is not known.
 func (r *recorder) drain() (map[string]uint32, error) {
 	got := map[string]uint32{}
@@ -102,33 +105,34 @@ func (r *recorder) drain() (map[string]uint32, error) {
 			if ev.Mask&unix.IN_Q_OVERFLOW != 0 {
 				return nil, errors.New("inotify's queue overflowed, so dalcy-ui does not know every file the preview read")
 			}
-			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" {
-				got[filepath.Join(dir, name)] |= ev.Mask
+			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" && ev.Mask&unix.IN_ISDIR == 0 {
+				p := filepath.Join(dir, name)
+				if ev.Mask&unix.IN_OPEN != 0 && got[p]&(unix.IN_CREATE|unix.IN_MOVED_TO) == 0 {
+					r.read[p] = true
+				}
+				got[p] |= ev.Mask
 			}
 		}
 	}
 }
 
 // finish turns the job's events into the preview's record once the job ended. It hashes the read set and reads the
-// events again, so a change to a read file before hashing ended, a changed link table or an overflow throws the
-// preview away: the error says why.
+// events again, so a change to an input (rewritten, replaced by a rename, removed) before hashing ended, a changed link
+// table or an overflow throws the preview away: the error says why.
 func (r *recorder) finish(cache *hashCache) (record, error) {
-	defer r.close()
 	got, err := r.drain()
 	if err != nil {
 		return record{}, err
 	}
 	rec := record{skip: r.skip}
 	for p, m := range got {
-		switch {
-		case m&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0: // made during the job: an output
-		case m&changed != 0 && m&unix.IN_OPEN != 0:
-			return record{}, fmt.Errorf("%s changed while the preview ran", p)
-		case m&unix.IN_OPEN != 0:
-			if fi, err := os.Lstat(filepath.Join(r.folder, p)); err == nil && fi.Mode().IsRegular() {
-				rec.files = append(rec.files, p)
-			}
+		if !r.read[p] {
+			continue // an output, or a file the job did not open
 		}
+		if fi, err := os.Lstat(filepath.Join(r.folder, p)); m&changed != 0 || err != nil || !fi.Mode().IsRegular() {
+			return record{}, fmt.Errorf("%s changed while the preview ran", p)
+		}
+		rec.files = append(rec.files, p)
 	}
 	slices.Sort(rec.files)
 	if rec.digest, err = digest(r.folder, rec.files, r.links, cache); err != nil {

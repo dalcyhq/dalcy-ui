@@ -28,7 +28,8 @@ function showPlans(list) {
     steps.append(...(c.steps || []).map((s, i) => tag("li", "", T.stepLabel(s, i))));
     const diff = tag("details");
     diff.append(tag("summary", "", "Project file changes"), tag("pre", "diff"));
-    diff.lastChild.append(...(c.diff || []).filter((l) => l[0] !== " ").map((l) =>
+    const [was, now] = (c.project || ["", ""]).map((t) => t.split("\n"));
+    diff.lastChild.append(...T.lineDiff(was, now).filter((l) => l[0] !== " ").map((l) =>
       tag("span", l[0] === "+" ? "add" : "del", l + "\n")));
     li.append(steps, diff);
     if (c.before && c.after) li.append(split(c));
@@ -66,7 +67,7 @@ function planWhy(b, ask, send) {
     "plan-apply": c.state === "ready" || c.state === "changed" ? "" : planStates[c.state],
     "plan-draft": c.state === "ready" && !c.draft ? "" : c.draft ? "The draft is shown." : planStates[c.state],
     "plan-preview": busy || c.state === "applied" || c.state === "stale" || !c.plan ? planStates[c.state] : "",
-    "plan-discard": c.state === "applying" ? planStates.applying : "", "plan-rebuild": send,
+    "plan-discard": busy ? planStates[c.state] : "", "plan-rebuild": send,
   }[b.dataset.action] || "";
 }
 

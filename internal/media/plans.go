@@ -1,12 +1,14 @@
 package media
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
@@ -23,19 +25,27 @@ type Card struct {
 	Plan      string          `json:"plan,omitempty"` // dalcy's plan ID
 	Base      string          `json:"base"`
 	Candidate string          `json:"candidate,omitempty"`
-	Frames    int             `json:"frames,omitempty"` // the candidate's program length
-	Steps     json.RawMessage `json:"steps,omitempty"`  // dalcy's steps, each with frames before and after
-	Diff      []string        `json:"diff,omitempty"`   // the project file from base to candidate: " ", "-" or "+"
-	Frame     int             `json:"frame"`            // the program frame of the stills
-	Before    string          `json:"before,omitempty"` // artifact URLs
+	Frames    int             `json:"frames,omitempty"`  // the candidate's program length
+	Steps     json.RawMessage `json:"steps,omitempty"`   // dalcy's steps, each with frames before and after
+	Project   []string        `json:"project,omitempty"` // the project file at base and at candidate; the page diffs them
+	Frame     int             `json:"frame"`             // the program frame of the stills
+	Before    string          `json:"before,omitempty"`  // artifact URLs
 	After     string          `json:"after,omitempty"`
 	Draft     string          `json:"draft,omitempty"`
+	Gen       int64           `json:"gen"` // the preview generation the stills and the draft are of
 	// State is making, previewing, ready (Apply may run), discarded (the preview was thrown away), changed (files
 	// changed since the preview), applying, applied, stale (the project changed) or failed.
 	State string `json:"state"`
 	Note  string `json:"note,omitempty"`
 
 	records []record // what each preview of the card read; Apply needs every one to still hold
+	next    int64    // the generation of the newest preview asked for: only it may replace the one shown
+}
+
+// dir is where the card keeps the files of one preview generation: named by the card, its plan (dalcy's ID of the
+// ops and the base revision) and the generation, so no other card or generation shares it.
+func (c *Card) dir(gen int64) string {
+	return fmt.Sprintf(".dalcy/ui/cards/%d/%s-%d", c.Key, c.Plan, gen)
 }
 
 // cardList is the session's cards; rev grows with every change, as for jobs.
@@ -129,10 +139,10 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage) ([]byt
 		return fail("failed", err.Error())
 	}
 	var out struct {
-		Plan        string
-		Candidate   string `json:"candidate_revision"`
-		Frames      int
-		Steps       json.RawMessage
+		Plan      string
+		Candidate string `json:"candidate_revision"`
+		Frames    int
+		Steps     json.RawMessage
 	}
 	_ = json.Unmarshal(res.Stdout, &out)
 	switch {
@@ -143,13 +153,13 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage) ([]byt
 	case !planID.MatchString(out.Plan) || out.Candidate == "":
 		return fail("failed", "dalcy edit plan printed an unexpected result")
 	}
-	diff, err := a.diff(projectFile, ".dalcy/plans/"+out.Plan+"/"+projectFile)
+	texts, err := a.texts(projectFile, ".dalcy/plans/"+out.Plan+"/"+projectFile)
 	if err != nil {
 		return fail("failed", err.Error())
 	}
 	a.setCards(s, func() {
-		c.Plan, c.Candidate, c.Frames, c.Steps, c.Diff, c.State = out.Plan, out.Candidate, out.Frames, out.Steps, diff,
-			"previewing"
+		c.Plan, c.Candidate, c.Frames, c.Steps, c.Project, c.State = out.Plan, out.Candidate, out.Frames, out.Steps,
+			texts, "previewing"
 	})
 	a.work.Go(func() { a.preview(s, c, "still") })
 	return res.Stdout, nil
@@ -165,8 +175,8 @@ func (a *App) write(file string, b []byte) error {
 	})
 }
 
-// diff is the line diff of two files of the folder.
-func (a *App) diff(from, to string) ([]string, error) {
+// texts reads two files of the folder.
+func (a *App) texts(from, to string) ([]string, error) {
 	var x, y []byte
 	err := a.inRoot(func(r *os.Root) error {
 		var err error
@@ -175,37 +185,7 @@ func (a *App) diff(from, to string) ([]string, error) {
 		}
 		return err
 	})
-	return lineDiff(strings.Split(string(x), "\n"), strings.Split(string(y), "\n")), err
-}
-
-// lineDiff lists the lines of x and y, each marked " " (in both), "-" (only x) or "+" (only y), along a longest
-// common subsequence.
-func lineDiff(x, y []string) []string {
-	l := make([][]int, len(x)+1)
-	for i := range l {
-		l[i] = make([]int, len(y)+1)
-	}
-	for i := len(x) - 1; i >= 0; i-- {
-		for j := len(y) - 1; j >= 0; j-- {
-			if x[i] == y[j] {
-				l[i][j] = l[i+1][j+1] + 1
-			} else {
-				l[i][j] = max(l[i+1][j], l[i][j+1])
-			}
-		}
-	}
-	var out []string
-	for i, j := 0, 0; i < len(x) || j < len(y); {
-		switch {
-		case i < len(x) && j < len(y) && x[i] == y[j]:
-			out, i, j = append(out, " "+x[i]), i+1, j+1
-		case j < len(y) && (i == len(x) || l[i][j+1] >= l[i+1][j]):
-			out, j = append(out, "+"+y[j]), j+1
-		default:
-			out, i = append(out, "-"+x[i]), i+1
-		}
-	}
-	return out
+	return []string{string(x), string(y)}, err
 }
 
 // preview makes the card's still (the live project's and the plan's, at the card's frame) or the plan's draft
@@ -213,11 +193,14 @@ func lineDiff(x, y []string) []string {
 // over, a draft adds one.
 func (a *App) preview(s *server.Session, c *Card, kind string) {
 	a.mu.Lock()
-	plan, f, frames, fps := c.Plan, c.Frame, c.Frames, max(a.projects[s].fps, 1)
+	if kind == "still" { // a new generation: a draft adds to the one shown
+		c.next++
+	}
+	plan, f, frames, fps, gen := c.Plan, c.Frame, c.Frames, max(a.projects[s].fps, 1), c.next
 	a.mu.Unlock()
 	f = min(f, frames-1)
-	before := &Job{Kind: "still", From: f, To: f + 1}
-	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1}
+	before := &Job{Kind: "still", From: f, To: f + 1, keep: c.dir(gen)}
+	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1, keep: c.dir(gen)}
 	args := []string{"still", "--plan", plan, "--at", fmt.Sprintf("%df", f), "--json"}
 	if kind == "draft" { // from one second before the frame to four after it, as the viewer's drafts
 		j.From, j.To = max(f-fps, 0), min(f+4*fps, frames)
@@ -228,19 +211,25 @@ func (a *App) preview(s *server.Session, c *Card, kind string) {
 		return
 	}
 	_, rec, ok := a.runJob(s.Context(), s, j, ".dalcy/plans/"+plan+"/preview", args...)
+	drop := c.dir(gen) // the folder of the generation this preview replaces, or its own when it shows nothing
 	a.setCards(s, func() {
 		switch {
+		case gen != c.next: // a newer preview was asked for: only it may replace the one shown
 		case ok && kind == "draft":
-			c.records, c.Draft, c.State, c.Note = append(c.records, rec), j.Files["video"], "ready", ""
-		case ok:
-			c.records, c.Before, c.After, c.State, c.Note = []record{rec}, before.Files["image"], j.Files["image"],
-				"ready", ""
+			c.records, c.Draft, c.State, c.Note, drop = append(c.records, rec), j.Files["video"], "ready", "", ""
+		case ok: // the new record set replaces the old one whole; the old draft goes with its generation
+			c.records, c.Before, c.After, c.Draft, c.State, c.Note = []record{rec}, before.Files["image"],
+				j.Files["image"], "", "ready", ""
+			drop, c.Gen = c.dir(c.Gen), gen
 		case j.State == "discarded":
 			c.State, c.Note = "discarded", "the preview was thrown away: "+j.Error
 		default:
 			c.State, c.Note = "failed", "the preview failed: "+j.Error
 		}
 	})
+	if drop != "" {
+		_ = a.inRoot(func(r *os.Root) error { return r.RemoveAll(drop) })
+	}
 }
 
 // apply runs Apply for the card: the candidate must be the one the card showed, and every preview's read set and
@@ -385,26 +374,33 @@ func (a *App) previewAgain(s *server.Session, c *Card, what string) (int, string
 	return http.StatusNoContent, ""
 }
 
-// discard drops a card and removes its plan's directory.
+// discard drops a card that no job is working for, with its preview folders, and its plan's directory unless
+// another card of any session has the same plan or is still making one. The lock is held while the folders go, so
+// no new card starts its plan in between.
 func (a *App) discard(s *server.Session, c *Card) (int, string) {
 	a.mu.Lock()
-	if c.State == "applying" {
+	if c.State == "making" || c.State == "previewing" || c.State == "applying" {
 		a.mu.Unlock()
-		return http.StatusConflict, "this plan is applying"
+		return http.StatusConflict, "this plan is " + c.State
+	}
+	dirs, shared := []string{fmt.Sprintf(".dalcy/ui/cards/%d", c.Key)}, c.Plan == ""
+	for _, cards := range a.plans {
+		for _, x := range cards {
+			shared = shared || x != c && (x.Plan == c.Plan || x.State == "making")
+		}
+	}
+	if !shared {
+		dirs = append(dirs, ".dalcy/plans/"+c.Plan)
+	}
+	a.plans[s] = slices.DeleteFunc(a.plans[s], func(x *Card) bool { return x == c })
+	var err error
+	for _, d := range dirs {
+		err = cmp.Or(err, a.inRoot(func(r *os.Root) error { return r.RemoveAll(d) }))
 	}
 	a.mu.Unlock()
-	if c.Plan != "" {
-		if err := a.inRoot(func(r *os.Root) error { return r.RemoveAll(".dalcy/plans/" + c.Plan) }); err != nil {
-			return http.StatusInternalServerError, err.Error()
-		}
+	a.setCards(s, func() {})
+	if err != nil {
+		return http.StatusInternalServerError, err.Error()
 	}
-	a.setCards(s, func() {
-		for i, x := range a.plans[s] {
-			if x == c {
-				a.plans[s] = append(a.plans[s][:i:i], a.plans[s][i+1:]...)
-				break
-			}
-		}
-	})
 	return http.StatusNoContent, ""
 }

@@ -204,6 +204,23 @@ T.chips = (sel, check, media) => {
   return out;
 };
 
+// lineDiff lists the lines of x and y, each marked " " (in both), "-" (only x) or "+" (only y), along a longest
+// common subsequence: a plan card's change to the project file.
+T.lineDiff = (x, y) => {
+  const l = Array.from({ length: x.length + 1 }, () => new Array(y.length + 1).fill(0)), out = [];
+  for (let i = x.length - 1; i >= 0; i--) {
+    for (let j = y.length - 1; j >= 0; j--) {
+      l[i][j] = x[i] === y[j] ? l[i + 1][j + 1] + 1 : Math.max(l[i + 1][j], l[i][j + 1]);
+    }
+  }
+  for (let i = 0, j = 0; i < x.length || j < y.length;) {
+    if (i < x.length && j < y.length && x[i] === y[j]) out.push(" " + x[i++]), j++;
+    else if (j < y.length && (i === x.length || l[i][j + 1] >= l[i + 1][j])) out.push("+" + y[j++]);
+    else out.push("-" + x[i++]);
+  }
+  return out;
+};
+
 // stepLabel names a plan step with its coordinate: op times are program times at that step (dalcy docs/design.md#ops).
 T.stepLabel = (s, i) => s.op + ": program frames " + s.from_frame + "–" + s.to_frame + (i ? ", after the " + i +
   " earlier op" + (i > 1 ? "s" : "") : "") + "; " + s.frames_before + " → " + s.frames_after + " frames";
