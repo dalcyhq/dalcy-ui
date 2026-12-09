@@ -199,19 +199,12 @@ func diagnostic(res sandbox.Result) string {
 
 // ServeSession serves the page, its assets, the listing and the project, and takes New edit and the selection.
 func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Session) {
-	if r.Method == http.MethodPost {
-		switch r.URL.Path {
-		case "/api/edit/new":
-			a.newEdit(w, s)
-		case "/api/selection":
-			a.selectionPost(w, r, s)
-		default:
-			http.NotFound(w, r)
-		}
-		return
-	}
-	switch r.URL.Path {
-	case "/api/media", "/api/project":
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/edit/new":
+		a.newEdit(w, s)
+	case "POST /api/selection":
+		a.selectionPost(w, r, s)
+	case "GET /api/media", "GET /api/project":
 		a.mu.Lock()
 		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s]}[r.URL.Path]
 		b, _ := json.Marshal(state) // a Listing and a Project always marshal
@@ -220,7 +213,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		_, _ = w.Write(b)
-	case "/", "/app.js", "/timeline.js", "/style.css", "/chat.html", "/chat.js":
+	case "GET /", "GET /app.js", "GET /timeline.js", "GET /style.css", "GET /chat.html", "GET /chat.js":
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")

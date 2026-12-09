@@ -194,22 +194,37 @@ T.chips = (sel, check, media) => {
   return out;
 };
 
-// sender returns a function that takes the latest selection body. A new body restarts the wait; then one post runs
-// at a time, and when the body changed during a post, the newest is posted next. The server so ends with the page's
-// current selection, whatever happened to earlier ones.
-T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout) => {
-  let want = null, sent = null, busy = false, t = 0;
+// sender returns the one queue of selection posts: a function that takes the latest body the page wants on the
+// server. A new body restarts the wait of delay ms. One post runs at a time; post(body, signal) resolves when the
+// server took the body and throws when it did not, and a post that has not settled after limit ms is aborted. Every
+// outcome (success, failure, timeout, abort) ends the same way: the queue looks at the latest body and posts it when
+// it differs from the last body the server took, at once after a success and after a wait that doubles up to 8 s
+// after a failure. report gets each failure's message, and null after a success.
+T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000) => {
+  let want = null, sent = null, busy = false, t = 0, wait = delay;
+  const attempt = (body) => new Promise((done) => {
+    const ctl = new AbortController();
+    const stop = timer(() => { ctl.abort(); done("no answer within " + limit / 1000 + " s"); }, limit);
+    Promise.resolve().then(() => post(body, ctl.signal))
+      .then(() => done(null), (e) => done((e && e.message) || String(e) || "the post failed"))
+      .finally(() => cancel(stop));
+  });
   const flush = async () => {
     if (busy || want === sent) return;
     busy = true;
     const body = want;
-    try {
-      await post(body);
+    const err = await attempt(body);
+    busy = false;
+    report(err);
+    cancel(t);
+    if (err === null) {
       sent = body;
-    } finally {
-      busy = false;
+      wait = delay;
+      flush();
+      return;
     }
-    flush();
+    t = timer(flush, wait);
+    wait = Math.min(wait * 2, 8000);
   };
   return (body) => {
     want = body;
@@ -292,7 +307,7 @@ const RULER = 24, ROW = 16, TRACK = 56, THUMB = 44;
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
-  thumbs: null, frame: 0, send: null,
+  thumbs: null, frame: 0, send: null, seq: 0,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -330,9 +345,9 @@ async function loadProject() {
   showProject(await r.json());
 }
 
-async function post(path, body) {
+async function post(path, body, signal) {
   return fetch(path, {
-    method: "POST", cache: "no-store", body: JSON.stringify(body),
+    method: "POST", cache: "no-store", body: JSON.stringify(body), signal,
     headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
   });
 }
@@ -540,10 +555,17 @@ function onKey(e) {
 
 function start() {
   tl.thumbs = new Thumbs(() => draw(), THUMB);
-  tl.send = T.sender(async (body) => {
-    const r = await post("/api/selection", JSON.parse(body));
+  // seq grows with every post, across page loads too, so the server keeps the newest selection when an aborted post
+  // arrives late. A 409 means the project changed under the page: the page loads it again and sends a selection for
+  // it, so the old body counts as handled. Any other refusal is retried.
+  tl.send = T.sender(async (body, signal) => {
+    tl.seq = Math.max(Date.now(), tl.seq + 1);
+    const r = await post("/api/selection", { ...JSON.parse(body), seq: tl.seq }, signal);
     if (r.status === 409) loadProject();
-  }, 250);
+    else if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " " + (await r.text()).trim());
+  }, 250, setTimeout, clearTimeout, (err) => {
+    $("selection-status").textContent = err ? "The selection did not reach dalcy-ui; retrying. " + err : "";
+  });
   const canvas = $("timeline");
   canvas.addEventListener("click", (e) => {
     const r = canvas.getBoundingClientRect();

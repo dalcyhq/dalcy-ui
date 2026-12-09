@@ -43,6 +43,7 @@ type Selection struct {
 	Path       string  `json:"path,omitempty"` // its place in the project, as dalcy check gives it
 	Frames     *[2]int `json:"frames,omitempty"`
 	Playhead   int     `json:"playhead"`
+	Seq        int64   `json:"seq"` // grows with each selection the page sends; an older one arriving late is ignored
 }
 
 // load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
@@ -129,7 +130,7 @@ func (a *App) newEdit(w http.ResponseWriter, s *server.Session) {
 func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	var sel Selection
 	if err := json.NewDecoder(r.Body).Decode(&sel); err != nil || sel.Coordinate != "base" {
-		http.Error(w, "a selection takes revision, coordinate base, clip or path, frames and playhead",
+		http.Error(w, "a selection takes revision, coordinate base, clip or path, frames, playhead, seq",
 			http.StatusBadRequest)
 		return
 	}
@@ -139,7 +140,9 @@ func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Se
 		http.Error(w, "the selection names a revision that is not loaded", http.StatusConflict)
 		return
 	}
-	a.sels[s] = &sel
+	if cur := a.sels[s]; cur == nil || sel.Seq > cur.Seq {
+		a.sels[s] = &sel
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

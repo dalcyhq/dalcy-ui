@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"strings"
 	"sync"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
@@ -66,7 +67,9 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		ID    string `json:"id"`
 		Allow bool   `json:"allow"`
 	}
-	if r.Method == http.MethodPost && json.NewDecoder(r.Body).Decode(&body) != nil {
+	// Only the chat's own writes are read here; every other request reaches the next app with its body untouched.
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/chat/") &&
+		json.NewDecoder(r.Body).Decode(&body) != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
