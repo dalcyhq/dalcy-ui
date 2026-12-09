@@ -19,7 +19,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,7 +119,7 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
 		sessions: map[string]*Session{}}
 	ctrl := &Controller{done: make(chan struct{})}
-	in.hosts, in.dial, ctrl.launchURL, _ = b.hosts(uint16(in.port), in.token) // parse checked the URL's host
+	in.hosts, in.dial, ctrl.launchURL, _ = b.hosts(strconv.Itoa(in.port), in.token) // parse checked the URL's host
 	ctrl.addr = in.dial
 	in.cookie = fmt.Sprintf("dalcy_s_%d", in.port)
 	srv := &http.Server{Handler: in, ReadHeaderTimeout: 10 * time.Second,
@@ -295,7 +294,8 @@ const (
 	DefaultAddr   = "127.0.0.1:0" // the listen address when none is given: a random port on loopback
 	maxAllowHosts = 16            // the most --allow-host names
 	maxHostName   = 253           // the longest DNS name
-	hostChars     = "abcdefghijklmnopqrstuvwxyz0123456789-."
+	maxLabel      = 63            // the longest DNS label
+	nameChars     = "abcdefghijklmnopqrstuvwxyz0123456789-"
 )
 
 // Listen is where the server listens and which extra Host names it accepts.
@@ -310,14 +310,13 @@ func (l Listen) Check() error { _, err := l.parse(); return err }
 type bound struct {
 	addr  string
 	ip    netip.Addr
-	names []string // lowercased; an IP address in its canonical form
+	names []string
 }
 
 func (l Listen) parse() (bound, error) {
 	b := bound{addr: cmp.Or(l.Addr, DefaultAddr), ip: netip.IPv4Unspecified()}
 	host, port, err := net.SplitHostPort(b.addr)
-	pn, perr := strconv.ParseUint(port, 10, 16)
-	if err != nil || perr != nil {
+	if _, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil {
 		return bound{}, fmt.Errorf("--listen %q: want ip:port", b.addr)
 	}
 	if b.ip, err = netip.ParseAddr(cmp.Or(host, "0.0.0.0")); err != nil || b.ip.Is4In6() {
@@ -326,31 +325,34 @@ func (l Listen) parse() (bound, error) {
 	if len(l.AllowHosts) > maxAllowHosts {
 		return bound{}, fmt.Errorf("--allow-host: at most %d names", maxAllowHosts)
 	}
-	for _, h := range l.AllowHosts {
-		n := strings.ToLower(h)
-		if ip, err := netip.ParseAddr(n); err == nil && ip.Zone() == "" && !ip.IsUnspecified() && !ip.Is4In6() {
-			n = ip.String()
-		} else if err != nil && strings.Contains(n, ":") {
-			return bound{}, fmt.Errorf("--allow-host %q: give the name without a port; the listen port is added", h)
-		} else if err == nil || n == "" || len(n) > maxHostName || n[0] == '.' || strings.Trim(n, hostChars) != "" {
-			return bound{}, fmt.Errorf("--allow-host %q: want a host name or IP address", h)
+	for _, h := range l.AllowHosts { // a browser keeps these as written; a last label like 0x7f or 1 would be IPv4
+		labels := strings.Split(h, ".")
+		ok := len(h) <= maxHostName && strings.IndexAny(labels[len(labels)-1], nameChars[:26]) == 0
+		for _, n := range labels {
+			ok = ok && n != "" && len(n) <= maxLabel && n[0] != '-' && n[len(n)-1] != '-' && strings.Trim(n, nameChars) == ""
 		}
-		b.names = append(b.names, n)
+		if ip, err := netip.ParseAddr(h); err == nil {
+			ok = ip.String() == h && ip.Zone() == "" && !ip.Is4In6() && !ip.IsUnspecified()
+		}
+		if !ok {
+			return bound{}, fmt.Errorf("--allow-host %q: want a lowercase DNS name whose last label starts with a letter, or a canonical IP", h)
+		}
+		b.names = append(b.names, h)
 	}
 	if !b.ip.IsLoopback() && len(b.names) == 0 {
 		return bound{}, fmt.Errorf("--listen %s is not loopback: add --allow-host <name> for each browser name", b.addr)
 	}
-	_, _, _, err = b.hosts(uint16(pn), "")
+	_, _, _, err = b.hosts(port, "")
 	return b, err
 }
 
 // hosts returns the exact Host values accepted on port, the address that reaches the server from here (loopback
 // for an unspecified IP) and the launch URL, refused when a browser would rewrite its host or port (zone, port 80).
-func (b bound) hosts(port uint16, token string) (map[string]struct{}, string, string, error) {
-	p, names := strconv.Itoa(int(port)), slices.Clip(b.names)
+func (b bound) hosts(p, token string) (map[string]struct{}, string, string, error) {
+	names := append([]string(nil), b.names...)
 	dial := "127.0.0.1:" + p
 	if !b.ip.IsUnspecified() {
-		dial, names = netip.AddrPortFrom(b.ip, port).String(), append(names, b.ip.String())
+		dial, names = net.JoinHostPort(b.ip.String(), p), append(names, b.ip.String())
 	}
 	if b.ip.IsLoopback() || b.ip.IsUnspecified() {
 		names = append(names, "127.0.0.1", "localhost")
@@ -360,7 +362,7 @@ func (b bound) hosts(port uint16, token string) (map[string]struct{}, string, st
 		set[net.JoinHostPort(n, p)] = struct{}{}
 	}
 	launch := "http://" + net.JoinHostPort(names[0], p) + "/launch?t=" + token
-	if u, err := url.Parse(launch); port == 80 || err != nil || u.Hostname() != names[0] || u.Port() != p {
+	if u, err := url.Parse(launch); p == "80" || err != nil || u.Hostname() != names[0] || u.Port() != p {
 		return nil, "", "", fmt.Errorf("--listen %s: a browser would not open %s as written", b.addr, launch)
 	}
 	return set, dial, launch, nil

@@ -74,7 +74,10 @@ every interface. The server accepts only requests whose Host is `127.0.0.1` or `
 listener), the listen IP, or a name given with `--allow-host name` (repeatable, at most 16, without a port), each with
 the bound port. Writes must also come from that same origin. dalcy-ui refuses to start on an address that is not
 loopback without `--allow-host`, and the printed URL names the first `--allow-host`. It also refuses port 80, an IPv6
-zone and an IPv4-mapped IPv6 address, because a browser rewrites them in the URL and its Host would not match:
+zone and an IPv4-mapped IPv6 address, because a browser rewrites them in the URL and its Host would not match. For
+the same reason an `--allow-host` must be an IP address in canonical form (`100.64.0.7`, `fd7a:115c:a1e0::7`) or a
+lowercase DNS name whose labels are 1 to 63 of `a-z`, `0-9` and `-`, do not start or end with `-`, and whose last
+label starts with a letter:
 
 ```sh
 dalcy-ui --no-open --listen 0.0.0.0:8080 --allow-host box.example.ts.net ~/videos/trip
