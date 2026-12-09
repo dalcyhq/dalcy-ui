@@ -7,11 +7,12 @@ codecs from `dalcy probe`, and each video's `dalcy sheet` (a labelled still for 
 In a folder without a project, New edit runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
 file. dalcy-ui refuses New edit when that file exists, and dalcy refuses too. The timeline shows the project's tracks
 and clips from `dalcy check`, before cuts: clips stay at their base frames, and each op is a marker at the base frames
-it covers. Clips show frames that the browser decodes from the media file; a clip whose file the browser cannot play,
-or is not sent, shows its name and why. The timeline zooms from the whole project to single frames (Ctrl+wheel, `+`
+it covers. Clips show frames that the browser decodes from the media file, read through the clip's speed; a clip
+whose file the browser cannot play, or is not sent, or that has a speed ramp, shows its name and why. The timeline zooms from the whole project to single frames (Ctrl+wheel, `+`
 and `-`). Space plays and pauses the playhead, J, K and L shuttle, the arrow keys step one frame, and I and O mark a
-range. The chips under the timeline show the selected clip, the marked range and the playhead, each with the
-coordinate (`base`) and the revision it was made in.
+range. The chips under the timeline show the selected clip (by its ID, or by its place such as `tracks[0].clips[1]`
+when it has none), the marked range and the playhead, each with the coordinate (`base`) and the revision it was made
+in.
 
 The chat page (`/chat.html`, linked from the media page) talks to the user's installed `claude`. Claude can read the
 folder, ask for the timeline's selection and propose a plan; each plan shows as a card that the user allows or

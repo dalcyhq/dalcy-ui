@@ -213,12 +213,8 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	switch r.URL.Path {
 	case "/api/media", "/api/project":
 		a.mu.Lock()
-		var b []byte
-		if r.URL.Path == "/api/media" {
-			b, _ = json.Marshal(a.lists[s]) // a Listing always marshals
-		} else {
-			b, _ = json.Marshal(a.projects[s]) // so does a Project
-		}
+		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s]}[r.URL.Path]
+		b, _ := json.Marshal(state) // a Listing and a Project always marshal
 		a.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")

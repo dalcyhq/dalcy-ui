@@ -90,6 +90,23 @@ T.timecode = (f, fps) => {
 
 T.seconds = (f, fps) => (f / fps).toFixed(2) + "s";
 
+// speed is a clip's speed as a number: 1 without a speed, p/q for dalcy's "p/q", and null for a speed ramp or
+// anything else, whose source frames dalcy check does not report.
+T.speed = (c) => {
+  if (c.speed === undefined) return 1;
+  const m = /^(\d+)\/(\d+)$/.exec(c.speed);
+  return m && +m[2] > 0 && +m[1] > 0 ? m[1] / m[2] : null;
+};
+
+// sourceFrame is the source frame a clip shows at base frame f, through its speed, kept inside the clip's source
+// frames [in_frame, out_frame). It is null when the speed is not known or the clip has no source frames.
+T.sourceFrame = (c, f) => {
+  const r = T.speed(c);
+  if (r === null || c.out_frame <= c.in_frame) return null;
+  const s = c.in_frame + Math.floor((f - c.start_frame) * r + 1e-9);
+  return Math.min(Math.max(s, c.in_frame), c.out_frame - 1);
+};
+
 // tiles cuts the visible part of a clip into thumbnail tiles of about tileW pixels. Tiles sit on fixed frame
 // boundaries, so scrolling does not change which frame a tile shows. Each tile names its source frame.
 T.tiles = (c, v, tileW) => {
@@ -99,7 +116,7 @@ T.tiles = (c, v, tileW) => {
   const out = [];
   for (let f = first; f < Math.min(c.end_frame, b); f += per) {
     const end = Math.min(f + per, c.end_frame);
-    out.push({ x: T.x(v, f), w: (end - f) * v.ppf, frame: c.in_frame + (f - c.start_frame) });
+    out.push({ x: T.x(v, f), w: (end - f) * v.ppf, frame: T.sourceFrame(c, f) });
   }
   return out;
 };
@@ -139,32 +156,66 @@ T.advance = (st, dt, fps, frames) => {
   return { ...st, playhead: f };
 };
 
+// clipKey names a clip within one revision: its ID, or for a clip without one, its place in the project as dalcy check
+// gives it (tracks[T].clips[C]). Every clip dalcy check lists has one of the two.
+T.clipKey = (c) => (c.id ? { clip: c.id } : { path: c.path });
+
+T.sameClip = (a, b) => !!a && !!b && (a.id ? a.id === b.id : !b.id && a.path === b.path);
+
+// clipName is how the timeline and chips name a clip.
+T.clipName = (c) => c.id || c.path;
+
 // selection is what the page sends to the server: the selected clip, the marked range and the playhead, in base
 // frames of the loaded revision.
 T.selection = (st, clip, revision) => {
   const sel = { revision, coordinate: "base", playhead: Math.round(st.playhead) };
-  if (clip) sel.clip = clip.id;
+  if (clip) Object.assign(sel, T.clipKey(clip));
   if (st.mark[0] !== null && st.mark[1] !== null) sel.frames = [st.mark[0], st.mark[1]];
   return sel;
 };
 
-// name is how the timeline names a clip's media: the file from the project's media map, else the key.
-T.name = (media, key) => (media && media[key] && media[key].file) || key;
+// name is how the timeline names what a clip shows: the file from the project's media map, else the media key, and
+// the kind (color, text) for a clip without media.
+T.name = (media, c) => (c.media ? (media && media[c.media] && media[c.media].file) || c.media : c.kind);
 
 // chips are the selection as the user reads it. Each carries the coordinate and the revision it was made in.
 T.chips = (sel, check, media) => {
   const fps = check.fps;
   const tag = " · base · rev " + check.revision.slice(0, 8);
   const out = [];
-  const c = sel.clip && check.clips.find((x) => x.id === sel.clip);
+  const c = (sel.clip || sel.path) && check.clips.find((x) => T.sameClip(x, { id: sel.clip, path: sel.path }));
   if (c) {
     const range = T.seconds(c.start_frame, fps) + "–" + T.seconds(c.end_frame, fps);
-    out.push({ kind: "clip", text: c.id + " (" + T.name(media, c.media) + ", " + range + ")" + tag });
+    out.push({ kind: "clip", text: T.clipName(c) + " (" + T.name(media, c) + ", " + range + ")" + tag });
   }
   if (sel.frames) out.push({ kind: "range", text: "range " + T.seconds(sel.frames[0], fps) + "–" +
     T.seconds(sel.frames[1], fps) + tag });
   out.push({ kind: "playhead", text: "playhead " + T.timecode(sel.playhead, fps) + tag });
   return out;
+};
+
+// sender returns a function that takes the latest selection body. A new body restarts the wait; then one post runs
+// at a time, and when the body changed during a post, the newest is posted next. The server so ends with the page's
+// current selection, whatever happened to earlier ones.
+T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout) => {
+  let want = null, sent = null, busy = false, t = 0;
+  const flush = async () => {
+    if (busy || want === sent) return;
+    busy = true;
+    const body = want;
+    try {
+      await post(body);
+      sent = body;
+    } finally {
+      busy = false;
+    }
+    flush();
+  };
+  return (body) => {
+    want = body;
+    cancel(t);
+    t = timer(flush, delay);
+  };
 };
 
 // Thumbs seeks one hidden <video> per media URL to each wanted frame and keeps the drawn tiles. A URL whose video
@@ -241,7 +292,7 @@ const RULER = 24, ROW = 16, TRACK = 56, THUMB = 44;
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
-  thumbs: null, frame: 0, sent: "", timer: 0,
+  thumbs: null, frame: 0, send: null,
 };
 
 function $(id) { return document.getElementById(id); }
@@ -295,19 +346,11 @@ async function newEdit() {
   if (!r.ok) $("timeline-status").textContent = "New edit failed: " + (await r.text()).trim();
 }
 
-// sendSelection tells the server the selection a short while after it settles. A 409 means the project changed
-// under the page, so the page loads it again.
+// sendSelection tells the server the current selection once it settles. A 409 means the project changed under the
+// page, so the page loads it again.
 function sendSelection() {
   const c = check();
-  if (!c) return;
-  const body = JSON.stringify(T.selection(tl.st, tl.selClip, c.revision));
-  if (body === tl.sent) return;
-  clearTimeout(tl.timer);
-  tl.timer = setTimeout(async () => {
-    tl.sent = body;
-    const r = await post("/api/selection", JSON.parse(body));
-    if (r.status === 409) loadProject();
-  }, 250);
+  if (c) tl.send(JSON.stringify(T.selection(tl.st, tl.selClip, c.revision)));
 }
 
 function showChips() {
@@ -407,9 +450,10 @@ function drawTrack(g, v, c, t, y, color) {
     const left = Math.max(x0, 0), right = Math.min(x1, v.width);
     g.fillStyle = color("--bg");
     g.fillRect(left, y + 4, right - left, TRACK - 8);
-    const src = media[clip.media] || {};
+    const src = (clip.media && media[clip.media]) || {};
     let note = src.note || "";
     if (src.url && tl.thumbs.bad(src.url)) note = "no thumbnails: the browser cannot play this file";
+    else if (src.url && T.speed(clip) === null) note = "no thumbnails: dalcy check does not give a speed ramp's frames";
     else if (!src.url && !note) note = "no thumbnails";
     g.save();
     g.beginPath();
@@ -422,14 +466,15 @@ function drawTrack(g, v, c, t, y, color) {
         if (img) g.drawImage(img, tile.x, y + 6, Math.min(tile.w, tileW), THUMB);
       }
     }
-    const label = clip.id + " · " + T.name(media, clip.media) + (note ? " · " + note : "");
+    const label = T.clipName(clip) + " · " + T.name(media, clip) + (note ? " · " + note : "");
     g.fillStyle = color("--card");
     g.fillRect(left + 2, y + TRACK - 20, g.measureText(label).width + 6, 14);
     g.fillStyle = color("--text");
     g.fillText(label, left + 5, y + TRACK - 13);
     g.restore();
-    g.strokeStyle = tl.selClip && tl.selClip.id === clip.id ? color("--text") : color("--line");
-    g.lineWidth = tl.selClip && tl.selClip.id === clip.id ? 2 : 1;
+    const selected = T.sameClip(tl.selClip, clip);
+    g.strokeStyle = selected ? color("--text") : color("--line");
+    g.lineWidth = selected ? 2 : 1;
     g.strokeRect(x0 + 0.5, y + 4.5, x1 - x0 - 1, TRACK - 9);
   }
 }
@@ -495,6 +540,10 @@ function onKey(e) {
 
 function start() {
   tl.thumbs = new Thumbs(() => draw(), THUMB);
+  tl.send = T.sender(async (body) => {
+    const r = await post("/api/selection", JSON.parse(body));
+    if (r.status === 409) loadProject();
+  }, 250);
   const canvas = $("timeline");
   canvas.addEventListener("click", (e) => {
     const r = canvas.getBoundingClientRect();

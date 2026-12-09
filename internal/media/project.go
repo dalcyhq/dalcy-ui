@@ -39,7 +39,8 @@ type Source struct {
 type Selection struct {
 	Revision   string  `json:"revision"`
 	Coordinate string  `json:"coordinate"`
-	Clip       string  `json:"clip,omitempty"`
+	Clip       string  `json:"clip,omitempty"` // the clip's ID, or for a clip without one
+	Path       string  `json:"path,omitempty"` // its place in the project, as dalcy check gives it
 	Frames     *[2]int `json:"frames,omitempty"`
 	Playhead   int     `json:"playhead"`
 }
@@ -72,6 +73,9 @@ func (a *App) check(s *server.Session) Project {
 	files := mediaFiles(a.folder)
 	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision}
 	for _, c := range out.Clips {
+		if c.Media == "" {
+			continue // a color or text clip
+		}
 		src := Source{File: files[c.Media]}
 		if src.File == "" {
 			src.Note = "no thumbnails: dalcy-ui could not read this key's file from " + projectFile
@@ -125,7 +129,8 @@ func (a *App) newEdit(w http.ResponseWriter, s *server.Session) {
 func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	var sel Selection
 	if err := json.NewDecoder(r.Body).Decode(&sel); err != nil || sel.Coordinate != "base" {
-		http.Error(w, "a selection takes revision, coordinate base, clip, frames and playhead", http.StatusBadRequest)
+		http.Error(w, "a selection takes revision, coordinate base, clip or path, frames and playhead",
+			http.StatusBadRequest)
 		return
 	}
 	a.mu.Lock()
