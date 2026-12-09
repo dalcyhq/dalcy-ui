@@ -1,0 +1,13 @@
+version: "2"
+linters:
+  settings:
+    errcheck:
+      exclude-functions:
+        # The CLI prints its text to stdout and stderr; there is nowhere to report a failed print.
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+issues:
+  # Report every finding in one run.
+  max-issues-per-linter: 0
+  max-same-issues: 0
