@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/dalcyhq/dalcy-ui/internal/media"
@@ -48,7 +49,7 @@ func run(ctx context.Context, arg string, open bool) error {
 		}
 		return errors.New("cannot start until the programs above are installed")
 	}
-	folder, err := filepath.Abs(arg)
+	folder, err := folderPath(arg)
 	if err != nil {
 		return err
 	}
@@ -73,12 +74,22 @@ func run(ctx context.Context, arg string, open bool) error {
 	return nil
 }
 
+// folderPath makes arg absolute without cleaning it, so the sandbox still sees and refuses a "." or ".." part. A bare
+// "." or a leading "./" names the working directory.
+func folderPath(arg string) (string, error) {
+	wd, err := os.Getwd()
+	if err != nil || arg == "." {
+		return wd, err
+	}
+	if filepath.IsAbs(arg) {
+		return strings.TrimSuffix(arg, "/"), nil
+	}
+	return wd + "/" + strings.TrimSuffix(strings.TrimPrefix(arg, "./"), "/"), nil
+}
+
 // openBrowser starts $BROWSER, wslview (WSL) or xdg-open with the URL, the first that exists.
 func openBrowser(url string) {
 	for _, prog := range []string{os.Getenv("BROWSER"), "wslview", "xdg-open"} {
-		if prog == "" {
-			continue
-		}
 		if p, err := exec.LookPath(prog); err == nil && exec.Command(p, url).Start() == nil {
 			return
 		}

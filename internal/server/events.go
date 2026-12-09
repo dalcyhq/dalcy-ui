@@ -6,20 +6,24 @@ import (
 	"net/http"
 )
 
-// Publish sends one named event with data as JSON to every event stream of the session. A stream that is not keeping
-// up misses the event; the page reloads the full state when it reconnects.
+// Publish sets the session's latest event of this name, with data as JSON, and wakes every event stream. Each event
+// name carries a whole state: a stream that falls behind skips older events of a name and still gets the latest one,
+// and a stream that opens later starts with the latest event of every name.
 func (s *Session) Publish(name string, data any) error {
 	b, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
-	msg := fmt.Appendf(nil, "event: %s\ndata: %s\n\n", name, b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for ch := range s.subs {
+	if _, ok := s.latest[name]; !ok {
+		s.names = append(s.names, name)
+	}
+	s.latest[name] = fmt.Appendf(nil, "event: %s\ndata: %s\n\n", name, b)
+	for wake := range s.subs {
 		select {
-		case ch <- msg:
-		default:
+		case wake <- struct{}{}:
+		default: // already woken; it will read the latest events
 		}
 	}
 	return nil
@@ -32,15 +36,12 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	ch := make(chan []byte, 32)
+	wake := make(chan struct{}, 1)
+	wake <- struct{}{}
 	s.mu.Lock()
-	s.subs[ch] = struct{}{}
+	s.subs[wake] = struct{}{}
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.subs, ch)
-		s.mu.Unlock()
-	}()
+	defer func() { s.mu.Lock(); delete(s.subs, wake); s.mu.Unlock() }()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(": open\n\n"))
@@ -51,8 +52,14 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-s.ctx.Done():
 			return
-		case msg := <-ch:
-			if _, err := w.Write(msg); err != nil {
+		case <-wake:
+			s.mu.Lock()
+			var out []byte
+			for _, name := range s.names {
+				out = append(out, s.latest[name]...)
+			}
+			s.mu.Unlock()
+			if _, err := w.Write(out); err != nil {
 				return
 			}
 			flusher.Flush()

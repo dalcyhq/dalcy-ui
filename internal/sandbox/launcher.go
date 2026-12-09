@@ -125,7 +125,7 @@ func CheckFolder(folder string) error {
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	work, err := openChildDir(root, ".dalcy", true)
 	if err != nil {
 		return err

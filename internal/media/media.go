@@ -39,8 +39,10 @@ type File struct {
 	Done     bool            `json:"done"`
 }
 
-// Listing is the state of the media page.
+// Listing is the state of the media page. Rev grows with every change, so the page keeps the newest listing whether
+// it comes from an event or from /api/media.
 type Listing struct {
+	Rev    int    `json:"rev"`
 	Folder string `json:"folder"`
 	Files  []File `json:"files"`
 }
@@ -61,32 +63,27 @@ func New(folder string, run Runner, web fs.FS) *App {
 	return &App{folder: folder, run: run, web: web, lists: map[*server.Session]*Listing{}}
 }
 
-// StartSession starts the open-folder job for the session.
+// StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept
+// until the server stops.
 func (a *App) StartSession(s *server.Session) {
 	l := &Listing{Folder: filepath.Base(a.folder), Files: []File{}}
 	a.mu.Lock()
 	a.lists[s] = l
 	a.mu.Unlock()
 	go a.open(s, l)
-	go func() {
-		<-s.Context().Done()
-		a.mu.Lock()
-		delete(a.lists, s)
-		a.mu.Unlock()
-	}()
 }
 
 // update changes the listing under the lock and sends the whole listing to the page.
 func (a *App) update(s *server.Session, l *Listing, change func()) {
 	a.mu.Lock()
 	change()
+	l.Rev++
 	b, _ := json.Marshal(l) // a Listing always marshals
 	a.mu.Unlock()
 	_ = s.Publish("media", json.RawMessage(b))
 }
 
 func (a *App) open(s *server.Session, l *Listing) {
-	ctx := s.Context()
 	files, err := listMedia(a.folder)
 	a.update(s, l, func() {
 		l.Files = files
@@ -95,15 +92,13 @@ func (a *App) open(s *server.Session, l *Listing) {
 		}
 	})
 	for i := range files {
-		name := files[i].Name
-		probe, perr := a.probe(ctx, name)
+		probe, perr := a.probe(s.Context(), files[i].Name)
 		a.update(s, l, func() { l.Files[i].Probe, l.Files[i].Error = probe, perr })
 	}
 	for i := range files {
-		name := files[i].Name
 		url, tiles, serr := "", json.RawMessage(nil), ""
 		if l.Files[i].Error == "" && hasPicture(l.Files[i].Probe) {
-			url, tiles, serr = a.sheet(ctx, s, name)
+			url, tiles, serr = a.sheet(s.Context(), s, files[i].Name)
 		}
 		a.update(s, l, func() { f := &l.Files[i]; f.Sheet, f.Tiles, f.SheetErr, f.Done = url, tiles, serr, true })
 	}
@@ -120,11 +115,9 @@ func listMedia(folder string) ([]File, error) {
 		if _, ok := mediaExts[strings.ToLower(path.Ext(de.Name()))]; !ok || !de.Type().IsRegular() {
 			continue
 		}
-		info, err := de.Info()
-		if err != nil {
-			continue
+		if info, err := de.Info(); err == nil {
+			files = append(files, File{Name: de.Name(), Size: info.Size()})
 		}
-		files = append(files, File{Name: de.Name(), Size: info.Size()})
 	}
 	return files, nil
 }

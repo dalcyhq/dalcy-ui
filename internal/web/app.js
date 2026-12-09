@@ -67,8 +67,11 @@ function openSheet(f) {
   document.getElementById("viewer").showModal();
 }
 
+let rev = 0;
+
 function render(listing) {
-  if (!listing) return;
+  if (!listing || listing.rev <= rev) return; // an older listing arrived after a newer one
+  rev = listing.rev;
   document.getElementById("folder").textContent = listing.folder;
   const files = listing.files;
   document.getElementById("files").replaceChildren(...files.map(card));
