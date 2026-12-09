@@ -4,10 +4,10 @@
 // streamed replies included; the drawer also loads it at start and on reconnect. A message goes with the selection
 // chips the drawer shows, and each turn keeps the chips it was sent with.
 
-// dw is the drawer's state: the chat state shown, whether Claude is missing, a message being sent, the chips the user
-// removed for the next message, the one kind of chip (clip or range) "Ask about this" kept, the kind an open menu
-// offers, the buttons of pending plan requests, and the revision the chips were last shown for.
-const dw = { st: null, missing: false, sending: false, removed: new Set(), only: "", pick: "", cards: [], rev: "" };
+// dw is the drawer's state: the chat state shown, whether Claude is missing, the chips the user removed for the next
+// message, the one kind of chip (clip or range) "Ask about this" kept, the kind an open menu offers, the buttons of
+// pending plan requests, and the revision the chips were last shown for. A message being sent is tl.link "sending".
+const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "" };
 
 const chatStatus = {
   idle: "Ask Claude about this folder.",
@@ -70,7 +70,7 @@ function showChat(st) {
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
       const b = tag("button", "", allow ? "Allow" : "Decline");
-      b.addEventListener("click", () => chatWrite(post("/api/chat/answer", { id: q.id, allow })));
+      b.addEventListener("click", () => chatWrite(() => post("/api/chat/answer", { id: q.id, allow })));
       dw.cards.push(b);
       li.append(b);
     }
@@ -89,10 +89,12 @@ async function loadChat() {
   controls();
 }
 
-// chatWrite waits for a write of the drawer and shows dalcy-ui's refusal, if any.
-async function chatWrite(request) {
+// chatWrite runs write, a write of the drawer on a click that also retries after a failure, and shows dalcy-ui's
+// refusal, if any.
+async function chatWrite(write) {
+  move("retry");
   try {
-    const r = await request;
+    const r = await write();
     if (!refused(r) && !r.ok) note(await r.text());
   } catch (err) {
     note(err.message);
@@ -102,24 +104,25 @@ async function chatWrite(request) {
 // sendChat sends text with the chips shown at that moment (selected) and their revision; dalcy-ui refuses it when the
 // project has another revision by then. Each attempt runs under the page's one deadline (timed), which covers the
 // CSRF value, the page token, the request and its answer. A message lost on the way, refused while the page sets
-// itself up again, or not answered in time is sent again with the same number, so it starts one turn at most. One
-// finally ends the send and sets the controls, whatever step stalled.
+// itself up again, or not answered in time is sent again with the same number, so it starts one turn at most. The
+// send is the page's sending state (move): it starts from idle, or from failed as the retry with new tries, and one
+// finally ends it, sent or failed, whatever step stalled.
 async function sendChat(text, field) {
+  move("retry");
+  move("send");
+  if (tl.link !== "sending") return; // the page is renewing; the controls are off until it ends
   const sel = selected(), body = { text, revision: sel.revision, chips: sel.chips.map((ch) => ch.text), seq: ids.next() };
-  let end = "dalcy-ui did not take the message; send it again.";
-  dw.sending = true;
-  controls();
+  let [end, sent] = ["dalcy-ui did not take the message; send it again.", false];
   try {
     for (let i = 0; i < 3 && !tl.stale; i++) {
-      if (i) await new Promise((wake) => setTimeout(wake, 500 * i)); // time for a new token or CSRF value
+      if (i) await new Promise((wake) => setTimeout(wake, WAIT_MS / 20 * i));
       try {
         const [r, answer] = await timed(async (signal) => {
-          if (!tl.csrf) await loadProject(); // the CSRF value, after dalcy-ui refused it
           const r = await post("/api/chat/send", body, signal);
           return [r, r.ok || refused(r) ? "" : await r.text()];
         });
         if (!r.ok && !answer) continue; // refused: the page sets itself up again
-        [end, field.value] = [answer, r.ok ? "" : field.value];
+        [end, sent, field.value] = [answer, true, r.ok ? "" : field.value];
         if (r.ok) [dw.only, dw.removed] = ["", new Set()];
         return;
       } catch (err) {
@@ -127,9 +130,8 @@ async function sendChat(text, field) {
       }
     }
   } finally {
-    dw.sending = false;
+    move(sent ? "sent" : "sendFailed");
     note(tl.stale ? "" : end);
-    controls();
     showDrawerChips();
   }
 }
@@ -180,9 +182,9 @@ function startDrawer() {
     showDrawerChips();
     $("drawer-text").focus();
   });
-  $("restart").addEventListener("click", () => chatWrite(post("/api/chat/restart", {})));
-  $("resume").addEventListener("click", () => chatWrite(post("/api/chat/resume", { resume: true })));
-  $("start-new").addEventListener("click", () => chatWrite(post("/api/chat/resume", { resume: false })));
+  $("restart").addEventListener("click", () => chatWrite(() => post("/api/chat/restart", {})));
+  $("resume").addEventListener("click", () => chatWrite(() => post("/api/chat/resume", { resume: true })));
+  $("start-new").addEventListener("click", () => chatWrite(() => post("/api/chat/resume", { resume: false })));
   document.addEventListener("timeline", showDrawerChips);
   document.addEventListener("project", (e) => {
     const rev = e.detail.check ? e.detail.check.revision : "";

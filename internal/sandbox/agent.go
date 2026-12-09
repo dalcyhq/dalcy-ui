@@ -140,10 +140,11 @@ func MountSources(cmd *exec.Cmd) []string {
 	return out
 }
 
-// Outside returns a *RefusedError when dir and one of sources are the same directory or one holds the other. Each
-// path is resolved through symlinks and then, with /proc/self/mountinfo, to its device and its path inside that
-// filesystem, so a bind mount of a source, of a parent of it or of a folder inside it reaches the same answer. A dir
-// that does not exist yet is resolved through its deepest existing parent.
+// Outside returns a *RefusedError when the state directory dir and a mount source are the same directory or one holds
+// the other, by any of three rules: the real paths, after symlinks, where one holds the other; dev:ino, where dir or a
+// folder above it is the source under another path; and /proc/self/mountinfo, where both are on one filesystem and
+// one's path inside it holds the other's, which catches a bind mount of a folder inside a source. A dir that does not
+// exist yet is resolved through its deepest existing parent.
 func Outside(dir string, sources []string) error {
 	b, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
@@ -157,35 +158,50 @@ func Outside(dir string, sources []string) error {
 		}
 	}
 	within := func(p, root string) bool { return p == root || root == "/" || strings.HasPrefix(p, root+"/") }
-	place := func(p string) (string, string, error) {
+	real := func(p string) (string, error) {
 		p, rest := filepath.Clean(p), ""
 		for _, err := os.Lstat(p); err != nil && p != "/"; _, err = os.Lstat(p) {
 			rest, p = filepath.Join(filepath.Base(p), rest), filepath.Dir(p)
 		}
 		p, err := filepath.EvalSymlinks(p)
-		best := -1
-		for i, m := range mounts {
-			if err == nil && within(p, m[2]) && (best < 0 || len(m[2]) >= len(mounts[best][2])) {
-				best = i // the last mount on the longest mount point is the one on top
+		return filepath.Join(p, rest), err
+	}
+	place := func(p string) (string, string) { // the last mount on the longest mount point is the one on top
+		var m [3]string
+		for _, n := range mounts {
+			if within(p, n[2]) && len(n[2]) >= len(m[2]) {
+				m = n
 			}
 		}
-		if best < 0 {
-			return "", "", fmt.Errorf("no mount holds %s: %v", p, err)
-		}
-		m := mounts[best]
-		return m[0], filepath.Join(m[1], strings.TrimPrefix(p, m[2]), rest), nil
+		return m[0], filepath.Join(m[1], strings.TrimPrefix(p, m[2]))
 	}
-	dev, path, err := place(dir)
+	rdir, err := real(dir)
 	if err != nil {
 		return refuse(dir, err.Error())
 	}
+	dev, path := place(rdir)
 	for _, src := range sources {
-		sdev, spath, serr := place(src)
-		a, aerr := os.Stat(dir)
-		s, sterr := os.Stat(src)
-		if serr != nil || aerr == nil && sterr == nil && os.SameFile(a, s) ||
-			dev == sdev && (within(path, spath) || within(spath, path)) {
-			return refuse(dir, "it is "+src+", inside it or holds it, and Claude's sandbox shows "+src)
+		rsrc, err := real(src)
+		if err != nil {
+			return refuse(dir, err.Error())
+		}
+		sdev, spath := place(rsrc)
+		s, serr := os.Stat(rsrc)
+		alias := false
+		for p := rdir; serr == nil && !alias && p != "/"; p = filepath.Dir(p) {
+			a, err := os.Stat(p)
+			alias = err == nil && os.SameFile(a, s)
+		}
+		for _, r := range []struct {
+			hit bool
+			why string
+		}{{rdir == rsrc, "it is "}, {within(rdir, rsrc), "it is inside "}, {within(rsrc, rdir), "it holds "},
+			{alias, "it or a folder above it is, under another path, "},
+			{dev == sdev && (within(path, spath) || within(spath, path)), "through a bind mount, it is, holds or is in "},
+		} {
+			if r.hit {
+				return refuse(dir, r.why+src+", and Claude's sandbox shows "+src)
+			}
 		}
 	}
 	return nil
