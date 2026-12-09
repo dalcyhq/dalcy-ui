@@ -69,6 +69,25 @@ dalcy-ui ~/videos/trip
 `dalcy-ui` prints a one-time URL on `127.0.0.1` and opens it with `$BROWSER`, `wslview` or `xdg-open`.
 `--no-open` only prints it. Ctrl-C stops the server.
 
+`--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
+every interface. The server accepts only requests whose Host is `127.0.0.1` or `localhost` (when loopback reaches the
+listener), the listen IP, or a name given with `--allow-host name` (repeatable, at most 16, without a port), each with
+the bound port. Writes must also come from that same origin. dalcy-ui refuses to start on an address that is not
+loopback without `--allow-host`, and the printed URL names the first `--allow-host`. It also refuses port 80, a port
+not in plain decimal (`080`), an IPv6 zone and an IPv4-mapped IPv6 address, because a browser rewrites them in the
+URL and its Host would not match. For the same reason an `--allow-host` must be an IP address in canonical form
+(`100.64.0.7`, `fd7a:115c:a1e0::7`) or a lowercase DNS name whose labels are 1 to 63 of `a-z`, `0-9` and `-`, do not
+start or end with `-`, and whose last label starts with a letter. A label starting with `xn--` is refused; give the
+ASCII name or the IP address:
+
+```sh
+dalcy-ui --no-open --listen 0.0.0.0:8080 --allow-host box.example.ts.net ~/videos/trip
+```
+
+A listener that is not loopback exposes a server that runs dalcy on the folder and an agent that runs commands to
+everyone who can reach the port. Only the one-time launch URL stands between them and it. Use it only on a trusted
+network, such as a tailnet.
+
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
