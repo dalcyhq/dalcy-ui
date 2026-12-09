@@ -71,15 +71,15 @@ func openDir(path string) (*os.File, error) {
 // by this user. A missing directory is made with mode 0700 when create is set.
 func openChild(parent *os.File, name string, dir, create bool) (*os.File, error) {
 	pfd := int(parent.Fd())
-	var st unix.Stat_t
-	err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
-	if errors.Is(err, unix.ENOENT) && dir && create {
-		if err := unix.Mkdirat(pfd, name, 0o700); err != nil {
+	// A directory to create is made first. When the name exists already, made by a run starting at the same moment or
+	// placed there as anything else, the checks below decide.
+	if dir && create {
+		if err := unix.Mkdirat(pfd, name, 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
 			return nil, refuse(name, err.Error())
 		}
-		err = unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
 	}
-	if err != nil {
+	var st unix.Stat_t
+	if err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return nil, refuse(name, err.Error())
 	}
 	kind, flags := uint32(unix.S_IFREG), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC
