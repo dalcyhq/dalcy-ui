@@ -232,9 +232,10 @@ func (c *conv) handle(r *run, m *line) {
 		}
 		_ = json.Unmarshal(m.Message.Content, &blocks)
 		for _, b := range blocks {
-			if b.Type == "text" {
+			switch b.Type {
+			case "text":
 				c.st.Messages = append(c.st.Messages, Message{Role: "assistant", Text: b.Text})
-			} else if b.Type == "tool_use" {
+			case "tool_use":
 				c.st.Messages = append(c.st.Messages, Message{Role: "tool", Text: b.Name + " " + string(b.Input)})
 			}
 		}
