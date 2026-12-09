@@ -53,18 +53,22 @@ type App struct {
 	folder string
 	run    Runner
 	web    fs.FS
-	sheets sync.Mutex // sheets of one folder share sheet.graph.txt, sheet.log and label files, so they run one at a time
+	queue  chan struct{}  // holds the one job that writes .dalcy/preview/ at a time
+	work   sync.WaitGroup // every goroutine that runs dalcy
 
 	mu       sync.Mutex
 	lists    map[*server.Session]*Listing
 	projects map[*server.Session]Project
 	sels     map[*server.Session]*Selection
+	jobs     map[*server.Session][]*Job
+	views    map[*server.Session]map[string]*view
 }
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
 func New(folder string, run Runner, web fs.FS) *App {
-	return &App{folder: folder, run: run, web: web, lists: map[*server.Session]*Listing{},
-		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{}}
+	return &App{folder: folder, run: run, web: web, queue: make(chan struct{}, 1), lists: map[*server.Session]*Listing{},
+		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
+		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{}}
 }
 
 // StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept
@@ -74,9 +78,13 @@ func (a *App) StartSession(s *server.Session) {
 	a.mu.Lock()
 	a.lists[s] = l
 	a.mu.Unlock()
-	go a.open(s, l)
-	go a.load(s)
+	a.work.Go(func() { a.open(s, l) })
+	a.work.Go(func() { a.load(s) })
 }
+
+// Wait returns when every dalcy command the app started has ended. Sessions end with the server, so after the server
+// stopped Wait returns once their jobs stopped, and no dalcy process is left.
+func (a *App) Wait() { a.work.Wait() }
 
 // update changes the listing under the lock and sends the whole listing to the page.
 func (a *App) update(s *server.Session, l *Listing, change func()) {
@@ -103,7 +111,7 @@ func (a *App) open(s *server.Session, l *Listing) {
 	for i := range files {
 		url, tiles, serr := "", json.RawMessage(nil), ""
 		if l.Files[i].Error == "" && hasPicture(l.Files[i].Probe) {
-			url, tiles, serr = a.sheet(s.Context(), s, files[i].Name)
+			url, tiles, serr = a.sheet(s, files[i].Name)
 		}
 		a.update(s, l, func() { f := &l.Files[i]; f.Sheet, f.Tiles, f.SheetErr, f.Done = url, tiles, serr, true })
 	}
@@ -152,33 +160,16 @@ func (a *App) probe(ctx context.Context, name string) (json.RawMessage, string) 
 	return out.Files[0], ""
 }
 
-// sheet runs `dalcy sheet --json` on one file and registers the image for the session.
-func (a *App) sheet(ctx context.Context, s *server.Session, name string) (string, json.RawMessage, string) {
-	a.sheets.Lock()
-	res, err := a.run.Run(ctx, sandbox.DalcyRead, a.folder, "sheet", "--json", arg(name))
-	a.sheets.Unlock()
-	if err != nil {
-		return "", nil, err.Error()
+// sheet runs `dalcy sheet --json` on one file as a job and returns the image's URL and the tile times.
+func (a *App) sheet(s *server.Session, name string) (string, json.RawMessage, string) {
+	j := &Job{Kind: "sheet", Name: name}
+	b, ok := a.runJob(s.Context(), s, j, "sheet", "--json", arg(name))
+	if !ok {
+		return "", nil, j.Error
 	}
-	if res.ExitCode != 0 {
-		return "", nil, diagnostic(res)
-	}
-	var out struct {
-		Output string
-		Tiles  json.RawMessage
-	}
-	if err := json.Unmarshal(res.Stdout, &out); err != nil {
-		return "", nil, "dalcy sheet printed an unexpected result"
-	}
-	rel, err := filepath.Rel(a.folder, out.Output)
-	if err != nil || !filepath.IsAbs(out.Output) || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", nil, "dalcy wrote the sheet outside the folder"
-	}
-	url, err := s.Register(rel)
-	if err != nil {
-		return "", nil, err.Error()
-	}
-	return url, out.Tiles, ""
+	var out struct{ Tiles json.RawMessage }
+	_ = json.Unmarshal(b, &out) // runJob read b as JSON
+	return j.Files["image"], out.Tiles, ""
 }
 
 func hasPicture(probe json.RawMessage) bool {
@@ -204,16 +195,18 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		a.newEdit(w, s)
 	case "POST /api/selection":
 		a.selectionPost(w, r, s)
-	case "GET /api/media", "GET /api/project":
+	case "POST /api/view":
+		a.viewPost(w, r, s)
+	case "GET /api/media", "GET /api/project", "GET /api/jobs":
 		a.mu.Lock()
-		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s]}[r.URL.Path]
-		b, _ := json.Marshal(state) // a Listing and a Project always marshal
+		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s], "/api/jobs": a.jobsLocked(s)}
+		b, _ := json.Marshal(state[r.URL.Path]) // a Listing, a Project and jobs always marshal
 		a.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		_, _ = w.Write(b)
-	case "GET /", "GET /app.js", "GET /timeline.js", "GET /style.css", "GET /chat.html", "GET /chat.js":
+	case "GET /", "GET /app.js", "GET /timeline.js", "GET /viewer.js", "GET /style.css", "GET /chat.html", "GET /chat.js":
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")

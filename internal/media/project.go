@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,11 +24,12 @@ type Project struct {
 	Error string            `json:"error,omitempty"`
 	Check json.RawMessage   `json:"check,omitempty"`
 	Media map[string]Source `json:"media,omitempty"`
-	// SelectionSeq is the highest selection seq the session's pages sent. It outlives a reload of the project, and a
-	// reloaded page numbers its selections above it.
-	SelectionSeq int64 `json:"selection_seq"`
+	// Seq is the highest seq the session's pages sent with a selection or a viewer request. It outlives a reload of the
+	// project, and a reloaded page numbers its requests above it.
+	Seq int64 `json:"seq"`
 
-	revision string // the revision in Check
+	revision    string // the revision in Check
+	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
 // Source is one media key's file. File is empty when the project's media map could not be read; the page then shows
@@ -56,7 +58,7 @@ func (a *App) load(s *server.Session) {
 		p = a.check(s)
 	}
 	a.mu.Lock()
-	p.Rev, p.SelectionSeq = a.projects[s].Rev+1, a.projects[s].SelectionSeq
+	p.Rev, p.Seq = a.projects[s].Rev+1, a.projects[s].Seq
 	a.projects[s], a.sels[s] = p, nil // a new load may change the revision, so the old selection is dropped
 	a.mu.Unlock()
 	_ = s.Publish("project", p)
@@ -69,13 +71,16 @@ func (a *App) check(s *server.Session) Project {
 	}
 	var out struct {
 		Revision string
+		Fps      float64
+		Frames   int
 		Clips    []struct{ Media string }
 	}
 	if res.ExitCode != 0 || json.Unmarshal(res.Stdout, &out) != nil || out.Revision == "" {
 		return Project{State: "error", Error: diagnostic(res)}
 	}
 	files := mediaFiles(a.folder)
-	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision}
+	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision,
+		fps: int(math.Round(out.Fps)), frames: out.Frames}
 	for _, c := range out.Clips {
 		if c.Media == "" {
 			continue // a color or text clip
@@ -144,8 +149,8 @@ func (a *App) selectionPost(w http.ResponseWriter, r *http.Request, s *server.Se
 		http.Error(w, "the selection names a revision that is not loaded", http.StatusConflict)
 		return
 	}
-	if sel.Seq > p.SelectionSeq {
-		p.SelectionSeq, a.sels[s] = sel.Seq, &sel
+	if sel.Seq > p.Seq {
+		p.Seq, a.sels[s] = sel.Seq, &sel
 		a.projects[s] = p
 	}
 	w.WriteHeader(http.StatusNoContent)

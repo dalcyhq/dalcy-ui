@@ -1,0 +1,190 @@
+package media
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
+	"github.com/dalcyhq/dalcy-ui/internal/server"
+)
+
+// Job is one dalcy command that writes .dalcy/preview/, as the progress strip shows it. Sheets, drafts, stills and
+// scopes all write there and reuse file names, so the folder runs them one at a time.
+type Job struct {
+	ID      int64             `json:"id"`             // the page's request seq; 0 for a sheet
+	Kind    string            `json:"kind"`           // sheet, draft, still or scope
+	Name    string            `json:"name,omitempty"` // a sheet's file
+	From    int               `json:"from"`           // program frames: a draft's range [from, to), or the frame
+	To      int               `json:"to"`
+	State   string            `json:"state"`     // waiting, running, done, failed, superseded or stopped
+	Elapsed float64           `json:"elapsed_s"` // seconds it has run, as of this answer
+	Error   string            `json:"error,omitempty"`
+	Files   map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
+
+	started, ended time.Time
+}
+
+// roles names the files each kind of job registers, by the key dalcy prints them under.
+var roles = map[string]map[string]string{"sheet": {"output": "image"}, "draft": {"output": "video"},
+	"still": {"output": "image"}, "scope": {"waveform": "waveform", "vectorscope": "vectorscope"}}
+
+// view is one of a session's two viewers: "viewer" (drafts and stills) and "scope" (Check with dalcy). seq is the
+// highest request number it took; cancel stops its current job.
+type view struct {
+	seq    int64
+	cancel context.CancelFunc
+}
+
+// jobsLocked returns the session's jobs with each one's elapsed time as of now. a.mu is held.
+func (a *App) jobsLocked(s *server.Session) []Job {
+	out := []Job{}
+	for _, j := range a.jobs[s] {
+		c := *j
+		if end := c.ended; !c.started.IsZero() {
+			if end.IsZero() {
+				end = time.Now()
+			}
+			c.Elapsed = math.Round(end.Sub(c.started).Seconds()*10) / 10
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// setJob changes a job under the lock and sends the session's jobs.
+func (a *App) setJob(s *server.Session, j *Job, change func()) {
+	a.mu.Lock()
+	change()
+	jobs := a.jobsLocked(s)
+	a.mu.Unlock()
+	_ = s.Publish("jobs", jobs)
+}
+
+// runJob runs the job's dalcy command once the folder's queue is free and registers the files it wrote. It returns
+// dalcy's output when the job is done. When ctx ends first the job is "superseded" (by a newer request of its viewer)
+// or "stopped" (its session ended), and a job that ends while waiting never runs.
+func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, args ...string) ([]byte, bool) {
+	a.setJob(s, j, func() { // the strip keeps the last 12 jobs
+		j.State, a.jobs[s] = "waiting", append(a.jobs[s], j)
+		a.jobs[s] = a.jobs[s][max(len(a.jobs[s])-12, 0):]
+	})
+	end := func(state, msg string) ([]byte, bool) {
+		a.setJob(s, j, func() { j.State, j.Error, j.ended = state, msg, time.Now() })
+		return nil, false
+	}
+	stopped := func() ([]byte, bool) {
+		if s.Context().Err() != nil {
+			return end("stopped", "the session ended")
+		}
+		return end("superseded", "a newer request replaced it")
+	}
+	select {
+	case a.queue <- struct{}{}:
+		defer func() { <-a.queue }()
+	case <-ctx.Done():
+		return stopped()
+	}
+	if ctx.Err() != nil {
+		return stopped()
+	}
+	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
+	res, err := a.run.Run(ctx, sandbox.DalcyRead, a.folder, args...)
+	switch {
+	case ctx.Err() != nil:
+		return stopped()
+	case err != nil:
+		return end("failed", err.Error())
+	case res.ExitCode != 0:
+		return end("failed", diagnostic(res))
+	}
+	var out map[string]any
+	files := map[string]string{}
+	if err := json.Unmarshal(res.Stdout, &out); err != nil {
+		return end("failed", "dalcy "+j.Kind+" printed an unexpected result")
+	}
+	for key, role := range roles[j.Kind] {
+		file, _ := out[key].(string)
+		url, err := a.artifact(s, file)
+		if err != nil {
+			return end("failed", err.Error())
+		}
+		files[role] = url
+	}
+	a.setJob(s, j, func() { j.State, j.Files, j.ended = "done", files, time.Now() })
+	return res.Stdout, true
+}
+
+// artifact registers a file dalcy wrote, which must be under the folder's .dalcy/preview/.
+func (a *App) artifact(s *server.Session, file string) (string, error) {
+	rel, err := filepath.Rel(filepath.Join(a.folder, ".dalcy", "preview"), file)
+	if err != nil || !filepath.IsAbs(file) || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", errors.New("dalcy wrote a preview outside .dalcy/preview/")
+	}
+	return s.Register(filepath.Join(".dalcy", "preview", rel))
+}
+
+// viewPost takes a viewer request: a draft of the program around a frame, a still of it, or dalcy's scopes of it.
+// Each request carries a seq. A viewer starts a job only for a seq higher than any it took, and answers a lower or
+// equal one with no change, so the page can send a request again without starting it twice. A new job of a viewer
+// supersedes the one before it, which stops before the new one starts.
+func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
+	var req struct {
+		Seq      int64
+		Kind     string
+		Revision string
+		Frame    int
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || roles[req.Kind] == nil || req.Kind == "sheet" {
+		http.Error(w, "a viewer request takes seq, kind (draft, still or scope), revision and frame", 400)
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := a.projects[s]
+	if p.State != "ready" || p.revision != req.Revision {
+		http.Error(w, "the request names a revision that is not loaded", http.StatusConflict)
+		return
+	}
+	if req.Frame < 0 || req.Frame >= p.frames {
+		http.Error(w, fmt.Sprintf("frame %d is outside the program (0 to %d)", req.Frame, p.frames-1), 400)
+		return
+	}
+	name := map[bool]string{true: "scope", false: "viewer"}[req.Kind == "scope"]
+	if a.views[s] == nil {
+		a.views[s] = map[string]*view{}
+	}
+	v := a.views[s][name]
+	if v == nil {
+		v = &view{}
+		a.views[s][name] = v
+	}
+	if req.Seq <= v.seq {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	v.seq, p.Seq = req.Seq, max(p.Seq, req.Seq)
+	a.projects[s] = p
+	if v.cancel != nil {
+		v.cancel()
+	}
+	ctx, cancel := context.WithCancel(s.Context())
+	v.cancel = cancel
+	j := &Job{ID: req.Seq, Kind: req.Kind, From: req.Frame, To: req.Frame + 1}
+	args := []string{req.Kind, "--at", fmt.Sprintf("%df", req.Frame), "--json"}
+	if req.Kind == "draft" { // from one second before the frame to four after it
+		j.From, j.To = max(req.Frame-p.fps, 0), min(req.Frame+4*p.fps, p.frames)
+		args = []string{"render", "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--draft", "--json"}
+	}
+	a.work.Go(func() {
+		defer cancel()
+		a.runJob(ctx, s, j, args...)
+	})
+	w.WriteHeader(http.StatusNoContent)
+}

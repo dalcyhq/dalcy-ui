@@ -73,7 +73,9 @@ func run(ctx context.Context, arg string, open bool) error {
 	if err != nil {
 		return err
 	}
-	app, err := chat(folder, launcher, media.New(folder, launcher, web.Files))
+	pages := media.New(folder, launcher, web.Files)
+	defer pages.Wait() // no dalcy job outlives dalcy-ui
+	app, err := chat(folder, launcher, pages)
 	if err != nil {
 		return err
 	}
