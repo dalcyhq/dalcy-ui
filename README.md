@@ -41,9 +41,16 @@ each plan shows as a card that the user allows or declines. Plans are stubs: an 
 from dalcy-ui (a refused tool, a hook that ran, a failed start) show in the conversation.
 
 After each answer dalcy-ui saves the conversation (Claude's session ID, the last 200 messages and the time) to
-`$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by the user
-and outside the folder. The next dalcy-ui on that folder offers Resume or Start new and sends nothing until the user
-picks; Resume shows the saved messages and continues the conversation with `claude --resume`.
+`$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by the user.
+When that directory is the folder, inside it, inside `~/.claude` or Claude's program folder, or reaches one of them
+through a symlink or a bind mount, dalcy-ui neither saves nor resumes conversations and the drawer says why. The next
+dalcy-ui on that folder offers Resume or Start new and sends nothing until the user picks; Resume shows the saved
+messages and continues the conversation with `claude --resume`.
+
+A message keeps the chips and revision of the moment its input was opened: the "Ask about this" menu and the command
+bar close when the revision changes, and dalcy-ui refuses a message whose chips are from another revision. A send
+waits up to 10 seconds for dalcy-ui's answer and is sent again, with the same number, at most twice; the drawer
+then says whether dalcy-ui refused it or never answered.
 
 ## Run
 

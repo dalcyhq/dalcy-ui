@@ -124,6 +124,8 @@ func (c *conv) send(token, seq int64, text, revision string, chips []string, loa
 		return http.StatusConflict, "resume the saved conversation or start a new one first"
 	case revision != loaded:
 		return http.StatusConflict, "the project changed since the selection was made; the message was not sent"
+	case !madeAt(chips, loaded):
+		return http.StatusConflict, "a selection chip is from another project revision; the message was not sent"
 	case c.st.Status == "working":
 		return http.StatusConflict, "Claude is still answering"
 	case c.run == nil:
@@ -144,6 +146,17 @@ func (c *conv) send(token, seq int64, text, revision string, chips []string, loa
 	c.run.write(map[string]any{"type": "user", "session_id": "", "parent_tool_use_id": nil,
 		"message": map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": text}}}})
 	return http.StatusNoContent, ""
+}
+
+// madeAt reports whether every chip was made at revision: the page's chips end with " · rev " and its first 8
+// characters.
+func madeAt(chips []string, revision string) bool {
+	for _, ch := range chips {
+		if revision == "" || !strings.HasSuffix(ch, " · rev "+revision[:min(8, len(revision))]) {
+			return false
+		}
+	}
+	return true
 }
 
 // start launches Claude as design section 3.2 gives it, resuming the conversation when there was one.

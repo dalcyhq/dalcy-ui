@@ -6,7 +6,10 @@
 
 // dw is the drawer's state: the chat state shown, whether Claude is missing, a message being sent, the chips the user
 // removed for the next message, the one chip "Ask about this" picked, and the buttons of pending plan requests.
-const dw = { st: null, missing: false, sending: false, removed: new Set(), only: null, cards: [], rev: "" };
+// pick and bar hold what an open "Ask about this" menu and an open command bar captured. sendWait is how long a send
+// waits for dalcy-ui's answer before it is sent again, in ms.
+const dw = { st: null, missing: false, sending: false, removed: new Set(), only: null, cards: [], rev: "", pick: null,
+  bar: null, sendWait: 10000 };
 
 const chatStatus = {
   idle: "Ask Claude about this folder.",
@@ -26,7 +29,7 @@ function tag(name, cls, text) {
 // without the chips the user removed.
 function drawerChips() {
   const c = check();
-  if (dw.only || !c) return dw.only ? [dw.only] : [];
+  if (dw.only || !c) return dw.only && c && dw.only.revision === c.revision ? [dw.only] : [];
   return T.chips(T.selection(tl.st, tl.selClip, c.revision), c, tl.project.media).filter((ch) => !dw.removed.has(ch.text));
 }
 
@@ -95,28 +98,43 @@ async function chatWrite(request) {
   }
 }
 
-// sendChat sends a message with the drawer's chips and the revision they were made at. A message lost on the way, or
-// refused while the page sets itself up again, is sent again with the same number, so it starts one turn at most.
-async function sendChat(text, field) {
+// capture is what a message carries: the chips the drawer shows and the revision they were made at.
+function capture() {
   const c = check();
-  const body = { text, revision: c ? c.revision : "", chips: drawerChips().map((ch) => ch.text), seq: ids.next() };
+  return dw.only ? { revision: dw.only.revision, chips: [dw.only.text] } :
+    { revision: c ? c.revision : "", chips: drawerChips().map((ch) => ch.text) };
+}
+
+// sendChat sends text with cap, the chips and revision captured when the user opened the place they typed in; dalcy-ui
+// refuses it when the project has another revision by then. Every attempt ends: an answer, a refusal, a network error,
+// an abort, or no answer within dw.sendWait ms. A message lost on the way, refused while the page sets itself up again
+// or not answered is sent again with the same number, so it starts one turn at most. One finally sets the controls.
+async function sendChat(text, field, cap) {
+  const body = { text, ...cap, seq: ids.next() };
+  let end = "dalcy-ui did not take the message; send it again.";
   dw.sending = true;
   controls();
   try {
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 3 && !tl.stale; i++) {
       if (i) await new Promise((wake) => setTimeout(wake, 500 * i)); // time for a new token or CSRF value
-      let r;
-      try { r = await post("/api/chat/send", body); } catch (err) { note(err.message); continue; }
-      if (refused(r)) { if (tl.stale) return; continue; }
-      if (!r.ok) { note(await r.text()); return; }
-      [dw.only, field.value] = [null, ""];
-      dw.removed.clear();
-      note("");
-      return;
+      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), dw.sendWait);
+      try {
+        const r = await post("/api/chat/send", body, stop.signal);
+        if (refused(r)) continue;
+        end = r.ok ? "" : await r.text();
+        if (r.ok) [dw.only, field.value] = [null, ""];
+        if (r.ok) dw.removed.clear();
+        return;
+      } catch (err) {
+        end = !stop.signal.aborted ? err.message :
+          "dalcy-ui did not answer within " + dw.sendWait / 1000 + " s; the message may not have been sent.";
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    note("dalcy-ui did not take the message; send it again.");
   } finally {
     dw.sending = false;
+    note(tl.stale ? "" : end);
     controls();
     showDrawerChips();
   }
@@ -131,7 +149,8 @@ function askMenu(e) {
   const kind = clip ? "clip" : a !== null && b !== null && f >= Math.min(a, b) && f <= Math.max(a, b) ? "range" : "";
   if (!kind) return;
   e.preventDefault();
-  dw.pick = T.chips(T.selection(tl.st, clip, c.revision), c, tl.project.media).find((ch) => ch.kind === kind);
+  const chip = T.chips(T.selection(tl.st, clip, c.revision), c, tl.project.media).find((ch) => ch.kind === kind);
+  dw.pick = { ...chip, revision: c.revision };
   Object.assign($("ask-menu").style, { left: e.pageX + "px", top: e.pageY + "px" });
   $("ask-menu").hidden = false;
 }
@@ -140,26 +159,27 @@ function startDrawer() {
   $("drawer-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("drawer-text").value.trim();
-    if (text) sendChat(text, $("drawer-text"));
+    if (text) sendChat(text, $("drawer-text"), capture());
   });
   $("bar").addEventListener("submit", (e) => {
     e.preventDefault();
-    const text = $("bar-text").value.trim();
-    $("bar").hidden = true;
-    if (text) sendChat(text, $("bar-text"));
+    const [text, cap] = [$("bar-text").value.trim(), dw.bar];
+    [$("bar").hidden, dw.bar] = [true, null];
+    if (text && cap) sendChat(text, $("bar-text"), cap);
   });
   document.addEventListener("keydown", (e) => {
     const typing = e.target.closest?.("input, textarea, select");
     if (e.key === "Escape") $("bar").hidden = $("ask-menu").hidden = true;
     if (!((e.key === "k" || e.key === "K") && (e.ctrlKey || e.metaKey)) && (e.key !== "/" || typing)) return;
     e.preventDefault();
-    $("bar").hidden = false;
+    [$("bar").hidden, dw.bar] = [false, capture()];
     $("bar-text").focus();
   });
   $("timeline").addEventListener("contextmenu", askMenu);
   document.addEventListener("click", (e) => { if (!e.target.closest?.("#ask-menu")) $("ask-menu").hidden = true; });
   $("ask-this").addEventListener("click", () => {
-    [dw.only, $("drawer-text").value, $("ask-menu").hidden] = [dw.pick, dw.pick.kind === "clip" ?
+    if (!dw.pick) return;
+    [dw.only, dw.pick, $("drawer-text").value, $("ask-menu").hidden] = [dw.pick, null, dw.pick.kind === "clip" ?
       "What's wrong here?" : "Suggest a cut point", true];
     showDrawerChips();
     $("drawer-text").focus();
@@ -170,9 +190,10 @@ function startDrawer() {
   document.addEventListener("timeline", showDrawerChips);
   document.addEventListener("project", (e) => {
     const rev = e.detail.check ? e.detail.check.revision : "";
-    if (rev !== dw.rev && (dw.only || tl.selClip)) note("The project changed, so the chips made at the old revision " +
-      "were dropped.");
-    [dw.rev, dw.only] = [rev, null];
+    if (rev !== dw.rev && (dw.only || dw.pick || dw.bar || tl.selClip)) {
+      note("The project changed, so the chips made at the old revision were dropped.");
+    }
+    [dw.rev, dw.only, dw.pick, dw.bar, $("ask-menu").hidden, $("bar").hidden] = [rev, null, null, null, true, true];
     dw.removed.clear();
     queueMicrotask(showDrawerChips); // after the timeline has reset its selection for the new project
   });

@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"syscall"
 	"time"
+
+	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 )
 
 // keep is how many messages a saved conversation keeps, the newest.
@@ -35,10 +37,11 @@ type saved struct {
 var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 // statePath is the folder's file in the state directory: the SHA-256 of the folder path in hex, so no folder name
-// can name another file.
-func (a *App) statePath() string {
+// can name another file. It is an error when the state directory is a path Claude's sandbox shows, or inside one.
+func (a *App) statePath() (string, error) {
 	sum := sha256.Sum256([]byte(a.cfg.Folder))
-	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json")
+	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"),
+		sandbox.Outside(a.cfg.StateDir, sandbox.AgentRoots(a.cfg.Sandbox, a.cfg.Folder))
 }
 
 // offer reads the saved conversation, if any, and offers it. A file that cannot be read is not offered, and the
@@ -47,7 +50,13 @@ func (c *conv) offer() {
 	if c.app.cfg.StateDir == "" {
 		return
 	}
-	f, err := os.OpenFile(c.app.statePath(), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	path, err := c.app.statePath()
+	if err != nil {
+		c.saveFailed = true
+		c.notice("dalcy-ui does not save or resume conversations: " + err.Error())
+		return
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
@@ -60,8 +69,7 @@ func (c *conv) offer() {
 		err = fmt.Errorf("the Claude session ID %q is not one", sv.ClaudeID)
 	}
 	if err != nil {
-		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it is not offered: %v",
-			c.app.statePath(), err))
+		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it is not offered: %v", path, err))
 		return
 	}
 	c.saved = &sv
@@ -93,7 +101,12 @@ func (c *conv) save() {
 	}
 	b, _ := json.Marshal(saved{ClaudeID: c.claudeID, Time: time.Now().Format("2006-01-02 15:04"),
 		Messages: c.st.Messages[max(0, len(c.st.Messages)-keep):]}) // saved always marshals
-	err := os.MkdirAll(c.app.cfg.StateDir, 0o700)
+	path, err := c.app.statePath() // checked again once the directory exists
+	if err == nil {
+		err = os.MkdirAll(c.app.cfg.StateDir, 0o700)
+		_, err2 := c.app.statePath()
+		err = errors.Join(err, err2)
+	}
 	var f *os.File
 	if err == nil {
 		f, err = os.CreateTemp(c.app.cfg.StateDir, ".conversation-*") // mode 0600
@@ -102,7 +115,7 @@ func (c *conv) save() {
 		_, err = f.Write(b)
 		err = errors.Join(err, f.Close())
 		if err == nil {
-			err = os.Rename(f.Name(), c.app.statePath())
+			err = os.Rename(f.Name(), path)
 		}
 		if err != nil {
 			_ = os.Remove(f.Name())

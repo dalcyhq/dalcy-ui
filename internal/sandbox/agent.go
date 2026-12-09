@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // agentEtc are the /etc entries the agent sees beyond the common ones: Claude needs them to reach its service.
@@ -116,4 +117,44 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
 	return cmd, release, nil
+}
+
+// AgentRoots are the host paths the agent profile shows to Claude: the folder, Claude's program folder, ~/.claude,
+// /usr and the /etc entries.
+func AgentRoots(cfg AgentConfig, folder string) []string {
+	return append([]string{folder, filepath.Join(cfg.Home, ".local", "share", "claude"), filepath.Join(cfg.Home,
+		".claude"), "/usr"}, append(etcEntries, agentEtc...)...)
+}
+
+// Outside returns a *RefusedError when dir is one of roots or inside one. It resolves dir's deepest existing part and
+// compares it and each of its parents with the roots by device and inode, so a symlink or a bind mount of a root is
+// caught too.
+func Outside(dir string, roots []string) error {
+	ids := map[[2]uint64]string{}
+	for _, r := range roots {
+		if st, err := os.Stat(r); err == nil {
+			s := st.Sys().(*syscall.Stat_t)
+			ids[[2]uint64{uint64(s.Dev), s.Ino}] = r
+		}
+	}
+	p := filepath.Clean(dir)
+	for _, err := os.Lstat(p); err != nil && p != "/"; _, err = os.Lstat(p) {
+		p = filepath.Dir(p)
+	}
+	p, err := filepath.EvalSymlinks(p)
+	for err == nil {
+		st, err := os.Stat(p)
+		if err != nil {
+			return refuse(dir, err.Error())
+		}
+		s := st.Sys().(*syscall.Stat_t)
+		if r, ok := ids[[2]uint64{uint64(s.Dev), s.Ino}]; ok {
+			return refuse(dir, "it is "+r+" or inside it, and Claude's sandbox shows "+r)
+		}
+		if p == "/" {
+			return nil
+		}
+		p = filepath.Dir(p)
+	}
+	return refuse(dir, err.Error())
 }
