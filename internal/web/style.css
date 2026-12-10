@@ -145,8 +145,12 @@ button.refused { opacity: 0.6; font-style: italic; }
   #tabs button[aria-current="page"] { color: var(--text); font-weight: 600; box-shadow: inset 0 2px var(--text); }
   #chat-count:not(:empty) { padding: 0 6px; border-radius: 8px; background: var(--text); color: var(--bg); }
   body:has(#drawer textarea:focus) #tabs { display: none; } /* the soft keyboard is up: room for the chat */
+  /* The sheet: no drawer beside it, so it spans the width, ends above the tab bar (48 px buttons, a 1 px border and the
+     safe area), and shows only in the Media pane, so Edit and Chat stay clear. */
   #viewer[open] { inset: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto
-    max(8px, env(safe-area-inset-left)); max-height: calc(100dvh - 16px); } /* no drawer beside it to keep clear of */
+    max(8px, env(safe-area-inset-left)); max-height: calc(100dvh - var(--kb, 0px) - max(8px, env(safe-area-inset-top)) -
+    65px - env(safe-area-inset-bottom)); }
+  body:not([data-pane="media"]) #viewer[open] { display: none; }
 }
 /* narrow and short (a phone on its side): the viewer and the timeline side by side, each scrolling itself, and a one
    line header. */
