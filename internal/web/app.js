@@ -94,7 +94,9 @@ events.addEventListener("open", load);
 // sessionEnded says the session ended: dalcy-ui said so on the stream, as it does when it stops, or refused the stream.
 function sessionEnded() {
   events.close();
-  document.getElementById("status").textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+  const s = document.getElementById("status");
+  s.textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+  s.className = "ended"; // shown even in the one-line header of a phone on its side
   if (typeof tl === "object") {
     tl.ended = true;
     controls();

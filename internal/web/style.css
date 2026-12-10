@@ -98,3 +98,66 @@ button.refused { opacity: 0.6; font-style: italic; }
 .split img.after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--at)); }
 .split input { width: 100%; }
 .plan video { width: 100%; }
+#timeline { touch-action: none; } /* the timeline's own touch gestures: drag, pinch, long press */
+#drawer { overflow-y: auto; }
+#drawer-form { position: sticky; bottom: 0; background: var(--bg); padding-top: 4px; }
+#scopes canvas, #scopes img, .chip { max-width: 100%; }
+.chip { overflow-wrap: anywhere; }
+.why, #tabs { display: none; }
+
+/* Touch: the controls are at least 44×44 CSS px, inputs use 16 px text (iOS zooms into smaller), the keyboard hints
+   are hidden, and each .why line shows the reasons a title would show on hover. */
+@media (max-width: 899px), (pointer: coarse) {
+  button, input, select, textarea, summary { min-height: 44px; }
+  button, summary, input[type="range"] { min-width: 44px; }
+  input, select, textarea, #drawer-form textarea, #bar input { font-size: 16px; }
+  .chip { display: inline-flex; align-items: center; }
+  .chip button { min-height: 44px; }
+  .keys { display: none; }
+  .why:not(:empty) { display: block; margin: 4px 0; }
+}
+
+/* narrow: up to 899 px wide, one pane at a time (body[data-pane]): media, edit (the viewer above the timeline) or chat
+   (the drawer), switched by the tab bar. The document never scrolls; a pane scrolls inside itself. */
+@media (max-width: 899px) {
+  body { display: flex; flex-direction: column; height: calc(100dvh - var(--kb, 0px)); overflow: hidden; }
+  header { padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 4px
+    max(16px, env(safe-area-inset-left)); }
+  h1 { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  main, #drawer { flex: 1; min-height: 0; overflow-y: auto; }
+  main { display: flex; flex-direction: column; padding: 8px max(16px, env(safe-area-inset-right)) 8px
+    max(16px, env(safe-area-inset-left)); }
+  #viewer-box { order: -1; margin-bottom: 8px; }
+  #edit { margin-bottom: 8px; }
+  #timeline-box { display: flex; flex-direction: column; } /* the canvas first, next to the picture */
+  #timeline { order: -1; margin-bottom: 6px; }
+  #drawer { position: static; height: auto; border-left: 0; padding: 8px max(16px, env(safe-area-inset-right)) 0
+    max(16px, env(safe-area-inset-left)); }
+  #drawer-log { flex: 1 0 auto; overflow: visible; }
+  #drawer-form { display: flex; gap: 6px; align-items: flex-end; padding-bottom: 6px; }
+  #drawer-form textarea { flex: 1; height: 64px; }
+  #plans { max-height: none; overflow: visible; }
+  body[data-pane="media"] #edit, body[data-pane="media"] #viewer-box, body[data-pane="media"] #drawer,
+  body[data-pane="edit"] #files, body[data-pane="edit"] #drawer, body[data-pane="chat"] main { display: none; }
+  #tabs { display: flex; border-top: 1px solid var(--line); background: var(--card);
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #tabs button { flex: 1; min-height: 48px; font: inherit; background: none; border: 0; color: var(--muted); }
+  #tabs button[aria-current="page"] { color: var(--text); font-weight: 600; box-shadow: inset 0 2px var(--text); }
+  #chat-count:not(:empty) { padding: 0 6px; border-radius: 8px; background: var(--text); color: var(--bg); }
+  body:has(#drawer textarea:focus) #tabs { display: none; } /* the soft keyboard is up: room for the chat */
+  /* The sheet: no drawer beside it, so it spans the width, ends above the tab bar (48 px buttons, a 1 px border and the
+     safe area), and shows only in the Media pane, so Edit and Chat stay clear. */
+  #viewer[open] { inset: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto
+    max(8px, env(safe-area-inset-left)); max-height: calc(100dvh - var(--kb, 0px) - max(8px, env(safe-area-inset-top)) -
+    65px - env(safe-area-inset-bottom)); }
+  body:not([data-pane="media"]) #viewer[open] { display: none; }
+}
+/* narrow and short (a phone on its side): the viewer and the timeline side by side, each scrolling itself, and a one
+   line header. */
+@media (max-width: 899px) and (max-height: 500px) {
+  #status:not(.ended) { display: none; }
+  #drawer-form textarea { height: 44px; }
+  body[data-pane="edit"] main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr);
+    gap: 8px; overflow: hidden; }
+  body[data-pane="edit"] #viewer-box, body[data-pane="edit"] #edit { min-height: 0; overflow-y: auto; margin: 0; }
+}

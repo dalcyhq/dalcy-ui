@@ -21,7 +21,7 @@ function showPlans(list) {
   if (!list || list.rev <= pl.rev) return;
   [pl.cards, pl.rev, pl.buttons] = [list.cards, list.rev, []];
   $("plans").replaceChildren(...pl.cards.map((c) => {
-    const li = tag("li", "card plan " + c.state);
+    const li = tag("li", "card plan why-scope " + c.state);
     li.append(tag("h2", "", c.name + (c.origin === "agent" ? " · from Claude" : "")),
       tag("p", "note", planStates[c.state] + (c.note ? " " + c.note : "")));
     const steps = tag("ol", "steps");
@@ -34,6 +34,7 @@ function showPlans(list) {
     li.append(steps, diff);
     if (c.before && c.after) li.append(split(c));
     if (c.draft) li.append(Object.assign(tag("video"), { src: c.draft, controls: true, muted: true }));
+    li.append(tag("p", "why note-line"));
     for (const [action, text] of [["plan-apply", "Apply"], ["plan-draft", "Draft"], ["plan-preview", "Preview again"],
       ["plan-discard", "Discard"], ["plan-rebuild", "Rebuild"]]) {
       if (action === "plan-rebuild" && !(c.state === "stale" && c.origin === "agent")) continue;

@@ -9,6 +9,7 @@
 // pending plan requests, the revision the chips were last shown for, and whether New conversation waits for its
 // confirm (asked while Claude answers). A message being sent is tl.link "sending".
 const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "", confirm: false };
+const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 
 const chatStatus = {
   idle: "Ask Claude about this folder.",
@@ -61,6 +62,9 @@ function mayShow(st) { return !!st && (!dw.st || st.rev > dw.st.rev) && !tl.stal
 
 function showChat(st) {
   if (!mayShow(st)) return;
+  // The log, or in the Chat pane the whole pane, follows the newest message only while it is scrolled to the end, so
+  // a user who scrolled up to read keeps their place while Claude answers.
+  const follow = [$("drawer-log"), $("drawer")].filter((e) => e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
   dw.st = st;
   $("drawer-status").textContent = chatStatus[st.lost ? "lost" : st.status] || st.status;
   $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by Claude but not shown here." : "";
@@ -73,8 +77,9 @@ function showChat(st) {
   }));
   dw.cards = [];
   $("drawer-requests").replaceChildren(...st.requests.map((q) => {
-    const li = tag("li", "card " + q.state);
-    li.append(tag("h2", "", "Claude proposes a plan"), tag("pre", "", JSON.stringify(q.input, null, 2)));
+    const li = tag("li", "card why-scope " + q.state);
+    li.append(tag("h2", "", "Claude proposes a plan"), tag("pre", "", JSON.stringify(q.input, null, 2)),
+      tag("p", "why note-line"));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
       const b = tag("button", "", allow ? "Allow" : "Decline");
@@ -85,8 +90,8 @@ function showChat(st) {
     }
     return li;
   }));
-  $("drawer-log").scrollTop = 1e9;
-  controls();
+  controls(); // first: it fills the drawer's reason lines, which the scroll must include
+  for (const e of follow) e.scrollTop = 1e9;
 }
 
 async function loadChat() {
@@ -165,8 +170,10 @@ function askMenu(e) {
   e.preventDefault();
   if (clip) [tl.selClip, dw.pick] = [clip, kind];
   if (clip) update(); else dw.pick = kind;
-  Object.assign($("ask-menu").style, { left: e.pageX + "px", top: e.pageY + "px" });
-  $("ask-menu").hidden = false;
+  const menu = $("ask-menu");
+  menu.hidden = false; // shown first, so its width keeps it inside the viewport
+  Object.assign(menu.style, { left: Math.max(0, Math.min(e.pageX, innerWidth - menu.offsetWidth)) + "px",
+    top: e.pageY + "px" });
 }
 
 // sendFrom sends the text of field, the drawer's or the command bar's, which closes once it sends.
@@ -180,6 +187,7 @@ function sendFrom(field) {
 function openBar() {
   $("bar").hidden = false;
   $("bar-text").focus();
+  controls(); // its field's reason, if any, now shows in the viewer's why line
 }
 
 // askThis keeps the one chip the menu offered and starts the question in the drawer.
@@ -187,11 +195,22 @@ function askThis() {
   if (!dw.pick) return;
   [dw.only, dw.pick, $("drawer-text").value, $("ask-menu").hidden] = [dw.pick, "", dw.pick === "clip" ?
     "What's wrong here?" : "Suggest a cut point", true];
+  showPane("chat");
   showDrawerChips();
   $("drawer-text").focus();
 }
 
+// keyboardInset sets --kb to the height of a soft keyboard that covers the page without shrinking it (Safari on iOS),
+// so the narrow layout ends above it. Chrome on Android shrinks the page itself (interactive-widget=resizes-content),
+// and a pinch zoom is not a keyboard.
+function keyboardInset() {
+  const v = window.visualViewport;
+  const kb = v && v.scale < 1.01 ? Math.max(0, Math.round(innerHeight - v.height - v.offsetTop)) : 0;
+  document.documentElement.style.setProperty("--kb", kb + "px");
+}
+
 function startDrawer() {
+  window.visualViewport?.addEventListener("resize", keyboardInset);
   $("timeline").addEventListener("contextmenu", askMenu);
   document.addEventListener("click", (e) => { if (!e.target.closest?.("#ask-menu")) $("ask-menu").hidden = true; });
   document.addEventListener("timeline", showDrawerChips);

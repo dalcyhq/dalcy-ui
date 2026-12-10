@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>dalcy-ui</title>
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
@@ -11,16 +11,17 @@
 <script src="/drawer.js" defer></script>
 <script src="/plans.js" defer></script>
 </head>
-<body>
+<body data-pane="edit">
 <header>
   <h1>dalcy-ui <span id="folder"></span></h1>
   <p id="status">Opening the folder…</p>
   <p id="stale" class="note-line" role="alert"></p>
 </header>
 <main>
-  <section id="edit" aria-label="Timeline">
+  <section id="edit" class="why-scope" aria-label="Timeline">
     <h2>Timeline <span class="label">before cuts</span> <span id="timeline-facts" class="facts-line"></span></h2>
     <p id="timeline-status" class="note-line"></p>
+    <p class="why note-line" role="status"></p>
     <button id="new-edit" type="button">New edit</button>
     <div id="timeline-box">
       <div class="tools">
@@ -28,8 +29,15 @@
         <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
         <button id="zoom-fit" type="button">Fit</button>
         <span id="zoom-level" class="facts-line"></span>
-        <span class="facts-line">Space play · J K L shuttle · ← → one frame · I O marks · B cut · Delete clip ·
+        <span class="facts-line keys">Space play · J K L shuttle · ← → one frame · I O marks · B cut · Delete clip ·
           Ctrl+wheel zoom</span>
+      </div>
+      <div class="tools">
+        <button id="transport-back" type="button" aria-label="One frame back">◀ 1</button>
+        <button id="transport-play" type="button">Play</button>
+        <button id="transport-next" type="button" aria-label="One frame forward">1 ▶</button>
+        <button id="mark-in" type="button">In</button>
+        <button id="mark-out" type="button">Out</button>
       </div>
       <canvas id="timeline"></canvas>
       <ul id="chips" aria-label="Selection"></ul>
@@ -50,7 +58,7 @@
       <p id="selection-status" class="note-line" role="status"></p>
     </div>
   </section>
-  <section id="viewer-box" aria-label="Viewer">
+  <section id="viewer-box" class="why-scope" aria-label="Viewer">
     <form id="bar" hidden><ul id="bar-chips" aria-label="The message carries"></ul>
       <input id="bar-text" placeholder="Ask Claude about the selection (Enter sends, Esc closes)" autocomplete="off"></form>
     <div class="tools">
@@ -59,6 +67,7 @@
       <button id="scopes-toggle" type="button">Scopes</button>
       <span id="viewer-label" class="facts-line" role="status"></span>
     </div>
+    <p class="why note-line" role="status"></p>
     <video id="viewer-video" muted playsinline preload="auto"></video>
     <img id="viewer-still" alt="Still from dalcy" hidden>
     <div id="scopes" hidden>
@@ -77,7 +86,7 @@
   </section>
   <ul id="files"></ul>
 </main>
-<aside id="drawer" aria-label="Claude">
+<aside id="drawer" class="why-scope" aria-label="Claude">
   <h2>Claude</h2>
   <p id="drawer-status" class="facts-line">Connecting…</p>
   <p class="facts-line"><button id="new-conversation" type="button">New conversation</button>
@@ -88,12 +97,18 @@
   <ul id="plans" aria-label="Plans"></ul>
   <p id="drawer-note" class="note-line" role="status"></p>
   <p id="drawer-why" class="note-line" role="status"></p>
+  <p class="why note-line" role="status"></p>
   <ul id="drawer-chips" aria-label="The next message carries"></ul>
   <form id="drawer-form">
     <textarea id="drawer-text" rows="3" placeholder="Ask Claude (Ctrl-K or / from anywhere)"></textarea>
     <button id="drawer-send" type="submit">Send</button>
   </form>
 </aside>
+<nav id="tabs" aria-label="Panes">
+  <button type="button" data-action="pane" data-pane="media">Media</button>
+  <button type="button" data-action="pane" data-pane="edit" aria-current="page">Edit</button>
+  <button type="button" data-action="pane" data-pane="chat">Chat <span id="chat-count"></span></button>
+</nav>
 <div id="ask-menu" hidden><button id="ask-this" type="button">Ask about this</button></div>
 <dialog id="viewer">
   <form method="dialog"><button type="submit" aria-label="Close">×</button></form>
