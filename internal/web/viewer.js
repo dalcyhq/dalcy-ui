@@ -306,13 +306,18 @@ function follow() {
   update();
 }
 
-// showJobs fills the strip, newest first; a running job has a moving bar, since dalcy reports no progress. times
+// showJobs fills the activity list, newest first; a running job has a moving bar, since dalcy reports no progress. times
 // only updates the texts, so the bars keep moving.
 function showJobs(times) {
   const c = check(), list = $("jobs");
   const fps = c ? c.fps : 24, now = performance.now();
   const jobs = vw.jobs.slice().reverse();
   if (!times) {
+    $("activity").hidden = !jobs.length;
+    $("job-status").textContent = ["waiting", "running", "failed"].flatMap((state) => {
+      const count = jobs.filter((j) => j.state === state).length;
+      return count ? [count + " " + state] : [];
+    }).join(" · ");
     list.replaceChildren(...jobs.map((j) => {
       const li = document.createElement("li");
       li.className = "job " + j.state;

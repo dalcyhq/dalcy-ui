@@ -98,6 +98,7 @@ function userPlans() {
 function makePlan(action) {
   const u = userPlans()[action], c = check();
   if (!u || u.why || !c) return;
+  $("edit-tools").close();
   planWrite("", { name: u.name, revision: c.revision, frame: program() || 0, ops: u.ops });
 }
 
