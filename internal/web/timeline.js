@@ -562,11 +562,12 @@ function controls() {
   const video = typeof vw === "object" && vw.shown && vw.shown.mode !== "still" ? "" : "No video is in the viewer.";
   const why = {
     "new-edit": ask || (tl.busy ? "dalcy init is running." : !p ? loading : p.state !== "none" ?
-      "The folder already has a project." : ""),
+      "The folder already has a project." : typeof im === "object" && im.busy ? "Files are being added." : ""),
     "zoom-out": noProject, "zoom-in": noProject, "zoom-fit": noProject, "scopes-toggle": noProject,
     "viewer-play": noProject || video, "draft-here": ask || noProject, "scope-check": ask || noProject,
     "transport-back": noProject, "transport-play": noProject, "transport-next": noProject, "mark-in": noProject,
     "mark-out": noProject,
+    "import-files": ask || (typeof im === "object" && im.busy ? "Files are being added." : ""),
   };
   // The drawer: Claude must be installed and its chat loaded, and a conversation Claude could not resume replaced by a
   // new one. The reason a message cannot go is shown in the drawer, not only as a title.
@@ -747,6 +748,26 @@ async function post(path, body, signal) {
       headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf },
     });
     if (n === 2 || !refused(r) || tl.stale) return r; // a later page took over: never sent again
+  }
+}
+
+// upload is post for a file: it sends the file itself as the body, with the token in the query, and reports the
+// share sent so far to shown. It renews and resends as post does. The answer has ok, status, text and headers.
+async function upload(file, shown) {
+  for (let n = 0; ; n++) {
+    const token = tl.csrf && tl.token ? tl.token : await renew();
+    const r = await new Promise((done, fail) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", "/api/upload?name=" + encodeURIComponent(file.name) + "&token=" + token);
+      x.setRequestHeader("Content-Type", "application/octet-stream");
+      x.setRequestHeader("X-Dalcy-CSRF", tl.csrf);
+      x.upload.onprogress = (e) => { if (e.lengthComputable) shown(Math.floor(100 * e.loaded / e.total) + "%"); };
+      x.onload = () => done({ ok: x.status === 200, status: x.status, text: x.responseText,
+        headers: { get: (h) => x.getResponseHeader(h) } });
+      x.onerror = () => fail(new Error("the connection to dalcy-ui broke"));
+      x.send(file);
+    });
+    if (n === 2 || !refused(r) || tl.stale) return r;
   }
 }
 
