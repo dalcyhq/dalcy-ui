@@ -179,6 +179,9 @@ tool list than that, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude wi
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
 
+Uploading to YouTube needs a Google Cloud project and OAuth client, made once.
+[docs/youtube-setup.md](docs/youtube-setup.md) gives the steps.
+
 ## Requirements
 
 Linux or WSL, Go 1.26, `dalcy`, FFmpeg 9.1 or newer with `ffprobe` beside `ffmpeg`, and bubblewrap (`bwrap`) with
