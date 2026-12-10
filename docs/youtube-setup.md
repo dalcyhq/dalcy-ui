@@ -12,8 +12,9 @@ https://box.example.ts.net/oauth/youtube/callback
 ```
 
 Replace `box.example.ts.net` with your machine's name, the host that `tailscale serve` answers on, here and in every
-step below. Google accepts a redirect URI only when it uses `https` (only `localhost` may use `http`), its host is a
-name and not an IP address, and the name ends in a suffix on the public suffix list. The URI dalcy-ui sends must match
+step below. Google accepts a redirect URI only when it uses `https` (only `localhost` or a loopback IP address may use
+`http`), its host is a name and not an IP address (a loopback IP address is the one exception), and the name ends in a
+suffix on the public suffix list. The URI dalcy-ui sends must match
 the registered one exactly, including the trailing `/` or its absence.
 
 ## Pick the audience
@@ -73,8 +74,9 @@ stops working at the same time. dalcy-ui then has to sign in again, and Google s
 day: its sign-in, the "unverified app" warning when it applies (it also tells you that you are a test user), and the
 request to allow uploads.
 
-Clicking Publish app on the Audience page moves the project to In production. It still shows the unverified-app
-warning, and Google's pages do not say whether the 7-day expiry ends. Personal mode has no 7-day expiry.
+Clicking Publish app on the Audience page moves the project to In production. The 7-day expiry applies to sign-ins
+made while the project is in Testing, so sign in again after publishing to get one without it. Until Google verifies
+the app for the YouTube scope, sign-in can still show the unverified-app warning. Personal mode has no 7-day expiry.
 
 ## Keep the client file
 
@@ -90,21 +92,24 @@ On WSL a browser on Windows saves the file to the Windows Downloads folder, whic
 Downloads` in Linux. Delete the downloaded copy after the `install` above.
 
 When you lose the secret, open the client on the Clients page and click Add Secret. Google shows the new secret once;
-put it in the client file in place of the old one. A client holds at most two secrets.
+put it in the client file in place of the old one. Once dalcy-ui uses the new secret, disable the lost one on the same
+page. A client holds at most two secrets: when it already has two, disable and delete one before you add another.
 
 ## Daily upload quota
 
-Each project can upload 100 videos a day. Uploads use their own quota, at 1 unit each, apart from the 10,000 units a
-day that the other YouTube Data API calls share. The count resets at midnight Pacific Time. The Quotas page in the
-console (<https://console.cloud.google.com/iam-admin/quotas>) shows what the project has used. More quota needs
-Google's YouTube API Services Audit and Quota Extension Form.
+By default each project can make 100 upload calls (`videos.insert`) a day, at 1 unit each. Uploads have this quota of
+their own, `search.list` has another 100 calls a day, and the other YouTube Data API calls share 10,000 units a day.
+The counts reset at midnight Pacific Time. The Quotas page in the console
+(<https://console.cloud.google.com/iam-admin/quotas>) shows what the project has used. More quota needs Google's
+YouTube API Services Audit and Quota Extension Form.
 
-Uploads from a project that Google has not audited can be public, unlisted or private.
+A project that Google has not audited can upload public, unlisted or private videos within the default quota.
 
 ## When Google refuses the redirect URI
 
-Google can refuse the redirect URI when you save the client, or answer `redirect_uri_mismatch` at sign-in. A changed
-redirect URI can take from 5 minutes to a few hours to start working, so wait before you decide that Google refuses it.
+Google can refuse the redirect URI when you save the client. When it saves the client, a new or changed redirect URI
+can take from 5 minutes to a few hours to start working, and until then sign-in answers `redirect_uri_mismatch`. Wait
+that long before you decide that Google refuses it.
 
 When Google keeps refusing it, report it to the dalcy-ui maintainers: dalcy-ui then has to sign in with a code typed
 at google.com/device instead (Google's device flow), and needs a different client:
