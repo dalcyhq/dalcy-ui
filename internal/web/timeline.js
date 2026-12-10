@@ -479,10 +479,12 @@ function input(e) {
     if (a && !(el || $(a.control || "") || {}).disabled && (!a.when || a.when())) a.run(el, e);
   };
   if (tl.link !== "failed") return run();
+  const pending = tl.renewal;
   move("retry");
   if (a?.local) run();
   const then = a?.local ? () => {} : run;
-  if (!tl.csrf || !tl.project || !tl.token) renew().then(then, () => {});
+  // A failed send may leave its last renewal pending. If that renewal fails too, this click gets a fresh attempt.
+  if (!tl.csrf || !tl.project || !tl.token) (pending ? pending.catch(() => renew()) : renew()).then(then, () => {});
   else then();
 }
 
