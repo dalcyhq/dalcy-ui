@@ -232,7 +232,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		defer rec.close()
 	}
 	if j.Kind == "final" && !a.holds(j.Revision) {
-		return end("failed", "the project changed after dalcy-ui checked it; render again once it is loaded")
+		return a.changed(s, end, "after dalcy-ui checked it")
 	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
 	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, dst, dir, args...)
@@ -244,7 +244,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	case res.ExitCode != 0:
 		return end("failed", diagnostic(res))
 	case j.Kind == "final" && !a.holds(j.Revision):
-		return end("failed", "the project changed while dalcy rendered it; render again once it is loaded")
+		return a.changed(s, end, "while dalcy rendered it")
 	}
 	var out map[string]any
 	files := map[string]string{}
@@ -276,6 +276,15 @@ func (a *App) holds(revision string) bool {
 	err := a.inRoot(func(r *os.Root) (err error) { b, err = r.ReadFile(projectFile); return err })
 	sum := sha256.Sum256(b)
 	return err == nil && hex.EncodeToString(sum[:]) == revision
+}
+
+// changed ends a final whose project changed (when says when) as failed, and checks the project again, so the page
+// loads the new revision and Render video renders it.
+func (a *App) changed(s *server.Session, end func(string, string) ([]byte, record, bool), when string) ([]byte,
+	record, bool) {
+	a.work.Go(func() { a.load(s) })
+	return end("failed", "the project changed "+when+"; dalcy-ui is checking it again, then Render video "+
+		"renders the new one")
 }
 
 // artifact registers a file dalcy wrote, which must be under out, the folder dalcy writes to, where the job's own
