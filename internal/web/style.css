@@ -145,6 +145,8 @@ button.refused { opacity: 0.6; font-style: italic; }
   #tabs button[aria-current="page"] { color: var(--text); font-weight: 600; box-shadow: inset 0 2px var(--text); }
   #chat-count:not(:empty) { padding: 0 6px; border-radius: 8px; background: var(--text); color: var(--bg); }
   body:has(#drawer textarea:focus) #tabs { display: none; } /* the soft keyboard is up: room for the chat */
+  #viewer[open] { inset: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto
+    max(8px, env(safe-area-inset-left)); max-height: calc(100dvh - 16px); } /* no drawer beside it to keep clear of */
 }
 /* narrow and short (a phone on its side): the viewer and the timeline side by side, each scrolling itself, and a one
    line header. */

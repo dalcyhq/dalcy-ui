@@ -90,8 +90,8 @@ function showChat(st) {
     }
     return li;
   }));
+  controls(); // first: it fills the drawer's reason lines, which the scroll must include
   for (const e of follow) e.scrollTop = 1e9;
-  controls();
 }
 
 async function loadChat() {
