@@ -209,6 +209,7 @@ button.refused { opacity: 0.6; font-style: italic; }
    line header. */
 @media (max-width: 899px) and (max-height: 500px) {
   #status:not(.ended) { display: none; }
+  #media .thumb img { height: clamp(44px, 28dvh, 128px); object-fit: contain; }
   #drawer-form textarea { height: 44px; }
   body[data-pane="edit"] main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr);
     gap: 8px; overflow: hidden; }
