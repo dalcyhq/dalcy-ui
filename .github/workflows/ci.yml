@@ -48,7 +48,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: go build ./...
       # The web tests start Chrome; they run after the rest, apart from the sandbox tests' hundreds of bubblewrap runs.
-      # Beside them, Chrome's start can wait on the kernel past the tests' 10 s limit.
+      # Beside them, Chrome's start has waited on the kernel for over 10 s.
       - run: go test -race -timeout 15m $(go list ./... | grep -v '/internal/web$')
       - run: go test -race -timeout 15m ./internal/web
 
