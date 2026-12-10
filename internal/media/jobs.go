@@ -147,17 +147,27 @@ func (a *App) setJob(s *server.Session, j *Job, change func()) {
 	_ = s.Publish("jobs", jobs)
 }
 
+// registerJobLocked adds a waiting job to the session's recent jobs. a.mu is held.
+func (a *App) registerJobLocked(s *server.Session, j *Job) {
+	j.State, j.dir = "waiting", a.jobDir(s)
+	a.jobs[s] = append(a.jobs[s], j)
+	a.jobs[s] = a.jobs[s][max(len(a.jobs[s])-12, 0):]
+	a.jobRev[s]++
+}
+
 // runJob runs the job's dalcy command once the folder's queue is free and registers the files it wrote under out
 // ("" for .dalcy/preview/). It returns dalcy's output when the job is done. When ctx ends first the job is
 // "superseded" (by a newer request of its viewer) or "stopped" (its session ended), and a job that ends while waiting
 // never runs. A plan's preview (out set) runs under the read-set recorder and returns its record; a preview whose read
 // set is not known is "discarded".
 func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string, args ...string) ([]byte, record, bool) {
-	a.setJob(s, j, func() { // the strip keeps the last 12 jobs
-		j.State, a.jobs[s] = "waiting", append(a.jobs[s], j)
-		a.jobs[s] = a.jobs[s][max(len(a.jobs[s])-12, 0):]
-		j.dir = a.jobDir(s)
-	})
+	a.mu.Lock()
+	if j.dir == "" {
+		a.registerJobLocked(s, j)
+	}
+	jobs := a.jobsLocked(s)
+	a.mu.Unlock()
+	_ = s.Publish("jobs", jobs)
 	end := func(state, msg string) ([]byte, record, bool) {
 		a.setJob(s, j, func() { j.State, j.Error, j.ended = state, msg, time.Now() })
 		_ = a.remove(j.dir) // nothing shows a job that is not done
@@ -311,6 +321,8 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		j.From, j.To = max(req.Frame-p.fps, 0), min(req.Frame+4*p.fps, p.frames)
 		args = []string{"render", "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--draft", "--json"}
 	}
+	// A GET after this request's 204 must see the job even before the worker starts.
+	a.registerJobLocked(s, j)
 	a.work.Go(func() { // the newest request's job replaces the one of its kind before it
 		defer cancel()
 		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {
