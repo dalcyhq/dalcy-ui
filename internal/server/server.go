@@ -96,7 +96,13 @@ type instance struct {
 	mu       sync.Mutex
 	used     bool
 	sessions map[string]*Session
-	logins   map[string]*Session // the session of each Tailscale login
+	logins   map[string]*login // the session of each Tailscale login
+}
+
+// login is a Tailscale login's session; ready closes once the app started it.
+type login struct {
+	ss    *Session
+	ready chan struct{}
 }
 
 func randHex(n int) string {
@@ -121,7 +127,7 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
-		sessions: map[string]*Session{}, users: map[string]struct{}{}, logins: map[string]*Session{},
+		sessions: map[string]*Session{}, users: map[string]struct{}{}, logins: map[string]*login{},
 		served: map[string]struct{}{}}
 	for _, u := range s.listen.TailscaleUsers {
 		in.users[u] = struct{}{}
@@ -333,34 +339,38 @@ func (in *instance) launch(w http.ResponseWriter, r *http.Request) {
 }
 
 // identity signs in a request that tailscale serve proxied for a login on the --tailscale-user list (tailscaleLogin):
-// it gives the request that login's session, started on first use, and its cookie.
+// it gives the request that login's session, started on first use, and its cookie. Every request of the login waits
+// until the app started the session.
 func (in *instance) identity(w http.ResponseWriter, r *http.Request) *Session {
-	login := in.tailscaleLogin(r)
-	if login == "" {
+	name := in.tailscaleLogin(r)
+	if name == "" {
 		return nil
 	}
 	in.mu.Lock()
-	ss, started := in.logins[login], false
-	if ss == nil {
-		ss, started = newSession(in.base, in.root), true
-		ss.addr, in.sessions[ss.id], in.logins[login] = in.dial, ss, ss
+	l := in.logins[name]
+	if l == nil {
+		l = &login{ss: newSession(in.base, in.root), ready: make(chan struct{})}
+		l.ss.addr, in.logins[name] = in.dial, l
+		in.mu.Unlock()
+		in.app.StartSession(l.ss)
+		in.mu.Lock()
+		in.sessions[l.ss.id] = l.ss // reachable by its cookie only once started
+		close(l.ready)
 	}
 	in.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: in.cookie, Value: ss.id, Path: "/", HttpOnly: true,
+	<-l.ready
+	http.SetCookie(w, &http.Cookie{Name: in.cookie, Value: l.ss.id, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode})
-	if started {
-		in.app.StartSession(ss)
-	}
-	return ss
+	return l.ss
 }
 
 // end forgets the session and cancels its context, which stops its event streams and jobs.
 func (in *instance) end(ss *Session) {
 	in.mu.Lock()
 	delete(in.sessions, ss.id)
-	for login, s := range in.logins {
-		if s == ss {
-			delete(in.logins, login)
+	for name, l := range in.logins {
+		if l.ss == ss {
+			delete(in.logins, name)
 		}
 	}
 	in.mu.Unlock()
