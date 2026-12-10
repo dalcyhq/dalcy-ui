@@ -64,7 +64,7 @@ function card(f) {
 function openSheet(f) {
   document.getElementById("viewer-title").textContent = f.name;
   document.getElementById("viewer-img").src = f.sheet;
-  document.getElementById("viewer").showModal();
+  document.getElementById("viewer").show(); // not modal: the drawer and the command bar stay usable
 }
 
 let rev = 0;
@@ -91,9 +91,15 @@ async function load() {
 const events = new EventSource("/api/events?page=media");
 events.addEventListener("media", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
-events.addEventListener("error", () => {
-  if (events.readyState === EventSource.CLOSED) {
-    document.getElementById("status").textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+// sessionEnded says the session ended: dalcy-ui said so on the stream, as it does when it stops, or refused the stream.
+function sessionEnded() {
+  events.close();
+  document.getElementById("status").textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+  if (typeof tl === "object") {
+    tl.ended = true;
+    controls();
   }
-});
+}
+events.addEventListener("ended", sessionEnded);
+events.addEventListener("error", () => { if (events.readyState === EventSource.CLOSED) sessionEnded(); });
 load();

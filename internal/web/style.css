@@ -31,6 +31,8 @@ main { padding: 8px 24px 24px; }
 dialog { max-width: min(96vw, 1400px); border: 1px solid var(--line); border-radius: 8px; background: var(--card);
   color: var(--text); padding: 12px 16px 16px; }
 dialog::backdrop { background: rgb(0 0 0 / 60%); }
+#viewer[open] { position: fixed; inset: 16px 400px auto 16px; z-index: 20; width: auto; max-width: none; margin: 0;
+  max-height: calc(100vh - 64px); overflow: auto; box-shadow: 0 8px 32px rgb(0 0 0 / 40%); } /* clear of the drawer */
 dialog h2 { margin: 0 0 8px; font-size: 16px; }
 dialog img { max-width: 100%; display: block; }
 dialog form { float: right; }

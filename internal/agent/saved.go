@@ -12,25 +12,26 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 )
 
-// keep is how many messages a saved conversation keeps, the newest.
-const keep = 200
+// The conversation keeps at most keep messages and keepBytes of message text, the newest; State.Hidden counts the
+// older ones. Claude keeps them in its own session.
+const keep, keepBytes = 200, 256 << 10
 
-// Offer is a saved conversation that a new dalcy-ui offers to resume, with the time it was saved.
-type Offer struct {
-	Time     string `json:"time"`
-	Messages int    `json:"messages"`
-}
+// cutLine starts a newest message longer than keepBytes, of which only the end is kept.
+const cutLine = "[The start of this message is kept by Claude but not shown here.]\n"
 
 // saved is the file that keeps the conversation for a later dalcy-ui on the same folder.
 type saved struct {
 	ClaudeID string    `json:"claude_id"`
 	Time     string    `json:"time"`
+	Hidden   int       `json:"hidden"`
 	Messages []Message `json:"messages"`
 }
 
@@ -50,20 +51,22 @@ func (a *App) statePath() (string, error) {
 	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"), err
 }
 
-// offer reads the saved conversation, if any, and offers it. A file that cannot be read is not offered, and the
-// drawer says why.
-func (c *conv) offer() {
+// load reads the saved conversation, if any, and continues it: the next message resumes its Claude session. A file
+// that cannot be read, or a path dalcy-ui cannot look at, is not loaded, and the drawer says why; it is not replaced
+// either, so no message goes until the user starts a New conversation. Only a path known to be absent starts fresh.
+// The drawer shows the saved messages as they were capped, with nothing added after them.
+func (c *conv) load() {
 	if c.app.cfg.StateDir == "" {
 		return
 	}
 	path, err := c.app.statePath()
 	if err != nil {
-		c.saveFailed = true
+		c.saveFailed, c.noSave = true, true
 		c.notice("dalcy-ui does not save or resume conversations: " + err.Error())
 		return
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) { // ENOTDIR: a parent is a file
 		return
 	}
 	var sv saved
@@ -75,38 +78,92 @@ func (c *conv) offer() {
 		err = fmt.Errorf("the Claude session ID %q is not one", sv.ClaudeID)
 	}
 	if err != nil {
-		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it is not offered: %v", path, err))
+		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it was not continued: %v. Start a New "+
+			"conversation to go on.", path, err))
+		c.st.Lost = true
 		return
 	}
-	c.saved = &sv
-	c.st.Resume = &Offer{Time: sv.Time, Messages: len(sv.Messages)}
+	c.claudeID, c.st.Hidden, c.st.Messages = sv.ClaudeID, sv.Hidden, sv.Messages
+	if c.st.Messages == nil {
+		c.st.Messages = []Message{}
+	}
+	c.trim()
 }
 
-// pick resumes the offered conversation, or drops the offer and starts a new one with the next message.
-func (c *conv) pick(resume bool) (int, string) {
+// trim drops the oldest messages past keep or keepBytes and counts them in Hidden. A newest message longer than
+// keepBytes keeps only its end, after cutLine.
+func (c *conv) trim() {
+	m := c.st.Messages
+	if n := len(m); n > 0 && len(m[n-1].Text) > keepBytes {
+		t := m[n-1].Text[len(m[n-1].Text)-keepBytes+len(cutLine):]
+		for len(t) > 0 && !utf8.RuneStart(t[0]) {
+			t = t[1:]
+		}
+		m[n-1].Text = cutLine + t
+	}
+	i, size := len(m), 0
+	for ; i > 0 && len(m)-i < keep; i-- {
+		if size += len(m[i-1].Text); size > keepBytes {
+			break
+		}
+	}
+	if i > 0 {
+		c.st.Hidden += i
+		c.st.Messages = slices.Clone(m[i:])
+	}
+}
+
+// clear starts a new conversation, the only way to drop the Claude session: the saved file goes first, then Claude
+// stops and the messages go. While Claude answers, it clears only when the page confirmed. It returns the HTTP status
+// for the page and, when it refused, the reason.
+func (c *conv) clear(confirmed bool) (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.st.Resume == nil {
-		return http.StatusConflict, "there is no saved conversation to resume"
+	switch {
+	case c.ended:
+		return http.StatusGone, "the session ended"
+	case c.st.Status == "working" && !confirmed:
+		return http.StatusConflict, "Claude is answering; click New conversation again to stop the reply and clear"
 	}
-	if resume {
-		c.claudeID = c.saved.ClaudeID
-		c.st.Messages = append(append(c.st.Messages, c.saved.Messages...),
-			Message{Role: "notice", Text: "Resumed the conversation saved at " + c.saved.Time + "."})
+	if err := c.unsave(); err != nil {
+		return http.StatusInternalServerError, "dalcy-ui could not remove the saved conversation, so it kept the " +
+			"conversation: " + err.Error()
 	}
-	c.st.Resume, c.saved = nil, nil
+	c.stop("the user started a new conversation")
+	c.st = State{Rev: c.st.Rev, Status: "idle", Messages: []Message{}, Requests: []*Request{}}
+	c.claudeID = ""
+	c.notice("New conversation: Claude starts without the earlier messages.")
 	c.publish()
 	return http.StatusNoContent, ""
+}
+
+// unsave removes the saved conversation. When the state directory fails the mount check, a file there is not
+// removed, and that is an error; without one there is nothing to remove, since save refuses such a directory too.
+func (c *conv) unsave() error {
+	if c.app.cfg.StateDir == "" {
+		return nil
+	}
+	path, err := c.app.statePath()
+	if err == nil {
+		err = os.Remove(path)
+	} else if _, lerr := os.Lstat(path); errors.Is(lerr, os.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // save writes the conversation for a later dalcy-ui: the Claude session and the newest messages, in a file only the
 // user can read, replaced whole. When it cannot, the drawer says so once.
 func (c *conv) save() {
-	if c.app.cfg.StateDir == "" || c.claudeID == "" {
+	if c.app.cfg.StateDir == "" || c.claudeID == "" || c.noSave {
 		return
 	}
-	b, _ := json.Marshal(saved{ClaudeID: c.claudeID, Time: time.Now().Format("2006-01-02 15:04"),
-		Messages: c.st.Messages[max(0, len(c.st.Messages)-keep):]}) // saved always marshals
+	c.trim()
+	b, _ := json.Marshal(saved{ClaudeID: c.claudeID, Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden,
+		Messages: c.st.Messages}) // saved always marshals
 	path, err := c.app.statePath() // checked again once the directory exists
 	if err == nil {
 		err = os.MkdirAll(c.app.cfg.StateDir, 0o700)

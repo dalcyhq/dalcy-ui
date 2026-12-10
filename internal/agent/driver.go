@@ -48,14 +48,16 @@ type Request struct {
 	ctrl  string // Claude's request_id
 }
 
-// State is the whole chat as the page shows it. Status is idle, working, ready or stopped. Resume is a saved
-// conversation the user may resume; nothing is sent until the user resumes it or starts a new one.
+// State is the whole chat as the page shows it. Status is idle, working, ready or stopped. Hidden counts the older
+// messages trimmed off Messages. Lost is set when the saved conversation could not be read or Claude could not resume
+// it; only New conversation goes on from there.
 type State struct {
 	Rev      int        `json:"rev"`
 	Status   string     `json:"status"`
 	Messages []Message  `json:"messages"`
 	Requests []*Request `json:"requests"`
-	Resume   *Offer     `json:"resume,omitempty"`
+	Hidden   int        `json:"hidden"`
+	Lost     bool       `json:"lost,omitempty"`
 }
 
 // run is one Claude process. in carries the lines for its stdin to the one goroutine that writes them, so a Claude
@@ -77,12 +79,13 @@ type conv struct {
 	run        *run
 	claudeID   string
 	ended      bool
-	saved      *saved   // the conversation offered for resume
 	sent       [2]int64 // the page token and number of the last message taken
 	saveFailed bool     // the notice that saving failed was shown
+	noSave     bool     // the state directory failed the mount check at start: this run neither loads nor saves
 }
 
 func (c *conv) publish() {
+	c.trim()
 	c.st.Rev++
 	_ = c.s.Publish("chat", c.st) // State always marshals
 }
@@ -120,8 +123,8 @@ func (c *conv) send(token, seq int64, text, revision string, chips []string, loa
 		return http.StatusNoContent, ""
 	case c.ended:
 		return http.StatusGone, "the session ended"
-	case c.st.Resume != nil:
-		return http.StatusConflict, "resume the saved conversation or start a new one first"
+	case c.st.Lost:
+		return http.StatusConflict, "the saved conversation could not be continued; start a New conversation"
 	case revision != loaded:
 		return http.StatusConflict, "the project changed since the selection was made; the message was not sent"
 	case !madeAt(chips, loaded):
@@ -217,7 +220,7 @@ func (c *conv) start() error {
 		err := cmd.Wait()
 		cancel()
 		_ = os.Remove(cfg.State)
-		c.end(r, strings.TrimSpace(fmt.Sprintf("Claude stopped (%v). %s", err, stderr)))
+		c.end(r, strings.TrimSpace(fmt.Sprintf("Claude stopped (%v). %s", err, stderr)), true)
 	}()
 	r.write(map[string]any{"type": "control_request", "request_id": "init-" + rand.Text(),
 		"request": map[string]any{"subtype": "initialize", "hooks": nil}})
@@ -377,10 +380,6 @@ func (c *conv) stop(why string) {
 	time.AfterFunc(2*time.Second, r.cancel)
 	c.run, c.st.Status = nil, "stopped"
 	c.settle()
-	if r.resumed && !r.inited {
-		c.claudeID = ""
-		why += " Claude could not resume the conversation, so the next message starts a new one."
-	}
 	c.notice(why)
 }
 
@@ -405,14 +404,19 @@ func (c *conv) watch(ctx context.Context, r *run) {
 			idle = 0
 		}
 	}
-	c.end(r, "the dalcy-ui page was closed")
+	c.end(r, "the dalcy-ui page was closed", false)
 }
 
-// end stops r if it is still the running Claude, and publishes the state.
-func (c *conv) end(r *run, why string) {
+// end stops r if it is still the running Claude, and publishes the state. A resumed Claude that exited by itself before
+// it said init could not resume the conversation: the conversation is lost, never silently started again.
+func (c *conv) end(r *run, why string, exited bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.run == r {
+		if exited && r.resumed && !r.inited {
+			c.st.Lost = true
+			why += " Claude could not resume the saved conversation. Start a New conversation to go on."
+		}
 		c.stop(why)
 		c.publish()
 	}

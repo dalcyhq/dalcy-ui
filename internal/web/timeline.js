@@ -371,7 +371,7 @@ const ids = T.counter();
 const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
-  thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false,
+  thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false, ended: false,
   online: false, busy: false, link: "idle", renewal: null,
 };
 
@@ -423,11 +423,13 @@ const ACTIONS = [
   { name: "bar", run: () => { if (!$("bar").hidden) sendFrom($("bar-text")); } },
   { name: "bar key", keys: ["k", "K"], mod: true, field: true, run: () => openBar() },
   { name: "bar slash", keys: ["/"], run: () => openBar() },
-  { name: "close key", keys: ["Escape"], field: true, run: () => { $("bar").hidden = $("ask-menu").hidden = true; } },
+  { name: "close key", keys: ["Escape"], field: true, run: () => {
+    $("bar").hidden = $("ask-menu").hidden = true;
+    $("viewer").close();
+  } },
   { name: "ask-this", run: () => askThis() },
   { name: "restart", run: () => chatWrite(() => post("/api/chat/restart", {})) },
-  { name: "resume", run: () => chatWrite(() => post("/api/chat/resume", { resume: true })) },
-  { name: "start-new", run: () => chatWrite(() => post("/api/chat/resume", { resume: false })) },
+  { name: "new-conversation", run: () => newConversation(dw.confirm) }, // while Claude answers, the second click
   { name: "answer", run: (b) => // Allow or Decline of a plan request
     chatWrite(() => post("/api/chat/answer", { id: b.dataset.id, allow: b.dataset.allow === "true" })) },
   { name: "drop-chip", run: (b) => dropChip(b.dataset.text) }, // a chip of the drawer or the bar
@@ -513,7 +515,8 @@ function controls() {
   const p = tl.project, ready = p && p.state === "ready";
   const loading = tl.link === "failed" ? "dalcy-ui did not answer; click anywhere on the page to try again." :
     "The page is still loading.";
-  const ask = tl.stale ? "This page is out of date; reload it to work here." :
+  const ask = tl.ended ? "The dalcy-ui session ended. Start dalcy-ui again." :
+    tl.stale ? "This page is out of date; reload it to work here." :
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
     tl.link === "renewing" && tl.csrf && p ? "The page is getting a new token from dalcy-ui." :
     tl.link === "renewing" || !p && tl.link !== "failed" ? "The page is still loading." : ""; // a click renews
@@ -525,16 +528,16 @@ function controls() {
     "zoom-out": noProject, "zoom-in": noProject, "zoom-fit": noProject, "scopes-toggle": noProject,
     "viewer-play": noProject || video, "draft-here": ask || noProject, "scope-check": ask || noProject,
   };
-  // The drawer: Claude must be installed and its chat loaded, and a saved conversation picked or dropped first.
+  // The drawer: Claude must be installed and its chat loaded, and a conversation Claude could not resume replaced by a
+  // new one. The reason a message cannot go is shown in the drawer, not only as a title.
   const d = typeof dw === "object" ? dw : { missing: false, st: null, cards: [] };
   const chat = ask || (d.missing ? "Claude is not installed; install Claude Code and sign in to it to use the drawer." :
     !d.st ? "The drawer is still loading." : "");
-  const talk = chat || (d.st.resume ? "Resume the saved conversation or start a new one first." : "");
+  const talk = chat || (d.st.lost ? "The saved conversation could not be continued; start a New conversation." : "");
   const send = talk || (d.st.status === "working" ? "Claude is answering." : tl.link === "sending" ? "Sending…" : "");
   Object.assign(why, { "drawer-send": send, "drawer-text": send, "bar-text": send, "ask-this": talk,
     "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? "Claude is not running." : ""),
-    "resume": chat || (d.st.resume ? "" : "There is no saved conversation.") });
-  why["start-new"] = why.resume;
+    "new-conversation": chat });
   // Plans: the user actions from the selection, a refused clip shortcut offered as the plain program cut, and the
   // card buttons from each card's state.
   const u = typeof pl === "object" && ready ? userPlans() : {};
@@ -554,6 +557,9 @@ function controls() {
     const on = b.className === "refused" && reason.startsWith("Not a clip edit"); // greyed, still a cut
     Object.assign(b, { disabled: !!reason && !on, title: reason }); // Allow, Decline: d.cards
   }
+  $("drawer-why").textContent = send;
+  $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :
+    "New conversation";
 }
 
 // refused handles dalcy-ui refusing the page itself, and reports whether r was such a refusal: a later page took

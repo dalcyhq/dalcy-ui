@@ -45,6 +45,7 @@ func (s *Session) Streams(page string) int {
 }
 
 // serveEvents streams the session's events as Server-Sent Events until the request, the session or the server ends.
+// When the session or the server ends, the last event is "ended", so the page says so instead of reconnecting.
 func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -64,9 +65,7 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
-			return
 		case <-s.ctx.Done():
-			return
 		case <-wake:
 			s.mu.Lock()
 			var out []byte
@@ -80,6 +79,12 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+			continue
 		}
+		if s.ctx.Err() != nil { // the server's requests end with it too
+			_, _ = w.Write([]byte("event: ended\ndata: {}\n\n"))
+			flusher.Flush()
+		}
+		return
 	}
 }
