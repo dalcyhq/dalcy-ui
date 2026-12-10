@@ -415,6 +415,8 @@ const ACTIONS = [
   { name: "mark-in", run: () => transport("i") },
   { name: "mark-out", run: () => transport("o") },
   { name: "pane", local: true, run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
+  { name: "edit-tools", local: true, run: () => { $("edit-tools").showModal(); controls(); } },
+  { name: "edit-tools-close", local: true, run: () => $("edit-tools").close() },
   { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
   { name: "draft-here", run: () => draft() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
@@ -425,7 +427,8 @@ const ACTIONS = [
   { name: "bar", run: () => { if (!$("bar").hidden) sendFrom($("bar-text")); } },
   { name: "bar key", keys: ["k", "K"], mod: true, field: true, run: () => openBar() },
   { name: "bar slash", keys: ["/"], run: () => openBar() },
-  { name: "close key", keys: ["Escape"], field: true, run: () => {
+  { name: "close key", keys: ["Escape"], field: true, local: true, run: () => {
+    if ($("edit-tools").open) return $("edit-tools").close();
     $("bar").hidden = $("ask-menu").hidden = true;
     $("viewer").close();
   } },
@@ -547,7 +550,8 @@ function controls() {
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
     tl.link === "renewing" && tl.csrf && p ? "The page is getting a new token from dalcy-ui." :
     tl.link === "renewing" || !p && tl.link !== "failed" ? "The page is still loading." : ""; // a click renews
-  const noProject = ready ? "" : !p ? loading : "The folder has no project dalcy check accepts.";
+  const noProject = ready ? "" : !p ? loading : p.state === "none" ? "To start a project, choose New edit in Media." :
+    "The folder has no project dalcy check accepts.";
   const video = typeof vw === "object" && vw.shown && vw.shown.mode !== "still" ? "" : "No video is in the viewer.";
   const why = {
     "new-edit": ask || (tl.busy ? "dalcy init is running." : !p ? loading : p.state !== "none" ?
@@ -749,6 +753,7 @@ async function newEdit() {
     const r = await post("/api/edit/new", {});
     if (refused(r) && !tl.stale) status.textContent = "New edit failed: the page was setting itself up; try again.";
     else if (!r.ok && !tl.stale) status.textContent = "New edit failed: " + (await r.text()).trim();
+    else if (r.ok && document.body.dataset.pane === "media") showPane("edit");
   } catch (err) {
     status.textContent = "New edit failed: " + err.message;
   } finally {

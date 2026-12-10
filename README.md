@@ -4,7 +4,7 @@ dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy)
 opens a folder and lists the media files at its top level with their size, picture size, frame rate, length and
 codecs from `dalcy probe`, and each video's `dalcy sheet` (a labelled still for every second).
 
-In a folder without a project, New edit runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
+In a folder without a project, New edit in Media runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
 file. dalcy-ui refuses New edit when that file exists, and dalcy refuses too. The timeline shows the project's tracks
 and clips from `dalcy check`, before cuts: clips stay at their base frames, and each op is a marker at the base frames
 it covers. Clips show frames that the browser decodes from the media file, read through the clip's speed; a clip
@@ -17,11 +17,11 @@ dalcy-ui for `get_selection`, with the playhead's program frame (`program`, left
 and sends the latest selection again until dalcy-ui takes it.
 
 The Preview panel above the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
-Draft here) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
+Draft) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
 render --range --draft`), and the viewer plays it. While the viewer's video plays, it moves the playhead. A clip whose
 file the browser cannot play shows a still from `dalcy still` instead. Until the draft or still asked for last is
 ready, the viewer shows its state and no picture. The label says what the viewer shows and the
-playhead's place in the program, after cuts. The progress strip lists dalcy's jobs (sheets, drafts, stills and scope
+playhead's place in the program, after cuts. Open Jobs to see dalcy's jobs (sheets, drafts, stills and scope
 checks) with their state and running time. Jobs run one at a time; a new draft or still supersedes the one before it,
 which stops first. Scopes shows a waveform, a vectorscope and a luma histogram of the viewer's frame, drawn by the
 browser and marked approximate: with WebGL2 they use every pixel, or every fourth pixel when a frame takes over 8 ms,
@@ -47,11 +47,12 @@ under 500 px tall) and Chat (the drawer). The Chat tab shows how many plan reque
 user. On a touch screen every control is at least 44 by 44 CSS px, text fields use 16 px text, and the reasons that
 disabled controls give in their tooltips also show as a line of text in their part of the page. On the timeline, a tap
 selects, a one-finger drag moves the playhead, two fingers pinch to zoom and pan, and a long press offers "Ask about
-this". The buttons under the zoom buttons step one frame back or forward, play, and set In and Out. While the soft
+this". The buttons under Preview step one frame back or forward, play the timeline, and set Mark in and Mark out.
+While the soft
 keyboard is up, the tab bar hides and the chat input stays above the keyboard.
 
 A plan is a list of dalcy ops at one project revision. Claude's allowed `propose_plan` call makes one, and so do the
-buttons under the timeline: Cut (or B) makes a `range.cut` of the marked range, and Grade the range makes a
+actions under the timeline: Cut range (or B) makes a `range.cut` of the marked range. In Edit tools, Grade the range makes a
 `layer.add` with a `color` effect of the contrast, gamma and saturation typed beside it. Delete clip (or the Delete
 key), Trim head and Trim tail act on the selected clip and trim by the frames typed beside them. Each one becomes a
 `range.cut` of the clip's frames only when that cut gives the same picture as the clip edit: the project has no ops,
