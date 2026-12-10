@@ -33,7 +33,7 @@ h1 { margin: 0; font-size: 16px; font-weight: 650; }
 .brand { color: var(--text); font-size: 19px; font-weight: 800; letter-spacing: -.04em; }
 #folder:not(:empty) { border-left: 1px solid var(--line); color: var(--muted); margin-left: 8px; padding-left: 10px; }
 #status { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
-button, input, textarea {
+button, input, textarea, select {
   color: inherit;
   background: var(--control);
   border: 1px solid var(--line);
@@ -90,6 +90,7 @@ dialog form { float: right; }
 .timeline-meta { margin: 4px 0 0; }
 #zoom-level:not(:empty) { padding-left: 6px; white-space: nowrap; }
 .edit-actions { margin-top: 8px; }
+.edit-actions button { font-size: 13px; padding-inline: 8px; }
 #timeline { display: block; width: 100%; border-radius: 4px; cursor: crosshair; }
 #chips { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 13px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 12px;
@@ -122,23 +123,33 @@ dialog form { float: right; }
 .msg.partial::after { content: " …"; color: var(--muted); }
 .turn-chips { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .card { padding: 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
-.card h2 { margin: 0 0 6px; font-size: 15px; }
+.card h2, .card h3 { margin: 0 0 6px; font-size: 15px; }
 .card pre { overflow-x: auto; font-size: 12px; }
 #drawer-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
 #bar { margin-bottom: 8px; } #bar input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 10px; }
 #bar[hidden], #ask-menu[hidden] { display: none; }
 #ask-menu { position: absolute; z-index: 10; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
   padding: 4px; }
-#plans { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; overflow-y: auto; max-height: 50vh; }
+#plans { list-style: none; margin: 0; padding: 0; }
+#plans .plan { overflow-wrap: anywhere; }
+#drawer > [data-action="review-plans"] { align-self: start; }
+.plan-count:not(:empty) { margin-left: 4px; padding: 1px 6px; border-radius: 6px; color: var(--accent);
+  border: 1px solid var(--line); }
 #trim-n { width: 4em; }
-#edit-tools { width: min(calc(100% - 20px), 480px); max-height: calc(100dvh - var(--kb, 0px) - 20px);
+:is(#edit-tools, #plan-review) { width: min(calc(100% - 20px), 480px); max-height: calc(100dvh - var(--kb, 0px) - 20px);
   border-radius: var(--radius); overflow: auto; }
+#plan-review { width: min(calc(100% - 20px), 560px); }
+#review-picker { font-size: 13px; color: var(--muted); }
+#review-card { display: block; width: 100%; margin: 4px 0 8px; }
 #edit-tools h3 { margin: 10px 0 6px; font-size: 14px; }
 .grade-fields { display: grid; gap: 6px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 8px; }
 .grade-fields input { display: block; width: 100%; min-width: 0; }
 .grade-fields label { overflow-wrap: anywhere; }
 button.refused { opacity: 0.6; font-style: italic; }
 .plan .steps { margin: 0 0 6px; padding-left: 20px; font-size: 13px; }
+.plan-status { color: var(--muted); margin: 0 0 8px; font-size: 13px; }
+.plan-actions { margin-top: 8px; }
+.plan-actions [data-action="plan-apply"] { border-color: var(--accent); }
 .diff .add { color: #2e7d32; } .diff .del { color: var(--error); }
 .split { position: relative; --at: 50%; } .split img { display: block; width: 100%; }
 .split img.after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--at)); }
@@ -198,13 +209,12 @@ button.refused { opacity: 0.6; font-style: italic; }
   main, #drawer { flex: 1; min-height: 0; overflow-y: auto; }
   main { display: flex; flex-direction: column; gap: 8px; padding: 8px max(12px, env(safe-area-inset-right)) 8px
     max(12px, env(safe-area-inset-left)); }
-  #edit-tools { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
+  :is(#edit-tools, #plan-review) { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
   #drawer { border: 0; border-radius: 0; padding: 8px max(12px, env(safe-area-inset-right)) 0
     max(12px, env(safe-area-inset-left)); }
   #drawer-log { flex: 1 0 auto; overflow: visible; }
   #drawer-form { display: flex; gap: 6px; align-items: flex-end; padding-bottom: 6px; }
   #drawer-form textarea { flex: 1; height: 64px; }
-  #plans { max-height: none; overflow: visible; }
   body[data-pane="media"] #edit, body[data-pane="media"] #viewer-box, body[data-pane="media"] #drawer,
   body[data-pane="edit"] #media, body[data-pane="edit"] #drawer, body[data-pane="chat"] main { display: none; }
   #tabs { display: flex; border-top: 1px solid var(--line); background: var(--card);

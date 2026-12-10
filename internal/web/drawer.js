@@ -187,6 +187,7 @@ function sendFrom(field) {
 
 function openBar() {
   $("edit-tools").close();
+  $("plan-review").close();
   if (document.body.dataset.pane !== "edit") showPane("edit");
   $("bar").hidden = false;
   $("bar-text").focus();

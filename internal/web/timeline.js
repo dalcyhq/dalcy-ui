@@ -417,6 +417,8 @@ const ACTIONS = [
   { name: "pane", local: true, run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
   { name: "edit-tools", local: true, run: () => { $("edit-tools").showModal(); controls(); } },
   { name: "edit-tools-close", local: true, run: () => $("edit-tools").close() },
+  { name: "review-plans", local: true, run: () => { $("plan-review").showModal(); controls(); } },
+  { name: "review-plans-close", local: true, run: () => $("plan-review").close() },
   { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
   { name: "draft-here", run: () => draft() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
@@ -428,6 +430,7 @@ const ACTIONS = [
   { name: "bar key", keys: ["k", "K"], mod: true, field: true, run: () => openBar() },
   { name: "bar slash", keys: ["/"], run: () => openBar() },
   { name: "close key", keys: ["Escape"], field: true, local: true, run: () => {
+    if ($("plan-review").open) return $("plan-review").close();
     if ($("edit-tools").open) return $("edit-tools").close();
     $("bar").hidden = $("ask-menu").hidden = true;
     $("viewer").close();

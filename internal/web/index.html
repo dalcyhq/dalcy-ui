@@ -84,6 +84,7 @@
       <div class="tools edit-actions">
         <button id="plan-cut" type="button">Cut range</button>
         <button type="button" data-action="edit-tools" aria-controls="edit-tools" aria-haspopup="dialog">Edit tools</button>
+        <button type="button" data-action="review-plans" aria-haspopup="dialog">Review plans <span class="plan-count"></span></button>
       </div>
       <p class="why note-line" role="status"></p>
       <p id="plans-note" class="note-line" role="status"></p>
@@ -116,6 +117,16 @@
   </form>
   <p class="why note-line" role="status"></p>
 </dialog>
+<dialog id="plan-review" aria-labelledby="plan-review-title">
+  <div class="panel-heading">
+    <h2 id="plan-review-title">Review plans</h2>
+    <button type="button" data-action="review-plans-close" aria-label="Close plan review">×</button>
+  </div>
+  <label id="review-picker" hidden>Plan <select id="review-card"></select></label>
+  <p id="review-empty" class="note-line">No plans yet.</p>
+  <p id="review-note" class="note-line" role="status"></p>
+  <ul id="plans" aria-label="Plans"></ul>
+</dialog>
 <aside id="drawer" class="why-scope" aria-label="Claude">
   <h2>Claude</h2>
   <p id="drawer-status" class="facts-line">Connecting…</p>
@@ -124,7 +135,7 @@
   <p id="drawer-hidden" class="note-line"></p>
   <ol id="drawer-log"></ol>
   <ul id="drawer-requests"></ul>
-  <ul id="plans" aria-label="Plans"></ul>
+  <button type="button" data-action="review-plans" aria-haspopup="dialog">Review plans <span class="plan-count"></span></button>
   <p id="drawer-note" class="note-line" role="status"></p>
   <p id="drawer-why" class="note-line" role="status"></p>
   <p class="why note-line" role="status"></p>
