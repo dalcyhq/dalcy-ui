@@ -186,8 +186,6 @@ function sendFrom(field) {
 }
 
 function openBar() {
-  $("edit-tools").close();
-  if (document.body.dataset.pane !== "edit") showPane("edit");
   $("bar").hidden = false;
   $("bar-text").focus();
   controls(); // its field's reason, if any, now shows in the viewer's why line

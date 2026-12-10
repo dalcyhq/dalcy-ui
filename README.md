@@ -17,7 +17,7 @@ dalcy-ui for `get_selection`, with the playhead's program frame (`program`, left
 and sends the latest selection again until dalcy-ui takes it.
 
 The Preview panel above the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
-Draft) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
+Draft here) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
 render --range --draft`), and the viewer plays it. While the viewer's video plays, it moves the playhead. A clip whose
 file the browser cannot play shows a still from `dalcy still` instead. Until the draft or still asked for last is
 ready, the viewer shows its state and no picture. The label says what the viewer shows and the
@@ -47,12 +47,11 @@ under 500 px tall) and Chat (the drawer). The Chat tab shows how many plan reque
 user. On a touch screen every control is at least 44 by 44 CSS px, text fields use 16 px text, and the reasons that
 disabled controls give in their tooltips also show as a line of text in their part of the page. On the timeline, a tap
 selects, a one-finger drag moves the playhead, two fingers pinch to zoom and pan, and a long press offers "Ask about
-this". The buttons under Preview step one frame back or forward, play the timeline, and set Mark in and Mark out.
-While the soft
+this". The buttons under the zoom buttons step one frame back or forward, play, and set In and Out. While the soft
 keyboard is up, the tab bar hides and the chat input stays above the keyboard.
 
 A plan is a list of dalcy ops at one project revision. Claude's allowed `propose_plan` call makes one, and so do the
-actions above the timeline: Cut range (or B) makes a `range.cut` of the marked range. In Edit tools, Grade the range makes a
+buttons under the timeline: Cut (or B) makes a `range.cut` of the marked range, and Grade the range makes a
 `layer.add` with a `color` effect of the contrast, gamma and saturation typed beside it. Delete clip (or the Delete
 key), Trim head and Trim tail act on the selected clip and trim by the frames typed beside them. Each one becomes a
 `range.cut` of the clip's frames only when that cut gives the same picture as the clip edit: the project has no ops,
