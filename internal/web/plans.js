@@ -82,7 +82,7 @@ function userPlans() {
   const out = { "plan-cut": { why: range, name: "cut program frames " + a + "–" + (b + 1) + " from every track",
     ops: [{ op: "range.cut", from: a + "f", to: b + 1 + "f" }] }, "grade-form": { why: range,
     name: "grade program frames " + a + "–" + (b + 1), ops: [{ op: "layer.add", id: "grade-" + ids.next(),
-      from: a + "f", to: b + 1 + "f", effects: [{ color: Object.fromEntries(["exposure", "contrast", "saturation"]
+      from: a + "f", to: b + 1 + "f", effects: [{ color: Object.fromEntries(["contrast", "gamma", "saturation"]
         .map((k) => [k, Number($("grade-" + k).value)])) }] }] } };
   for (const kind of ["delete", "head", "tail"]) {
     const clip = c && tl.selClip && c.clips.find((x) => T.sameClip(x, tl.selClip));

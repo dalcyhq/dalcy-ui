@@ -324,7 +324,7 @@ func (l Listen) parse() (bound, error) {
 		return bound{}, fmt.Errorf("--listen %q: want ip:port, the port in plain decimal", b.addr)
 	}
 	if b.ip, err = netip.ParseAddr(cmp.Or(host, "0.0.0.0")); err != nil || b.ip.Is4In6() || b.ip.Zone() != "" {
-		return bound{}, fmt.Errorf("--listen %q: the host must be an IP address without a zone; drop the zone", b.addr)
+		return bound{}, fmt.Errorf("--listen %q: the host must be an IP address, not a name, with no zone", b.addr)
 	}
 	if len(l.AllowHosts) > maxAllowHosts {
 		return bound{}, fmt.Errorf("--allow-host: at most %d names", maxAllowHosts)

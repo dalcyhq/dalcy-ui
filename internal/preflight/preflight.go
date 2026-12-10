@@ -10,13 +10,13 @@ import (
 	"strings"
 )
 
-// Tools are the programs found. Agent is empty when neither claude nor codex is installed.
+// Tools are the programs found. Agent is claude, or empty when it is not installed.
 type Tools struct {
 	Dalcy, FFmpeg, Bwrap, Agent string
 }
 
-// Find looks for dalcy, ffmpeg with ffprobe (DALCY_FFMPEG, else PATH), bwrap and an agent. It returns a problem for
-// each required program that is missing or, for bwrap, cannot create a sandbox, and a warning when no agent exists.
+// Find looks for dalcy, ffmpeg with ffprobe (DALCY_FFMPEG, else PATH), bwrap and claude. It returns a problem for
+// each required program that is missing or, for bwrap, cannot create a sandbox, and a warning when claude is missing.
 func Find(ctx context.Context) (Tools, []string, []string) {
 	var t Tools
 	var problems, warnings []string
@@ -50,14 +50,10 @@ func Find(ctx context.Context) (Tools, []string, []string) {
 				"turned off): %s", strings.TrimSpace(string(out))))
 		}
 	}
-	for _, name := range []string{"claude", "codex"} {
-		if p, err := exec.LookPath(name); err == nil {
-			t.Agent = p
-			break
-		}
-	}
-	if t.Agent == "" {
-		warnings = append(warnings, "neither claude nor codex is on PATH; the agent drawer will need one of them")
+	if p, err := exec.LookPath("claude"); err == nil {
+		t.Agent = p
+	} else {
+		warnings = append(warnings, "claude is not on PATH; the agent drawer stays off")
 	}
 	return t, problems, warnings
 }
