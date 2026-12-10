@@ -524,8 +524,9 @@ function showProject(p) {
   document.dispatchEvent(new CustomEvent("project", { detail: p }));
   tl.selClip = null;
   tl.st = { playhead: 0, speed: 0, mark: [null, null] };
-  $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." :
-    p.state === "error" ? "dalcy check failed: " + p.error : "";
+  const error = p.state === "error" ? "dalcy check failed: " + p.error : "";
+  $("project-error").textContent = error;
+  $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." : error;
   if (p.state === "ready") {
     const c = p.check;
     $("timeline-facts").textContent = c.clips.length + " clips · " + c.steps.length + " ops · " + c.fps + " fps · rev " +
