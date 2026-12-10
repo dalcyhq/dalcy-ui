@@ -52,7 +52,7 @@ While the soft
 keyboard is up, the tab bar hides and the chat input stays above the keyboard.
 
 A plan is a list of dalcy ops at one project revision. Claude's allowed `propose_plan` call makes one, and so do the
-actions under the timeline: Cut range (or B) makes a `range.cut` of the marked range. In Edit tools, Grade the range makes a
+actions above the timeline: Cut range (or B) makes a `range.cut` of the marked range. In Edit tools, Grade the range makes a
 `layer.add` with a `color` effect of the contrast, gamma and saturation typed beside it. Delete clip (or the Delete
 key), Trim head and Trim tail act on the selected clip and trim by the frames typed beside them. Each one becomes a
 `range.cut` of the clip's frames only when that cut gives the same picture as the clip edit: the project has no ops,

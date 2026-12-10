@@ -89,7 +89,6 @@ dialog form { float: right; }
 #transport-play, #plan-cut { border-color: var(--accent); }
 .timeline-meta { margin: 4px 0 0; }
 #zoom-level:not(:empty) { padding-left: 6px; white-space: nowrap; }
-.edit-actions { margin-top: 8px; }
 #timeline { display: block; width: 100%; border-radius: 4px; cursor: crosshair; }
 #chips { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 13px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 12px;
