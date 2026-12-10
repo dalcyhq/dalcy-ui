@@ -425,6 +425,7 @@ const ACTIONS = [
   { name: "draft-here", run: () => draft() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
   { name: "scopes-toggle", run: () => toggleScopes() },
+  { name: "final-render", run: () => renderFinal() },
   { name: "scope-check", run: () => request(vw.scopeSend, "scope") },
   { name: "open-sheet", run: (img) => openSheet(sheets.get(img.dataset.file)) },
   { name: "drawer-form", run: () => sendFrom($("drawer-text")) },
@@ -565,6 +566,8 @@ function controls() {
       "The folder already has a project." : typeof im === "object" && im.busy ? "Files are being added." : ""),
     "zoom-out": noProject, "zoom-in": noProject, "zoom-fit": noProject, "scopes-toggle": noProject,
     "viewer-play": noProject || video, "draft-here": ask || noProject, "scope-check": ask || noProject,
+    "final-render": ask || noProject || (typeof vw === "object" && V.finalState(vw.render, null, "").busy ?
+      "dalcy is rendering the video." : ""),
     "transport-back": noProject, "transport-play": noProject, "transport-next": noProject, "mark-in": noProject,
     "mark-out": noProject,
     "import-files": ask || (typeof im === "object" && im.busy ? "Files are being added." : ""),

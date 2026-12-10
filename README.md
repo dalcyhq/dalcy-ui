@@ -36,6 +36,11 @@ shows FFmpeg's waveform and vectorscope beside them. Only the page opened last c
 jobs: an older tab, or the page before a reload, says it is out of date and asks for a reload. A control that cannot work
 yet stays on the page, disabled, and its tooltip says why.
 
+Render video renders the whole program (`dalcy render -o`) as a job that drafts and stills do not supersede. When it
+is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer render replaces the file only once it is
+done. The button stays disabled while any page of the session renders, and a render made before the project's
+last change is marked older. The browser saves the file to Downloads (Android) or Files (iOS).
+
 The drawer on the right talks to the user's installed `claude`, and its replies stream in as Claude writes them. A
 message carries the selection chips shown above the input (clip, range, playhead, each with the project revision),
 sent to Claude as a short block before the words; × leaves a chip out of the next message. Each message in the
@@ -162,7 +167,7 @@ machine whose local users you trust.
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
-sheets, drafts, stills and scope images that dalcy wrote in its own session's job folders, under `.dalcy/ui/jobs/`, and the media
+sheets, drafts, stills, scope images and renders that dalcy wrote in its own session's job folders, under `.dalcy/ui/jobs/`, and the media
 files the project names, inside the folder.
 dalcy-ui reads the project's `media:` map only to name each clip's file; when it cannot read the map, the timeline
 shows the media keys. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`

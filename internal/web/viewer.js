@@ -22,16 +22,24 @@ V.sourceBase = (c, s) => {
   return Math.min(c.start_frame + Math.floor((s - c.in_frame) / r + 1e-9), c.end_frame - 1);
 };
 
-// kind is which viewer a job's requests come from: "viewer" for drafts and stills, "scope" for dalcy's scopes, and
-// "" for sheets, which no request makes.
-V.kind = (k) => (k === "scope" ? "scope" : k === "draft" || k === "still" ? "viewer" : "");
+// kind is which viewer a job's requests come from: "viewer" for drafts and stills, "scope" for dalcy's scopes, "final"
+// for Render video, and "" for sheets, which no request makes.
+V.kind = (k) => (k === "scope" || k === "final" ? k : k === "draft" || k === "still" ? "viewer" : "");
 
 // jobName says what a job makes, in program time.
 V.jobName = (j, fps) => {
   const tc = (f) => T.timecode(f, fps);
   if (j.kind === "sheet") return "Sheet " + j.name;
+  if (j.kind === "final") return "Video " + tc(j.to);
   if (j.kind === "draft") return "Draft " + tc(j.from) + "–" + tc(j.to) + " · " + (j.to - j.from) + " frames";
   return (j.kind === "still" ? "Still " : "dalcy scope ") + tc(j.from);
+};
+
+// finalState is Render video's state from the session's newest render r and newest done render f: busy while r
+// waits or runs, the failure of an r that did not finish, and whether f is of another revision than rev.
+V.finalState = (r, f, rev) => {
+  const busy = !!r && (r.state === "waiting" || r.state === "running");
+  return { busy, failed: r && !busy && r.state !== "done" ? V.jobState(r, 0) : "", older: !!f && f.revision !== rev };
 };
 
 // jobState is the strip's text for a job; elapsed is the job's running time in seconds.
@@ -207,7 +215,7 @@ function plot(canvas, counts, w, h, bars) {
 // vw.mode is what the user asked the viewer for; vw.shown is the picture on screen and what it is (its mode, clip or
 // job), or null while the asked-for picture is not ready. jobsRev is the newest job list's number.
 const vw = { mode: null, clip: null, jobs: [], jobsRev: 0, at: 0, send: null, scopeSend: null, scopes: null, err: "",
-  shown: null };
+  shown: null, final: null, render: null, finalSend: null, finalErr: "" };
 
 // program is the playhead's program frame, or null when a cut removed it.
 function program() {
@@ -347,10 +355,31 @@ function elapsed(j, now) { return j.elapsed_s + (j.state === "running" ? (now - 
 // setJobs takes a job list from GET /api/jobs or a jobs event, unless the page already has a newer one.
 function setJobs(list) {
   if (!list || list.rev <= vw.jobsRev) return;
-  [vw.jobs, vw.jobsRev] = [list.jobs || [], list.rev];
+  [vw.jobs, vw.jobsRev, vw.final, vw.render] = [list.jobs || [], list.rev, list.final || null, list.render || null];
   vw.at = performance.now();
   showJobs();
   show();
+  showFinal();
+}
+
+// renderFinal asks dalcy-ui for a final render of the whole program (Render video).
+function renderFinal() {
+  const c = check();
+  if (c && !tl.stale && !tl.ended) vw.finalSend(JSON.stringify({ kind: "final", revision: c.revision, frame: 0 }));
+  showFinal();
+}
+
+// showFinal shows Render video's state from the session's newest render, whichever page asked for it, and the newest
+// done render as a link that saves it, with its own length, marked older when the project changed since.
+function showFinal() {
+  const c = check(), f = vw.final, st = V.finalState(vw.render, f, c ? c.revision : "");
+  controls(); // Render video waits while the session renders
+  $("final-state").textContent = vw.finalErr || [st.busy ? "Rendering the video; this takes minutes." : st.failed,
+    f ? (st.older ? "Older render, from before the last change: " : "Ready: ") + size(f.size) + ", " +
+      length(f.length_s) : ""].filter(Boolean).join(" · ");
+  const a = $("final-save");
+  a.hidden = !f;
+  if (f) [a.href, a.download] = [f.files.video, f.name];
 }
 
 async function loadJobs() {
@@ -393,12 +422,14 @@ function startViewer() {
   vw.scopes = new Scopes();
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.scopeSend = viewerSender((e) => { $("scope-note").textContent = e; });
+  vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
   const video = $("viewer-video");
   document.addEventListener("project", (e) => {
     vw.mode = vw.clip = vw.shown = null;
     video.removeAttribute("src");
     video.hidden = $("viewer-still").hidden = true;
     $("viewer-label").textContent = "Click a clip to see its source, or press D for a draft of the program here.";
+    showFinal();
   });
   document.addEventListener("timeline", () => {
     if (tl.selClip && !T.sameClip(tl.selClip, vw.clip)) [vw.mode, vw.clip] = ["source", tl.selClip];

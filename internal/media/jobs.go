@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,21 +21,25 @@ import (
 	"github.com/dalcyhq/dalcy-ui/internal/server"
 )
 
-// Job is one dalcy command that writes a sheet, draft, still or scope, as the progress strip shows it. dalcy writes them
+// Job is one dalcy command that writes a sheet, draft, still, scope or final render, as the progress strip shows it. dalcy writes them
 // under fixed names in .dalcy/preview/ or a plan's preview folder; each job has a folder of its own mounted there, so
 // no job writes over another's files. A plan's preview records what it read, so the folder runs jobs one at a time.
 type Job struct {
-	Token   int64             `json:"token"`          // the page token of the request; 0 for a sheet
-	ID      int64             `json:"id"`             // the page's request seq; 0 for a sheet
-	Kind    string            `json:"kind"`           // sheet, draft, still or scope
-	Plan    string            `json:"plan,omitempty"` // the plan a draft or still previews
-	Name    string            `json:"name,omitempty"` // a sheet's file
-	From    int               `json:"from"`           // program frames: a draft's range [from, to), or the frame
-	To      int               `json:"to"`
-	State   string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
-	Elapsed float64           `json:"elapsed_s"` // seconds it has run, as of this answer
-	Error   string            `json:"error,omitempty"`
-	Files   map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
+	Token int64  `json:"token"`          // the page token of the request; 0 for a sheet
+	ID    int64  `json:"id"`             // the page's request seq; 0 for a sheet
+	Kind  string `json:"kind"`           // sheet, draft, still, scope or final
+	Plan  string `json:"plan,omitempty"` // the plan a draft or still previews
+	Name  string `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
+	Size  int64  `json:"size,omitempty"` // a done final's file size
+	// Revision and Length are a final's project revision and its length in seconds, kept with its file.
+	Revision string            `json:"revision,omitempty"`
+	Length   float64           `json:"length_s,omitempty"`
+	From     int               `json:"from"` // program frames: a draft's range [from, to), or the frame
+	To       int               `json:"to"`
+	State    string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
+	Elapsed  float64           `json:"elapsed_s"` // seconds it has run, as of this answer
+	Error    string            `json:"error,omitempty"`
+	Files    map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
@@ -41,14 +47,17 @@ type Job struct {
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
 var roles = map[string]map[string]string{"sheet": {"output": "image"}, "draft": {"output": "video"},
-	"still": {"output": "image"}, "scope": {"waveform": "waveform", "vectorscope": "vectorscope"}}
+	"still": {"output": "image"}, "scope": {"waveform": "waveform", "vectorscope": "vectorscope"},
+	"final": {"output": "video"}}
 
-// view is one kind of a session's numbered requests: "selection", "viewer" (drafts and stills) or "scope" (Check
-// with dalcy). token and seq name the newest request it took; cancel stops its current job.
+// view is one kind of a session's numbered requests: "selection", "viewer" (drafts and stills), "scope" (Check
+// with dalcy) or "final" (Render video). token and seq name the newest request it took; cancel stops its current job.
 type view struct {
 	token, seq int64
 	cancel     context.CancelFunc
 	dirs       map[string]string // by kind, the folder of the view's newest done job, which the view owns
+	done       *Job              // the job of that folder
+	cur        *Job              // the job of the newest request
 }
 
 // pagePost gives a loading page its token: a number from the session's own counter, above every token before it.
@@ -116,15 +125,18 @@ func (a *App) take(s *server.Session, kind string, token, seq int64) (*view, boo
 
 // jobList is the session's jobs as the strip gets them. rev grows with every change, so the page keeps the newest
 // list when an answer to GET /api/jobs and a jobs event arrive out of order.
+// Final is the newest done final render, which stays after the strip dropped its job, and Render is the job of the
+// session's newest Render video request, from any page, in whatever state it is.
 type jobList struct {
-	Rev  int64 `json:"rev"`
-	Jobs []Job `json:"jobs"`
+	Rev    int64 `json:"rev"`
+	Jobs   []Job `json:"jobs"`
+	Final  *Job  `json:"final,omitempty"`
+	Render *Job  `json:"render,omitempty"`
 }
 
 // jobsLocked returns the session's jobs with each one's elapsed time as of now. a.mu is held.
 func (a *App) jobsLocked(s *server.Session) jobList {
-	out := []Job{}
-	for _, j := range a.jobs[s] {
+	snap := func(j *Job) Job {
 		c := *j
 		if end := c.ended; !c.started.IsZero() {
 			if end.IsZero() {
@@ -132,9 +144,21 @@ func (a *App) jobsLocked(s *server.Session) jobList {
 			}
 			c.Elapsed = math.Round(end.Sub(c.started).Seconds()*10) / 10
 		}
-		out = append(out, c)
+		return c
 	}
-	return jobList{a.jobRev[s], out}
+	l := jobList{Rev: a.jobRev[s], Jobs: []Job{}}
+	for _, j := range a.jobs[s] {
+		l.Jobs = append(l.Jobs, snap(j))
+	}
+	if v := a.views[s]["final"]; v != nil && v.cur != nil {
+		r := snap(v.cur)
+		l.Render = &r
+		if v.done != nil {
+			f := snap(v.done)
+			l.Final = &f
+		}
+	}
+	return l
 }
 
 // setJob changes a job under the lock and sends the session's jobs.
@@ -159,7 +183,8 @@ func (a *App) registerJobLocked(s *server.Session, j *Job) {
 // ("" for .dalcy/preview/). It returns dalcy's output when the job is done. When ctx ends first the job is
 // "superseded" (by a newer request of its viewer) or "stopped" (its session ended), and a job that ends while waiting
 // never runs. A plan's preview (out set) runs under the read-set recorder and returns its record; a preview whose read
-// set is not known is "discarded".
+// set is not known is "discarded". A final fails unless the project holds the bytes of its revision both before and
+// after dalcy runs, so its revision and length are those of the file it rendered.
 func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string, args ...string) ([]byte, record, bool) {
 	a.mu.Lock()
 	if j.dir == "" {
@@ -206,6 +231,9 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 		defer rec.close()
 	}
+	if j.Kind == "final" && !a.holds(j.Revision) {
+		return a.changed(s, end, "after dalcy-ui checked it")
+	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
 	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, dst, dir, args...)
 	switch {
@@ -215,6 +243,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return end("failed", err.Error())
 	case res.ExitCode != 0:
 		return end("failed", diagnostic(res))
+	case j.Kind == "final" && !a.holds(j.Revision):
+		return a.changed(s, end, "while dalcy rendered it")
 	}
 	var out map[string]any
 	files := map[string]string{}
@@ -227,26 +257,49 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			return end("discarded", err.Error())
 		}
 	}
+	var size int64
 	for key, role := range roles[j.Kind] {
 		file, _ := out[key].(string)
-		url, err := a.artifact(s, dst, j.dir, file)
+		url, n, err := a.artifact(s, dst, j, file)
 		if err != nil {
 			return end("failed", err.Error())
 		}
-		files[role] = url
+		files[role], size = url, n
 	}
-	a.setJob(s, j, func() { j.State, j.Files, j.ended = "done", files, time.Now() })
+	a.setJob(s, j, func() { j.State, j.Files, j.Size, j.ended = "done", files, size, time.Now() })
 	return res.Stdout, r, true
 }
 
+// holds reports whether the project file's bytes are those of revision.
+func (a *App) holds(revision string) bool {
+	var b []byte
+	err := a.inRoot(func(r *os.Root) (err error) { b, err = r.ReadFile(projectFile); return err })
+	sum := sha256.Sum256(b)
+	return err == nil && hex.EncodeToString(sum[:]) == revision
+}
+
+// changed ends a final whose project changed (when says when) as failed, and checks the project again, so the page
+// loads the new revision and Render video renders it.
+func (a *App) changed(s *server.Session, end func(string, string) ([]byte, record, bool), when string) ([]byte,
+	record, bool) {
+	a.work.Go(func() { a.load(s) })
+	return end("failed", "the project changed "+when+"; dalcy-ui is checking it again, then Render video "+
+		"renders the new one")
+}
+
 // artifact registers a file dalcy wrote, which must be under out, the folder dalcy writes to, where the job's own
-// folder dir was mounted: the file is the one in dir.
-func (a *App) artifact(s *server.Session, out, dir, file string) (string, error) {
+// folder was mounted: the file is the one in that folder. A final is registered as a download under the job's name,
+// with its size; other files have size 0.
+func (a *App) artifact(s *server.Session, out string, j *Job, file string) (string, int64, error) {
 	rel, err := filepath.Rel(filepath.Join(a.folder, out), file)
 	if err != nil || !filepath.IsAbs(file) || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", errors.New("dalcy wrote a preview outside " + out + "/")
+		return "", 0, errors.New("dalcy wrote a preview outside " + out + "/")
 	}
-	return s.Register(filepath.Join(dir, rel))
+	if j.Kind == "final" {
+		return s.Download(filepath.Join(j.dir, rel), j.Name)
+	}
+	url, err := s.Register(filepath.Join(j.dir, rel))
+	return url, 0, err
 }
 
 // jobDir names a new folder for a job of the session, in the session's folder under .dalcy/ui/jobs/, which goes when
@@ -275,7 +328,8 @@ func (a *App) remove(dirs ...string) (err error) {
 	return err
 }
 
-// viewPost takes a viewer request: a draft of the program around a frame, a still of it, or dalcy's scopes of it.
+// viewPost takes a viewer request: a draft of the program around a frame, a still of it, dalcy's scopes of it, or a
+// final render of the whole program (Render video, whose frame is ignored).
 // Each request carries a seq. A viewer starts a job only for a seq higher than any it took, and answers a lower or
 // equal one with no change, so the page can send a request again without starting it twice. A new job of a viewer
 // supersedes the one before it, which stops before the new one starts.
@@ -288,7 +342,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		Frame    int
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || roles[req.Kind] == nil || req.Kind == "sheet" {
-		http.Error(w, "a viewer request takes token, seq, kind (draft, still or scope), revision and frame", 400)
+		http.Error(w, "a viewer request takes token, seq, kind (draft, still, scope or final), revision and frame", 400)
 		return
 	}
 	a.mu.Lock()
@@ -305,7 +359,8 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, fmt.Sprintf("frame %d is outside the program (0 to %d)", req.Frame, p.frames-1), 400)
 		return
 	}
-	v, newer := a.take(s, map[bool]string{true: "scope", false: "viewer"}[req.Kind == "scope"], req.Token, req.Seq)
+	v, newer := a.take(s, cmp.Or(map[string]string{"scope": "scope", "final": "final"}[req.Kind], "viewer"), req.Token,
+		req.Seq)
 	if !newer {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -321,17 +376,24 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		j.From, j.To = max(req.Frame-p.fps, 0), min(req.Frame+4*p.fps, p.frames)
 		args = []string{"render", "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--draft", "--json"}
 	}
+	if req.Kind == "final" { // the whole program, saved as <folder>-<date>.mp4
+		j.From, j.To = 0, p.frames
+		j.Name = filepath.Base(a.folder) + "-" + time.Now().Format("2006-01-02") + ".mp4"
+		j.Revision, j.Length = p.revision, float64(p.frames)/float64(max(p.fps, 1))
+		args = []string{"render", "-o", ".dalcy/preview/final.mp4", "--json"}
+	}
 	// A GET after this request's 204 must see the job even before the worker starts.
 	a.registerJobLocked(s, j)
+	v.cur = j
 	a.work.Go(func() { // the newest request's job replaces the one of its kind before it
 		defer cancel()
 		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {
-			a.mu.Lock()
 			old := j.dir
-			if v.token == j.Token && v.seq == j.ID {
-				old, v.dirs[j.Kind] = v.dirs[j.Kind], j.dir
-			}
-			a.mu.Unlock()
+			a.setJob(s, j, func() {
+				if v.token == j.Token && v.seq == j.ID {
+					old, v.dirs[j.Kind], v.done = v.dirs[j.Kind], j.dir, j
+				}
+			})
 			_ = a.remove(old)
 		}
 	})
