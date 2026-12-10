@@ -29,6 +29,9 @@ type Job struct {
 	Plan    string            `json:"plan,omitempty"` // the plan a draft or still previews
 	Name    string            `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
 	Size    int64             `json:"size,omitempty"` // a done final's file size
+	// Revision and Length are a final's project revision and its length in seconds, kept with its file.
+	Revision string  `json:"revision,omitempty"`
+	Length   float64 `json:"length_s,omitempty"`
 	From    int               `json:"from"`           // program frames: a draft's range [from, to), or the frame
 	To      int               `json:"to"`
 	State   string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
@@ -52,6 +55,7 @@ type view struct {
 	cancel     context.CancelFunc
 	dirs       map[string]string // by kind, the folder of the view's newest done job, which the view owns
 	done       *Job              // the job of that folder
+	cur        *Job              // the job of the newest request
 }
 
 // pagePost gives a loading page its token: a number from the session's own counter, above every token before it.
@@ -119,11 +123,13 @@ func (a *App) take(s *server.Session, kind string, token, seq int64) (*view, boo
 
 // jobList is the session's jobs as the strip gets them. rev grows with every change, so the page keeps the newest
 // list when an answer to GET /api/jobs and a jobs event arrive out of order.
-// Final is the newest done final render, which stays after the strip dropped its job.
+// Final is the newest done final render, which stays after the strip dropped its job, and Render is the job of the
+// session's newest Render video request, from any page, in whatever state it is.
 type jobList struct {
-	Rev   int64 `json:"rev"`
-	Jobs  []Job `json:"jobs"`
-	Final *Job  `json:"final,omitempty"`
+	Rev    int64 `json:"rev"`
+	Jobs   []Job `json:"jobs"`
+	Final  *Job  `json:"final,omitempty"`
+	Render *Job  `json:"render,omitempty"`
 }
 
 // jobsLocked returns the session's jobs with each one's elapsed time as of now. a.mu is held.
@@ -142,9 +148,13 @@ func (a *App) jobsLocked(s *server.Session) jobList {
 	for _, j := range a.jobs[s] {
 		l.Jobs = append(l.Jobs, snap(j))
 	}
-	if v := a.views[s]["final"]; v != nil && v.done != nil {
-		f := snap(v.done)
-		l.Final = &f
+	if v := a.views[s]["final"]; v != nil && v.cur != nil {
+		r := snap(v.cur)
+		l.Render = &r
+		if v.done != nil {
+			f := snap(v.done)
+			l.Final = &f
+		}
 	}
 	return l
 }
@@ -344,10 +354,12 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	if req.Kind == "final" { // the whole program, saved as <folder>-<date>.mp4
 		j.From, j.To = 0, p.frames
 		j.Name = filepath.Base(a.folder) + "-" + time.Now().Format("2006-01-02") + ".mp4"
+		j.Revision, j.Length = p.revision, float64(p.frames)/float64(max(p.fps, 1))
 		args = []string{"render", "-o", ".dalcy/preview/final.mp4", "--json"}
 	}
 	// A GET after this request's 204 must see the job even before the worker starts.
 	a.registerJobLocked(s, j)
+	v.cur = j
 	a.work.Go(func() { // the newest request's job replaces the one of its kind before it
 		defer cancel()
 		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {

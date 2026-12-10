@@ -35,6 +35,13 @@ V.jobName = (j, fps) => {
   return (j.kind === "still" ? "Still " : "dalcy scope ") + tc(j.from);
 };
 
+// finalState is Render video's state from the session's newest render r and newest done render f: busy while r
+// waits or runs, the failure of an r that did not finish, and whether f is of another revision than rev.
+V.finalState = (r, f, rev) => {
+  const busy = !!r && (r.state === "waiting" || r.state === "running");
+  return { busy, failed: r && !busy && r.state !== "done" ? V.jobState(r, 0) : "", older: !!f && f.revision !== rev };
+};
+
 // jobState is the strip's text for a job; elapsed is the job's running time in seconds.
 V.jobState = (j, elapsed) => ({
   waiting: "waiting for the job before it", running: "running " + elapsed.toFixed(1) + " s",
@@ -208,7 +215,7 @@ function plot(canvas, counts, w, h, bars) {
 // vw.mode is what the user asked the viewer for; vw.shown is the picture on screen and what it is (its mode, clip or
 // job), or null while the asked-for picture is not ready. jobsRev is the newest job list's number.
 const vw = { mode: null, clip: null, jobs: [], jobsRev: 0, at: 0, send: null, scopeSend: null, scopes: null, err: "",
-  shown: null, final: null, finalSend: null, finalErr: "" };
+  shown: null, final: null, render: null, finalSend: null, finalErr: "" };
 
 // program is the playhead's program frame, or null when a cut removed it.
 function program() {
@@ -216,10 +223,10 @@ function program() {
   return c ? T.toProgram(c.steps, Math.round(tl.st.playhead)) : null;
 }
 
-// latestJob is the job of the newest request of a kind ("viewer", "scope" or "final"), or undefined. A job is matched by its
+// latestJob is the job of the newest request of a kind ("viewer" or "scope"), or undefined. A job is matched by its
 // page token, number and kind, so a job of another page or kind never stands in for it.
 function latestJob(kind) {
-  const seq = { viewer: vw.send, scope: vw.scopeSend, final: vw.finalSend }[kind].latest();
+  const seq = (kind === "scope" ? vw.scopeSend : vw.send).latest();
   return vw.jobs.find((j) => seq > 0 && j.token === tl.token && j.id === seq && V.kind(j.kind) === kind);
 }
 
@@ -348,7 +355,7 @@ function elapsed(j, now) { return j.elapsed_s + (j.state === "running" ? (now - 
 // setJobs takes a job list from GET /api/jobs or a jobs event, unless the page already has a newer one.
 function setJobs(list) {
   if (!list || list.rev <= vw.jobsRev) return;
-  [vw.jobs, vw.jobsRev, vw.final] = [list.jobs || [], list.rev, list.final || null];
+  [vw.jobs, vw.jobsRev, vw.final, vw.render] = [list.jobs || [], list.rev, list.final || null, list.render || null];
   vw.at = performance.now();
   showJobs();
   show();
@@ -362,14 +369,14 @@ function renderFinal() {
   showFinal();
 }
 
-// showFinal shows Render video's state: this page's newest final while it runs or after it failed, and the newest
-// done final as a link that saves it.
+// showFinal shows Render video's state from the session's newest render, whichever page asked for it, and the newest
+// done render as a link that saves it, with its own length, marked older when the project changed since.
 function showFinal() {
-  const c = check(), fps = c ? c.fps : 24, j = latestJob("final"), f = vw.final;
-  const busy = j && (j.state === "waiting" || j.state === "running");
-  $("final-render").disabled = !c || busy || tl.stale || tl.ended;
-  $("final-state").textContent = vw.finalErr || (busy ? "Rendering the video; this takes minutes." :
-    j && j.state !== "done" ? V.jobState(j, 0) : f ? "Ready: " + size(f.size) + ", " + T.timecode(f.to, fps) : "");
+  const c = check(), f = vw.final, st = V.finalState(vw.render, f, c ? c.revision : "");
+  $("final-render").disabled = !c || st.busy || tl.stale || tl.ended;
+  $("final-state").textContent = vw.finalErr || [st.busy ? "Rendering the video; this takes minutes." : st.failed,
+    f ? (st.older ? "Older render, from before the last change: " : "Ready: ") + size(f.size) + ", " +
+      length(f.length_s) : ""].filter(Boolean).join(" · ");
   const a = $("final-save");
   a.hidden = !f;
   if (f) [a.href, a.download] = [f.files.video, f.name];

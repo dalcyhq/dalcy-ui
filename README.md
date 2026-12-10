@@ -38,7 +38,8 @@ yet stays on the page, disabled, and its tooltip says why.
 
 Render video renders the whole program (`dalcy render -o`) as a job that drafts and stills do not supersede. When it
 is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer render replaces the file only once it is
-done. On a phone over plain http the browser saves it to Downloads (Android) or Files (iOS).
+done. The button stays disabled while any page of the session renders, and a render made before the project's
+last change is marked older. The browser saves the file to Downloads (Android) or Files (iOS).
 
 The drawer on the right talks to the user's installed `claude`, and its replies stream in as Claude writes them. A
 message carries the selection chips shown above the input (clip, range, playhead, each with the project revision),
