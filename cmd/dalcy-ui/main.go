@@ -41,7 +41,16 @@ func main() {
 	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
 	addHost := func(s string) error { listen.AllowHosts = append(listen.AllowHosts, s); return nil }
 	flag.Func("allow-host", "accept this `name` in the Host and Origin headers; repeatable", addHost)
-	const usage = "usage: dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... <folder>"
+	addUser := func(s string) error {
+		if s == "" {
+			return errors.New("want a login such as alice@example.com")
+		}
+		listen.TailscaleUsers = append(listen.TailscaleUsers, s)
+		return nil
+	}
+	flag.Func("tailscale-user", "sign in this Tailscale `login` from tailscale serve without the token; repeatable", addUser)
+	const usage = "usage: dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
+		"<folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() != 1 {

@@ -91,9 +91,18 @@ type instance struct {
 	cookie string // the session cookie's name; browsers share loopback cookies across ports, so it names the port
 	base   context.Context
 
+	users    map[string]struct{} // the Tailscale logins signed in by tailscale serve's identity header
+	served   map[string]struct{} // the --allow-host names, which tailscale serve sends as Host without a port
 	mu       sync.Mutex
 	used     bool
 	sessions map[string]*Session
+	logins   map[string]*login // the session of each Tailscale login
+}
+
+// login is a Tailscale login's session; ready closes once the app started it.
+type login struct {
+	ss    *Session
+	ready chan struct{}
 }
 
 func randHex(n int) string {
@@ -118,7 +127,14 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
-		sessions: map[string]*Session{}}
+		sessions: map[string]*Session{}, users: map[string]struct{}{}, logins: map[string]*login{},
+		served: map[string]struct{}{}}
+	for _, u := range s.listen.TailscaleUsers {
+		in.users[u] = struct{}{}
+	}
+	for _, n := range b.names {
+		in.served[n] = struct{}{}
+	}
 	ctrl := &Controller{done: make(chan struct{})}
 	if in.hosts, in.dial, ctrl.launchURL, err = b.hosts(strconv.Itoa(in.port), in.token); err != nil {
 		_, _ = ln.Close(), root.Close()
@@ -149,14 +165,33 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 
 func (in *instance) hostOK(h string) bool { _, ok := in.hosts[h]; return ok }
 
-// originOK accepts only the request's own origin, the Host it was sent to, when hostOK (the one Host check) does.
+// originOK accepts only the request's own origin, the Host it was sent to, when hostOK (the one Host check) does, or
+// its https origin for a request that tailscale serve proxied (servedOK).
 func (in *instance) originOK(r *http.Request, o string) bool {
-	return o == "http://"+r.Host && in.hostOK(r.Host)
+	return o == "http://"+r.Host && in.hostOK(r.Host) || o == "https://"+r.Host && in.servedOK(r)
+}
+
+// servedOK accepts a request that tailscale serve proxied over https for a signed-in login, to an --allow-host name.
+func (in *instance) servedOK(r *http.Request) bool {
+	_, ok := in.served[r.Host]
+	return ok && in.tailscaleLogin(r) != ""
+}
+
+// tailscaleLogin is the Tailscale-User-Login of a request that tailscale serve proxied for a login on the
+// --tailscale-user list, or "". Serve removes the header a browser sent and adds its own, so it is trusted only from
+// loopback, where serve connects from; Funnel traffic and tagged devices carry none.
+func (in *instance) tailscaleLogin(r *http.Request) string {
+	login := r.Header.Get("Tailscale-User-Login")
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	if _, ok := in.users[login]; !ok || err != nil || !ap.Addr().Unmap().IsLoopback() {
+		return ""
+	}
+	return login
 }
 
 func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A page on another name that resolves to 127.0.0.1 sends its own Host: refuse it (DNS rebinding).
-	if !in.hostOK(r.Host) {
+	if !in.hostOK(r.Host) && !in.servedOK(r) {
 		http.Error(w, "bad host", http.StatusForbidden)
 		return
 	}
@@ -177,6 +212,9 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ss := in.session(r)
+	if ss == nil {
+		ss = in.identity(w, r)
+	}
 	if ss == nil {
 		http.Error(w, "no session", http.StatusUnauthorized)
 		return
@@ -300,10 +338,41 @@ func (in *instance) launch(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+// identity signs in a request that tailscale serve proxied for a login on the --tailscale-user list (tailscaleLogin):
+// it gives the request that login's session, started on first use, and its cookie. Every request of the login waits
+// until the app started the session.
+func (in *instance) identity(w http.ResponseWriter, r *http.Request) *Session {
+	name := in.tailscaleLogin(r)
+	if name == "" {
+		return nil
+	}
+	in.mu.Lock()
+	l := in.logins[name]
+	if l == nil {
+		l = &login{ss: newSession(in.base, in.root), ready: make(chan struct{})}
+		l.ss.addr, in.logins[name] = in.dial, l
+		in.mu.Unlock()
+		in.app.StartSession(l.ss)
+		in.mu.Lock()
+		in.sessions[l.ss.id] = l.ss // reachable by its cookie only once started
+		close(l.ready)
+	}
+	in.mu.Unlock()
+	<-l.ready
+	http.SetCookie(w, &http.Cookie{Name: in.cookie, Value: l.ss.id, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode})
+	return l.ss
+}
+
 // end forgets the session and cancels its context, which stops its event streams and jobs.
 func (in *instance) end(ss *Session) {
 	in.mu.Lock()
 	delete(in.sessions, ss.id)
+	for name, l := range in.logins {
+		if l.ss == ss {
+			delete(in.logins, name)
+		}
+	}
 	in.mu.Unlock()
 	ss.cancel()
 }
@@ -316,10 +385,13 @@ const (
 
 var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`) // labels of 1 to 63
 
-// Listen is where the server listens and which extra Host names it accepts.
+// Listen is where the server listens, which extra Host names it accepts and which Tailscale logins it signs in.
 type Listen struct {
 	Addr       string   // ip:port; an empty or unspecified IP is every interface; empty Addr is DefaultAddr
 	AllowHosts []string // names or IP addresses without a port; a listen address that is not loopback needs one
+	// TailscaleUsers are the logins (such as alice@example.com) that tailscale serve's identity header signs in
+	// without the launch token.
+	TailscaleUsers []string
 }
 
 // Check reports what is wrong with l, in terms of the dalcy-ui flags.

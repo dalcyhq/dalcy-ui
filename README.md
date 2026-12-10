@@ -144,6 +144,21 @@ A listener that is not loopback exposes a server that runs dalcy on the folder a
 everyone who can reach the port. Only the one-time launch URL stands between them and it. Use it only on a trusted
 network, such as a tailnet.
 
+Behind `tailscale serve`, dalcy-ui can sign in a phone or another browser by its Tailscale login instead of the
+launch URL. Listen on loopback, name the serve host and each login allowed in:
+
+```sh
+dalcy-ui --no-open --listen 127.0.0.1:8080 --allow-host box.example.ts.net --tailscale-user alice@example.com ~/videos/trip
+tailscale serve --bg 8080
+```
+
+Serve proxies `https://box.example.ts.net/` to the port and adds the `Tailscale-User-Login` header after removing any
+the browser sent. dalcy-ui trusts that header only on a request from loopback, where serve connects from, and only for
+a listed login. Such a request gets that login's session, made on first use, so each request signs in again after
+dalcy-ui restarts. Requests that are not from serve (another address, another login, no header, Funnel traffic or a
+tagged device) still need the launch URL. Any program on this machine can send the header too, so use it only on a
+machine whose local users you trust.
+
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
