@@ -408,11 +408,13 @@ const ACTIONS = [
   { name: "zoom in key", keys: ["=", "+"], when: check, run: () => zoomBy(2) },
   { name: "zoom out key", keys: ["-"], when: check, run: () => zoomBy(0.5) },
   { name: "transport keys", keys: [" ", "j", "J", "k", "K", "l", "L", "ArrowLeft", "ArrowRight", "i", "I", "o", "O"],
-    when: check, run: (b, e) => {
-      tl.st = T.key(tl.st, e.key, frames());
-      keepInView();
-      update();
-    } },
+    when: check, run: (b, e) => transport(e.key) },
+  { name: "transport-back", run: () => transport("ArrowLeft") }, // the transport keys' buttons, for touch
+  { name: "transport-play", run: () => transport(" ") },
+  { name: "transport-next", run: () => transport("ArrowRight") },
+  { name: "mark-in", run: () => transport("i") },
+  { name: "mark-out", run: () => transport("o") },
+  { name: "pane", run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
   { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
   { name: "draft-here", run: () => draft() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
@@ -479,6 +481,24 @@ function input(e) {
 
 function $(id) { return document.getElementById(id); }
 
+// transport applies a transport key (T.key) to the playhead, from the key or its button.
+function transport(key) {
+  tl.st = T.key(tl.st, key, frames());
+  keepInView();
+  update();
+}
+
+// showPane opens one pane of the narrow layout: media, edit (the viewer above the timeline) or chat. The wide layout
+// shows every pane, so there it changes nothing on screen.
+function showPane(name) {
+  document.body.dataset.pane = name;
+  for (const b of document.querySelectorAll("#tabs button")) {
+    if (b.dataset.pane === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  draw(); // a hidden canvas has no width
+  controls();
+}
+
 function check() { return tl.project && tl.project.state === "ready" ? tl.project.check : null; }
 
 function frames() { const c = check(); return c ? T.baseFrames(c.clips) : 0; }
@@ -524,6 +544,8 @@ function controls() {
       "The folder already has a project." : ""),
     "zoom-out": noProject, "zoom-in": noProject, "zoom-fit": noProject, "scopes-toggle": noProject,
     "viewer-play": noProject || video, "draft-here": ask || noProject, "scope-check": ask || noProject,
+    "transport-back": noProject, "transport-play": noProject, "transport-next": noProject, "mark-in": noProject,
+    "mark-out": noProject,
   };
   // The drawer: Claude must be installed and its chat loaded, and a saved conversation picked or dropped first.
   const d = typeof dw === "object" ? dw : { missing: false, st: null, cards: [] };
@@ -554,6 +576,17 @@ function controls() {
     const on = b.className === "refused" && reason.startsWith("Not a clip edit"); // greyed, still a cut
     Object.assign(b, { disabled: !!reason && !on, title: reason }); // Allow, Decline: d.cards
   }
+  // A touch screen never shows a title, so each part of the page (.why-scope) also lists the distinct reasons of its
+  // shown controls in its .why line. The Chat tab counts the plan requests and cards that wait for the user.
+  const lines = new Map();
+  for (const [b, reason] of all) {
+    const box = reason && b.getClientRects().length ? b.closest(".why-scope") : null;
+    if (box) lines.set(box, (lines.get(box) || new Set()).add(reason));
+  }
+  for (const w of document.querySelectorAll(".why")) w.textContent = [...(lines.get(w.closest(".why-scope")) || [])].join(" ");
+  const waiting = (d.st ? d.st.requests.filter((q) => q.state === "pending").length : 0) +
+    (typeof pl === "object" ? pl.cards.filter((c) => c.state === "ready").length : 0);
+  $("chat-count").textContent = waiting ? String(waiting) : "";
 }
 
 // refused handles dalcy-ui refusing the page itself, and reports whether r was such a refusal: a later page took
@@ -751,6 +784,7 @@ function draw() {
   const tracks = T.tracks(c.clips);
   const dpr = window.devicePixelRatio || 1;
   const width = canvas.clientWidth;
+  if (!width) return; // hidden in another pane of the narrow layout
   const height = RULER + lane() + tracks.length * TRACK;
   canvas.style.height = height + "px";
   canvas.width = Math.round(width * dpr);
@@ -879,6 +913,56 @@ function keepInView() {
   if (x < 0 || x > v.width) tl.view = T.clampView({ ...v, start: tl.st.playhead - (x < 0 ? v.width / v.ppf : 0) }, frames());
 }
 
+// tg is a touch gesture on the timeline: the touches down by pointer ID, its kind ("" until known, then drag, pinch
+// or hold), the long-press timer, the pinch's start, and whether the click that follows is eaten. A tap stays the
+// canvas's click; one finger moved past TAP_PX drags the playhead; two fingers zoom around and pan with their
+// midpoint; a finger held HOLD_MS opens "Ask about this", as a right-click does.
+const tg = { pts: new Map(), kind: "", hold: 0, pinch: null, eat: false };
+const TAP_PX = 8, HOLD_MS = 500;
+
+function startTouch(canvas) {
+  const spread = () => {
+    const [a, b] = [...tg.pts.values()], r = canvas.getBoundingClientRect();
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2 - r.left };
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" || !tl.view) return;
+    if (tg.pts.size === 0) [tg.kind, tg.eat] = ["", false];
+    tg.pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+    clearTimeout(tg.hold);
+    if (tg.pts.size === 1) tg.hold = setTimeout(() => { if (!tg.kind) { tg.kind = "hold"; askMenu(e); } }, HOLD_MS);
+    if (tg.pts.size === 2) {
+      const s = spread();
+      [tg.kind, tg.pinch] = ["pinch", { ...s, view: tl.view, frame: tl.view.start + s.x / tl.view.ppf }];
+    }
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const p = tg.pts.get(e.pointerId);
+    if (!p) return;
+    [p.x, p.y] = [e.clientX, e.clientY];
+    if (!tg.kind && Math.hypot(p.x - p.x0, p.y - p.y0) > TAP_PX) {
+      tg.kind = "drag";
+      clearTimeout(tg.hold);
+    }
+    if (tg.kind === "drag") {
+      const x = e.clientX - canvas.getBoundingClientRect().left;
+      tl.st = { ...tl.st, speed: 0, playhead: Math.min(Math.max(T.frameAt(tl.view, x), 0), Math.max(frames() - 1, 0)) };
+      update();
+    } else if (tg.kind === "pinch" && tg.pts.size === 2) {
+      const s = spread(), v = tg.pinch.view, ppf = v.ppf * (s.d / tg.pinch.d);
+      tl.view = T.clampView({ start: tg.pinch.frame - s.x / ppf, ppf, width: v.width }, frames());
+      draw();
+    }
+  });
+  const up = (e) => {
+    if (!tg.pts.delete(e.pointerId)) return;
+    clearTimeout(tg.hold);
+    tg.eat = !!tg.kind;
+  };
+  canvas.addEventListener("pointerup", up);
+  canvas.addEventListener("pointercancel", up);
+}
+
 function tick(now) {
   const c = check();
   if (c && tl.st.speed) {
@@ -902,6 +986,11 @@ function start() {
   }, WAIT_MS, ids.next);
   const canvas = $("timeline");
   canvas.addEventListener("click", (e) => {
+    if (tg.eat) { // the click a drag, pinch or long press ends with: it neither selects nor closes the Ask menu
+      tg.eat = false;
+      e.stopPropagation();
+      return;
+    }
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (!tl.view) return;
@@ -920,6 +1009,7 @@ function start() {
       draw();
     }
   }, { passive: false });
+  startTouch(canvas);
   window.addEventListener("resize", draw);
   events.addEventListener("project", (e) => showProject(JSON.parse(e.data)));
   events.addEventListener("open", () => { tl.online = true; loadProject(); });

@@ -40,6 +40,15 @@ only chip and starts the question. Claude can read the folder, ask for the timel
 the user allows or declines each `propose_plan` call. Notices from dalcy-ui (a refused tool, a hook that ran, a failed
 start) show in the conversation.
 
+In a window 899 px wide or less, such as a phone, the page shows one pane at a time, and a tab bar at the bottom
+switches between them: Media (the file list), Edit (the viewer above the timeline, or beside it when the window is
+under 500 px tall) and Chat (the drawer). The Chat tab shows how many plan requests and ready plan cards wait for the
+user. On a touch screen every control is at least 44 by 44 CSS px, text fields use 16 px text, and the reasons that
+disabled controls give in their tooltips also show as a line of text in their part of the page. On the timeline, a tap
+selects, a one-finger drag moves the playhead, two fingers pinch to zoom and pan, and a long press offers "Ask about
+this". The buttons under the zoom buttons step one frame back or forward, play, and set In and Out. While the soft
+keyboard is up, the tab bar hides and the chat input stays above the keyboard.
+
 A plan is a list of dalcy ops at one project revision. Claude's allowed `propose_plan` call makes one, and so do the
 buttons under the timeline: Cut (or B) makes a `range.cut` of the marked range, and Grade the range makes a
 `layer.add` with a `color` effect of the exposure, contrast and saturation typed beside it. Delete clip (or the Delete
