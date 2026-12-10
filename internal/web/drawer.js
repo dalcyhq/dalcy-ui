@@ -44,9 +44,11 @@ function mayShow(st) { return !!st && (!dw.st || st.rev > dw.st.rev) && !tl.stal
 
 function showChat(st) {
   if (!mayShow(st)) return;
-  // The log, or in the Chat pane the whole pane, follows the newest message only while it is scrolled to the end, so
-  // a user who scrolled up to read keeps their place while Claude answers.
-  const follow = [$("drawer-log"), $("drawer")].filter((e) => e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
+  // Whatever scrolls the transcript (the log on a desktop, main on a phone) follows the newest message only while it
+  // is scrolled to the end, so a user who scrolled up to read keeps their place while Claude answers. An element that
+  // does not scroll counts as at the end and does not move.
+  const follow = [$("drawer-log"), $("drawer"), document.querySelector("main"), document.scrollingElement]
+    .filter((e) => e && e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
   dw.st = st;
   $("drawer-status").textContent = chatStatus[st.lost ? "lost" : st.status] || st.status;
   $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by Claude but not shown here." : "";
