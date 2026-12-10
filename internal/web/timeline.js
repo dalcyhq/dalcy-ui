@@ -415,7 +415,7 @@ const ACTIONS = [
   { name: "mark-in", run: () => transport("i") },
   { name: "mark-out", run: () => transport("o") },
   { name: "pane", local: true, run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
-  { name: "review-plans", local: true, run: () => openPlanReview() },
+  { name: "review-plans", local: true, run: () => { $("plan-review").showModal(); controls(); } },
   { name: "review-plans-close", local: true, run: () => $("plan-review").close() },
   { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
   { name: "draft-here", run: () => draft() },

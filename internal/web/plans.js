@@ -103,14 +103,6 @@ function selectReviewCard() {
   controls();
 }
 
-function openPlanReview() {
-  const latest = pl.cards.at(-1);
-  if (!latest) return;
-  $("review-card").value = String(latest.key);
-  $("plan-review").showModal();
-  selectReviewCard();
-}
-
 function split() {
   const box = tag("div", "split"), range = tag("input");
   box.append(tag("img"), Object.assign(tag("img", "after"), { alt: "After the plan" }));
