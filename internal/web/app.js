@@ -67,6 +67,35 @@ function openSheet(f) {
   document.getElementById("viewer").show(); // not modal: the drawer and the command bar stay usable
 }
 
+// The import block adds the picked files to the folder one at a time through upload(), each with its progress and
+// outcome. dalcy-ui then lists, probes and sheets each file as it arrives. controls() turns the picker off while
+// files go up.
+const im = { busy: false };
+
+async function importFiles(files) {
+  im.busy = true;
+  controls();
+  const rows = files.map((f) => el("li", "", f.name + " · waiting"));
+  document.getElementById("import-state").replaceChildren(...rows);
+  for (const [i, file] of files.entries()) {
+    const shown = (s) => { rows[i].textContent = file.name + " · " + s; };
+    try {
+      const r = await upload(file, shown);
+      shown(r.ok ? "added" : "not added: " + (refused(r) ? "the page was setting itself up; try again" : r.text.trim()));
+    } catch (err) {
+      shown("not added: " + err.message);
+    }
+  }
+  im.busy = false;
+  controls();
+}
+
+document.getElementById("import-files").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = ""; // the same file can be picked again after a refusal
+  if (files.length) importFiles(files);
+});
+
 let rev = 0;
 const sheets = new Map(); // the files of the listing shown, by name, for open-sheet
 

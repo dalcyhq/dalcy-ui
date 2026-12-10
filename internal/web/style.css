@@ -57,6 +57,10 @@ main { min-width: 0; }
 .media-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
   margin-bottom: 8px; }
 .media-heading h2 { margin: 0; font-size: 16px; font-weight: 650; }
+#import { margin-bottom: 8px; }
+#import label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#import-files { min-width: 0; max-width: 100%; }
+#import-state { list-style: none; margin: 4px 0 0; padding: 0; color: var(--muted); }
 #files { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .file { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; background: var(--control);
   border: 1px solid var(--line); border-radius: 9px; padding: 8px; }

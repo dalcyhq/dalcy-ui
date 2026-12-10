@@ -184,10 +184,14 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 	case http.MethodPost:
+		limit := int64(64 << 10)
+		if r.URL.Path == UploadPath {
+			limit = MaxUpload
+		}
 		if !in.writeOK(w, r, ss) {
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -239,15 +243,25 @@ func (in *instance) serveAgent(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeOK requires the same-origin Origin header, a JSON body (not a type a cross-site form can send) and the CSRF
-// header.
+// UploadPath takes a media file as the raw body, up to MaxUpload bytes; every other POST takes JSON up to 64 KiB.
+const (
+	UploadPath       = "/api/upload"
+	MaxUpload  int64 = 8 << 30
+)
+
+// writeOK requires the same-origin Origin header, a JSON body (UploadPath: application/octet-stream), neither a type a
+// cross-site form can send, and the CSRF header.
 func (in *instance) writeOK(w http.ResponseWriter, r *http.Request, ss *Session) bool {
 	if !in.originOK(r, r.Header.Get("Origin")) {
 		http.Error(w, "origin required", http.StatusForbidden)
 		return false
 	}
-	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-		http.Error(w, "json only", http.StatusUnsupportedMediaType)
+	want := "application/json"
+	if r.URL.Path == UploadPath {
+		want = "application/octet-stream"
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != want {
+		http.Error(w, want+" only", http.StatusUnsupportedMediaType)
 		return false
 	}
 	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Dalcy-CSRF")), []byte(ss.csrf)) != 1 {

@@ -59,6 +59,8 @@ type App struct {
 	queue  chan struct{}  // holds the one job that runs (or applies a plan) at a time
 	work   sync.WaitGroup // every goroutine that runs dalcy
 	hashes hashCache      // the SHA-256 of the files previews read
+	// uploading is held while a file is added to the folder: one upload at a time.
+	uploading sync.Mutex
 
 	mu       sync.Mutex
 	lists    map[*server.Session]*Listing
@@ -208,6 +210,8 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		a.newEdit(w, r, s)
 	case "POST /api/page":
 		a.pagePost(w, s)
+	case "POST " + server.UploadPath:
+		a.upload(w, r, s)
 	case "POST /api/selection":
 		a.selectionPost(w, r, s)
 	case "POST /api/view":

@@ -4,6 +4,12 @@ dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy)
 opens a folder and lists the media files at its top level with their size, picture size, frame rate, length and
 codecs from `dalcy probe`, and each video's `dalcy sheet` (a labelled still for every second).
 
+Add clips, on the Media pane, sends `.mp4`, `.mov` and `.m4v` files from the browser (a phone's camera roll, say)
+into the folder, one at a time, each up to 8 GiB, with its progress. A file is written as `.<name>.part` and moved to
+its name when it is whole, so a cut upload leaves no media file. dalcy-ui refuses a name that is already in the
+folder, a name with a path or a leading dot, and a second upload while one runs. It then lists, probes and sheets the
+new file. New edit waits until every picked file is in.
+
 In a folder without a project, New edit in Media runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
 file. dalcy-ui refuses New edit when that file exists, and dalcy refuses too. The timeline shows the project's tracks
 and clips from `dalcy check`, before cuts: clips stay at their base frames, and each op is a marker at the base frames
