@@ -149,7 +149,7 @@ button.refused { opacity: 0.6; font-style: italic; }
 /* narrow and short (a phone on its side): the viewer and the timeline side by side, each scrolling itself, and a one
    line header. */
 @media (max-width: 899px) and (max-height: 500px) {
-  #status { display: none; }
+  #status:not(.ended) { display: none; }
   #drawer-form textarea { height: 44px; }
   body[data-pane="edit"] main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr);
     gap: 8px; overflow: hidden; }
