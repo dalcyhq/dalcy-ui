@@ -28,6 +28,23 @@ V.jobState = (j, elapsed) => ({
   superseded: "superseded by a newer request", stopped: "stopped: " + j.error,
 }[j.state] || j.state);
 
+// V.effects describes a layer op's effects: each effect's name and settings, such as "color (contrast 1.2)".
+V.effects = (op) => (op?.effects || []).flatMap((e) => Object.entries(e)).map(([name, v]) => name +
+  (v && typeof v === "object" ? " (" + Object.entries(v).map(([k, x]) => k + " " + x).join(", ") + ")" :
+    v === true || v == null ? "" : " " + v)).join(", ");
+
+// V.applied names each step of a checked project in program time, oldest first. ops are the project file's ops at
+// the same revision, or none; a step uses the op of its index only when both name the same op.
+V.applied = (c, ops) => (c.steps || []).map((s) => {
+  const op = ops?.[s.index]?.op === s.op ? ops[s.index] : null, tc = (f) => T.timecode(f, c.fps);
+  const range = tc(s.from_frame) + "–" + tc(s.to_frame), effects = V.effects(op), id = s.id || op?.id;
+  if (s.op === "range.cut") return { title: "Cut " + range + " from the edit",
+    detail: (s.frames_before - s.frames_after) + " frames shorter" };
+  return { title: (s.op === "layer.add" ? "Layer" : s.op) + (id ? " " + id : "") + (effects ? ": " + effects : ""),
+    detail: "Applied to " + range };
+});
+
+// vw.job is the job of the latest preview request, as last seen in a job list.
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
   shown: null, err: "", final: null, render: null, finalSend: null, finalErr: "" };
@@ -159,7 +176,21 @@ function previewLive() {
   return true;
 }
 
+function showApplied() {
+  const c = check(), items = c ? V.applied(c, tl.project.ops) : [];
+  $("applied-count").textContent = items.length ? "(" + items.length + ")" : "";
+  $("applied-empty").hidden = items.length > 0;
+  $("applied-list").replaceChildren(...items.map(({ title, detail }) => {
+    const li = document.createElement("li");
+    li.append(Object.assign(document.createElement("strong"), { textContent: title }),
+      Object.assign(document.createElement("span"), { className: "facts-line", textContent: detail }));
+    return li;
+  }));
+}
+
 function startViewer() {
+  if (window.matchMedia?.("(max-width: 760px)").matches) $("applied").open = false; // a phone opens it when asked
+  document.addEventListener("project", showApplied);
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
   const video = $("viewer-video");

@@ -28,6 +28,12 @@ is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer rend
 done. The button stays disabled while any page of the session renders, and a render made before the project's
 last change is marked older. The browser saves the file to Downloads (Android) or Files (iOS).
 
+Applied edits lists the ops of the checked project, oldest first, from the steps of `dalcy check --json`. A cut
+reads as its program time range, measured after the earlier ops, and how many frames it removed. A layer reads as
+its ID and range, with its effects when dalcy-ui read the project file at the same revision it checked. The list is
+read-only. To change or undo an edit, ask Claude. The list is open beside the conversation on a desktop and closed
+under Result on a phone.
+
 The Claude panel talks to the user's installed `claude` and streams its replies. Ask about the preview time attaches
 the program position and project revision to the next message. Use × to remove that position before sending.
 Ctrl-K or / focuses the composer. The page clears an attached position when the project revision changes. Each

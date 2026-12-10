@@ -1,6 +1,8 @@
 package media
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -24,6 +26,9 @@ type Project struct {
 	Error string            `json:"error,omitempty"`
 	Check json.RawMessage   `json:"check,omitempty"`
 	Media map[string]Source `json:"media,omitempty"`
+	// Ops are the project file's ops as written, sent only when the file read has the checked revision, so each one
+	// pairs with the Check step of its index.
+	Ops []map[string]any `json:"ops,omitempty"`
 
 	revision    string // the revision in Check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
@@ -79,7 +84,8 @@ func (a *App) check(s *server.Session) Project {
 	}
 	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision,
 		fps: int(math.Round(out.Fps)), frames: out.Frames}
-	files := mediaFiles(a.folder)
+	files, ops := readProject(a.folder, out.Revision)
+	p.Ops = ops
 	for _, c := range out.Clips {
 		if c.Media == "" {
 			continue // a color or text clip
@@ -97,20 +103,27 @@ func (a *App) check(s *server.Session) Project {
 	return p
 }
 
-// mediaFiles reads only the media map of the project, for display (a file name per key). dalcy-ui reads nothing else
-// of the project file. Any failure returns no names, and the page shows the keys.
-func mediaFiles(folder string) map[string]string {
+// readProject reads the project file for display: the media map (a file name per key), and the ops when the file's
+// bytes are the checked revision (dalcy names a revision by the SHA-256 of the file). dalcy-ui reads nothing else of
+// the project file. Any failure returns nothing, and the page shows the keys and the checked steps alone.
+func readProject(folder, revision string) (map[string]string, []map[string]any) {
 	root, err := os.OpenRoot(folder)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer func() { _ = root.Close() }()
 	b, err := root.ReadFile(projectFile)
-	var doc struct{ Media map[string]string }
-	if err != nil || yaml.Unmarshal(b, &doc) != nil {
-		return nil
+	var doc struct {
+		Media map[string]string
+		Ops   []map[string]any
 	}
-	return doc.Media
+	if err != nil || yaml.Unmarshal(b, &doc) != nil {
+		return nil, nil
+	}
+	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != revision {
+		return doc.Media, nil
+	}
+	return doc.Media, doc.Ops
 }
 
 // newEdit runs `dalcy init` for a folder without a project. The server refuses when the project exists, and dalcy
