@@ -16,7 +16,7 @@ playhead, each with the coordinate (`base`) and the revision it was made in. The
 dalcy-ui for `get_selection`, with the playhead's program frame (`program`, left out when a cut removed it). When a send fails or gets no answer within 10 seconds, the page says so under the chips
 and sends the latest selection again until dalcy-ui takes it.
 
-The viewer under the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
+The Preview panel above the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
 Draft here) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
 render --range --draft`), and the viewer plays it. While the viewer's video plays, it moves the playhead. A clip whose
 file the browser cannot play shows a still from `dalcy still` instead. Until the draft or still asked for last is
@@ -40,6 +40,7 @@ only chip and starts the question. Claude can read the folder, ask for the timel
 the user allows or declines each `propose_plan` call. Notices from dalcy-ui (a refused tool, a hook that ran, a failed
 start) show in the conversation.
 
+On a wide screen, Media sits to the left of Preview and Claude to its right. The timeline spans Media and Preview.
 In a window 899 px wide or less, such as a phone, the page shows one pane at a time, and a tab bar at the bottom
 switches between them: Media (the file list), Edit (the viewer above the timeline, or beside it when the window is
 under 500 px tall) and Chat (the drawer). The Chat tab shows how many plan requests and ready plan cards wait for the

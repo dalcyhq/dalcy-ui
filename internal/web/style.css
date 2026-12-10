@@ -1,25 +1,62 @@
 :root {
   color-scheme: light dark;
-  --bg: #f6f6f4;
-  --card: #ffffff;
-  --text: #1d1d1b;
-  --muted: #6b6b66;
-  --line: #deded8;
+  --bg: #f4f6ef;
+  --card: #fcfdf9;
+  --text: #22291e;
+  --muted: #555f51;
+  --line: #cbd2c4;
+  --control: #e9ede4;
+  --accent: #36551f;
+  --focus: #4e711d;
   --error: #b3261e;
+  --radius: 14px;
+  --gap: 12px;
+  --drawer-width: clamp(240px, 22vw, 305px);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #161615; --card: #22221f; --text: #ecece8; --muted: #a0a09a; --line: #34342f; --error: #f2b8b5; }
+  :root {
+    --bg: #111310;
+    --card: #191c18;
+    --text: #f4f6ee;
+    --muted: #acb5a6;
+    --line: #374033;
+    --control: #242922;
+    --accent: #d0f291;
+    --focus: #d0f291;
+    --error: #ffae9d;
+  }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
-header { padding: 20px 24px 8px; }
-h1 { margin: 0; font-size: 20px; font-weight: 600; }
-h1 span { color: var(--muted); font-weight: 400; margin-left: 8px; }
-#status { margin: 4px 0 0; color: var(--muted); }
-main { padding: 8px 24px 24px; }
-#files { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
-.file { display: grid; grid-template-columns: minmax(160px, 360px) 1fr; gap: 16px; background: var(--card);
-  border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+body > header { border-bottom: 1px solid var(--line); padding: 10px 20px; }
+h1 { margin: 0; font-size: 16px; font-weight: 650; }
+.brand { color: var(--text); font-size: 19px; font-weight: 800; letter-spacing: -.04em; }
+#folder:not(:empty) { border-left: 1px solid var(--line); color: var(--muted); margin-left: 8px; padding-left: 10px; }
+#status { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+button, input, textarea {
+  color: inherit;
+  background: var(--control);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  padding: 5px 10px;
+}
+button { cursor: pointer; }
+button:disabled { color: var(--muted); cursor: default; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+:where(button, input, textarea, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+main { min-width: 0; }
+#media, #viewer-box, #edit, #drawer {
+  min-width: 0;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+:is(#media, #viewer-box, #edit, #drawer) > h2 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
+#files { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.file { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; background: var(--control);
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
 .thumb { display: flex; align-items: center; justify-content: center; min-height: 90px; background: var(--bg);
   border-radius: 4px; overflow: hidden; }
 .thumb img { width: 100%; display: block; cursor: zoom-in; }
@@ -31,47 +68,38 @@ main { padding: 8px 24px 24px; }
 dialog { max-width: min(96vw, 1400px); border: 1px solid var(--line); border-radius: 8px; background: var(--card);
   color: var(--text); padding: 12px 16px 16px; }
 dialog::backdrop { background: rgb(0 0 0 / 60%); }
-#viewer[open] { position: fixed; inset: 16px 400px auto 16px; z-index: 20; width: auto; max-width: none; margin: 0;
-  max-height: calc(100vh - 64px); overflow: auto; box-shadow: 0 8px 32px rgb(0 0 0 / 40%); } /* clear of the drawer */
+#viewer[open] { position: fixed; inset: 16px calc(var(--drawer-width) + 32px) auto 16px; z-index: 20;
+  width: auto; max-width: none; margin: 0; max-height: calc(100dvh - 64px); overflow: auto;
+  box-shadow: 0 8px 32px rgb(0 0 0 / 40%); } /* clear of the drawer */
 dialog h2 { margin: 0 0 8px; font-size: 16px; }
 dialog img { max-width: 100%; display: block; }
 dialog form { float: right; }
 dialog button { font-size: 20px; background: none; border: 0; color: var(--text); cursor: pointer; }
-@media (max-width: 640px) {
-  header, main { padding-left: 16px; padding-right: 16px; }
-  .file { grid-template-columns: 1fr; }
-}
-#form textarea { width: 100%; margin-top: 12px; font: inherit; }
-#edit { margin-bottom: 16px; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
-#edit h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
 .label { font-size: 12px; font-weight: 500; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); }
 .facts-line, .note-line { color: var(--muted); font-size: 13px; font-weight: 400; }
 .note-line:empty { display: none; }
 .tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
-#edit button { font: inherit; padding: 2px 10px; }
 #timeline { display: block; width: 100%; border-radius: 4px; cursor: crosshair; }
 #chips { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 13px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 12px;
   font-variant-numeric: tabular-nums; }
 .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 6px; }
-#viewer-box { margin-bottom: 16px; padding: 12px; background: var(--card); border: 1px solid var(--line);
-  border-radius: 8px; }
-#viewer-video, #viewer-still { display: block; width: 100%; max-height: 40vh; background: #000; object-fit: contain; }
+/* Reserve the same picture box before and after a browser decodes the source dimensions. */
+#viewer-video, #viewer-still { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 40dvh;
+  background: #000; object-fit: contain; }
 #viewer-video[hidden], #viewer-still[hidden], #scopes canvas[hidden], #scopes img[hidden] { display: none; }
 #scopes canvas, #scopes img { height: 192px; margin: 6px 6px 0 0; background: #111; image-rendering: pixelated; }
 #scope-hist { width: 256px; height: 128px !important; }
 #jobs { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--muted);
   font-variant-numeric: tabular-nums; }
-.job.running { color: inherit; } .job.failed, .job.stopped { color: #c44; }
+.job.running { color: inherit; } .job.failed, .job.stopped { color: var(--error); }
 .job .bar { display: inline-block; width: 80px; height: 4px; margin-left: 8px; vertical-align: middle;
   background: linear-gradient(90deg, transparent, currentColor, transparent) no-repeat; background-size: 40% 100%;
   animation: job-bar 1.2s linear infinite; }
 @keyframes job-bar { from { background-position: -60% 0; } to { background-position: 160% 0; } }
-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); grid-template-rows: auto 1fr; }
-header { grid-column: 1; }
-#drawer { grid-row: 1 / span 2; grid-column: 2; position: sticky; top: 0; height: 100vh; box-sizing: border-box;
-  display: flex; flex-direction: column; gap: 6px; padding: 12px; border-left: 1px solid var(--line); }
-#drawer h2 { margin: 0; font-size: 15px; }
+@media (prefers-reduced-motion: reduce) { .job .bar { animation: none; } }
+#drawer { display: flex; flex-direction: column; gap: 6px; }
+#drawer > h2 { margin-bottom: 0; }
 #drawer-log, #drawer-requests, #drawer-chips { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 #drawer-log { flex: 1; overflow-y: auto; align-content: start; grid-template-columns: minmax(0, 1fr); }
 #drawer-chips, #bar-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -100,10 +128,34 @@ button.refused { opacity: 0.6; font-style: italic; }
 .plan video { width: 100%; }
 #timeline { touch-action: none; } /* the timeline's own touch gestures: drag, pinch, long press */
 #drawer { overflow-y: auto; }
-#drawer-form { position: sticky; bottom: 0; background: var(--bg); padding-top: 4px; }
+#drawer-form { position: sticky; bottom: 0; background: var(--card); padding-top: 4px; }
 #scopes canvas, #scopes img, .chip { max-width: 100%; }
 .chip { overflow-wrap: anywhere; }
 .why, #tabs { display: none; }
+
+@media (min-width: 900px) {
+  body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--drawer-width);
+    grid-template-rows: auto 1fr;
+    gap: var(--gap);
+    padding: 0 16px 16px;
+  }
+  body > header { grid-column: 1 / -1; padding-inline: 4px; }
+  main {
+    display: grid;
+    grid-template-columns: clamp(168px, 16vw, 228px) minmax(0, 1fr);
+    grid-template-areas: "media preview" "timeline timeline";
+    gap: var(--gap);
+    align-content: start;
+  }
+  #media { grid-area: media; max-height: max(240px, 58dvh); overflow: auto; }
+  #viewer-box { grid-area: preview; }
+  #edit { grid-area: timeline; }
+  #drawer { position: sticky; top: var(--gap); height: max(220px, calc(100dvh - 88px)); align-self: start; }
+  #drawer p { overflow-wrap: anywhere; }
+  #viewer-label { overflow-wrap: anywhere; }
+}
 
 /* Touch: the controls are at least 44×44 CSS px, inputs use 16 px text (iOS zooms into smaller), the keyboard hints
    are hidden, and each .why line shows the reasons a title would show on hover. */
@@ -121,35 +173,34 @@ button.refused { opacity: 0.6; font-style: italic; }
    (the drawer), switched by the tab bar. The document never scrolls; a pane scrolls inside itself. */
 @media (max-width: 899px) {
   body { display: flex; flex-direction: column; height: calc(100dvh - var(--kb, 0px)); overflow: hidden; }
-  header { padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 4px
-    max(16px, env(safe-area-inset-left)); }
+  body > header { padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 7px
+    max(12px, env(safe-area-inset-left)); }
   h1 { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   main, #drawer { flex: 1; min-height: 0; overflow-y: auto; }
-  main { display: flex; flex-direction: column; padding: 8px max(16px, env(safe-area-inset-right)) 8px
-    max(16px, env(safe-area-inset-left)); }
-  #viewer-box { order: -1; margin-bottom: 8px; }
-  #edit { margin-bottom: 8px; }
+  main { display: flex; flex-direction: column; gap: 8px; padding: 8px max(12px, env(safe-area-inset-right)) 8px
+    max(12px, env(safe-area-inset-left)); }
   #timeline-box { display: flex; flex-direction: column; } /* the canvas first, next to the picture */
   #timeline { order: -1; margin-bottom: 6px; }
-  #drawer { position: static; height: auto; border-left: 0; padding: 8px max(16px, env(safe-area-inset-right)) 0
-    max(16px, env(safe-area-inset-left)); }
+  #drawer { border: 0; border-radius: 0; padding: 8px max(12px, env(safe-area-inset-right)) 0
+    max(12px, env(safe-area-inset-left)); }
   #drawer-log { flex: 1 0 auto; overflow: visible; }
   #drawer-form { display: flex; gap: 6px; align-items: flex-end; padding-bottom: 6px; }
   #drawer-form textarea { flex: 1; height: 64px; }
   #plans { max-height: none; overflow: visible; }
   body[data-pane="media"] #edit, body[data-pane="media"] #viewer-box, body[data-pane="media"] #drawer,
-  body[data-pane="edit"] #files, body[data-pane="edit"] #drawer, body[data-pane="chat"] main { display: none; }
+  body[data-pane="edit"] #media, body[data-pane="edit"] #drawer, body[data-pane="chat"] main { display: none; }
   #tabs { display: flex; border-top: 1px solid var(--line); background: var(--card);
     padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  #tabs button { flex: 1; min-height: 48px; font: inherit; background: none; border: 0; color: var(--muted); }
-  #tabs button[aria-current="page"] { color: var(--text); font-weight: 600; box-shadow: inset 0 2px var(--text); }
+  #tabs button { flex: 1; min-height: 49px; font: inherit; background: none; border: 0; border-radius: 0; color: var(--muted); }
+  #tabs button[aria-current="page"] { color: var(--accent); background: var(--control); font-weight: 650;
+    box-shadow: inset 0 2px var(--accent); }
   #chat-count:not(:empty) { padding: 0 6px; border-radius: 8px; background: var(--text); color: var(--bg); }
   body:has(#drawer textarea:focus) #tabs { display: none; } /* the soft keyboard is up: room for the chat */
   /* The sheet: no drawer beside it, so it spans the width, ends above the tab bar (48 px buttons, a 1 px border and the
      safe area), and shows only in the Media pane, so Edit and Chat stay clear. */
   #viewer[open] { inset: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto
     max(8px, env(safe-area-inset-left)); max-height: calc(100dvh - var(--kb, 0px) - max(8px, env(safe-area-inset-top)) -
-    65px - env(safe-area-inset-bottom)); }
+    66px - env(safe-area-inset-bottom)); }
   body:not([data-pane="media"]) #viewer[open] { display: none; }
 }
 /* narrow and short (a phone on its side): the viewer and the timeline side by side, each scrolling itself, and a one
