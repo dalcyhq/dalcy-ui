@@ -9,6 +9,7 @@
 // pending plan requests, the revision the chips were last shown for, and whether New conversation waits for its
 // confirm (asked while Claude answers). A message being sent is tl.link "sending".
 const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "", confirm: false };
+const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 
 const chatStatus = {
   idle: "Ask Claude about this folder.",
@@ -61,6 +62,9 @@ function mayShow(st) { return !!st && (!dw.st || st.rev > dw.st.rev) && !tl.stal
 
 function showChat(st) {
   if (!mayShow(st)) return;
+  // The log, or in the Chat pane the whole pane, follows the newest message only while it is scrolled to the end, so
+  // a user who scrolled up to read keeps their place while Claude answers.
+  const follow = [$("drawer-log"), $("drawer")].filter((e) => e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
   dw.st = st;
   $("drawer-status").textContent = chatStatus[st.lost ? "lost" : st.status] || st.status;
   $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by Claude but not shown here." : "";
@@ -86,7 +90,7 @@ function showChat(st) {
     }
     return li;
   }));
-  $("drawer-log").scrollTop = $("drawer").scrollTop = 1e9; // the newest message, or in the Chat pane the composer
+  for (const e of follow) e.scrollTop = 1e9;
   controls();
 }
 

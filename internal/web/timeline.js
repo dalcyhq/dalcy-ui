@@ -414,7 +414,7 @@ const ACTIONS = [
   { name: "transport-next", run: () => transport("ArrowRight") },
   { name: "mark-in", run: () => transport("i") },
   { name: "mark-out", run: () => transport("o") },
-  { name: "pane", run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
+  { name: "pane", local: true, run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
   { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
   { name: "draft-here", run: () => draft() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
@@ -467,7 +467,7 @@ function row(e) {
 // so it runs before anything else sees the event. It runs the event's row once. It is also the only way out of failed:
 // there a click or submit anywhere, or a shortcut key, is the retry. The page first gets what it lacks, so a control
 // that needs the project comes back on too, and then runs the row once. Requests the page retries by itself never
-// leave failed.
+// leave failed. A local row (a tab) needs nothing from dalcy-ui: it runs at once and still starts the retry.
 function input(e) {
   const [a, el] = row(e);
   if (!a && e.type === "keydown") return; // only a shortcut is input
@@ -477,8 +477,10 @@ function input(e) {
   };
   if (tl.link !== "failed") return run();
   move("retry");
-  if (!tl.csrf || !tl.project || !tl.token) renew().then(run, () => {});
-  else run();
+  if (a?.local) run();
+  const then = a?.local ? () => {} : run;
+  if (!tl.csrf || !tl.project || !tl.token) renew().then(then, () => {});
+  else then();
 }
 
 function $(id) { return document.getElementById(id); }
@@ -956,7 +958,8 @@ function startTouch(canvas) {
       tl.st = { ...tl.st, speed: 0, playhead: Math.min(Math.max(T.frameAt(tl.view, x), 0), Math.max(frames() - 1, 0)) };
       update();
     } else if (tg.kind === "pinch" && tg.pts.size === 2) {
-      const s = spread(), v = tg.pinch.view, ppf = v.ppf * (s.d / tg.pinch.d);
+      const s = spread(), v = tg.pinch.view;
+      const ppf = T.clampView({ ...v, ppf: v.ppf * (s.d / tg.pinch.d) }, frames()).ppf; // the zoom limits first, as T.zoom
       tl.view = T.clampView({ start: tg.pinch.frame - s.x / ppf, ppf, width: v.width }, frames());
       draw();
     }
