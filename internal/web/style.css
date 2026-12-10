@@ -149,8 +149,10 @@ button.refused { opacity: 0.6; font-style: italic; }
     gap: var(--gap);
     align-content: start;
   }
-  #media { grid-area: media; max-height: max(240px, 58dvh); overflow: auto; }
+  #media { grid-area: media; }
   #viewer-box { grid-area: preview; }
+  #media, #viewer-box { max-height: max(240px, 56dvh); overflow: auto; }
+  #bar:focus-within { position: relative; z-index: 21; }
   #edit { grid-area: timeline; }
   #drawer { position: sticky; top: var(--gap); height: max(220px, calc(100dvh - 88px)); align-self: start; }
   #drawer p { overflow-wrap: anywhere; }
