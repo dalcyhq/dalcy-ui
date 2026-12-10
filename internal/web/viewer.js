@@ -22,14 +22,15 @@ V.sourceBase = (c, s) => {
   return Math.min(c.start_frame + Math.floor((s - c.in_frame) / r + 1e-9), c.end_frame - 1);
 };
 
-// kind is which viewer a job's requests come from: "viewer" for drafts and stills, "scope" for dalcy's scopes, and
-// "" for sheets, which no request makes.
-V.kind = (k) => (k === "scope" ? "scope" : k === "draft" || k === "still" ? "viewer" : "");
+// kind is which viewer a job's requests come from: "viewer" for drafts and stills, "scope" for dalcy's scopes, "final"
+// for Render video, and "" for sheets, which no request makes.
+V.kind = (k) => (k === "scope" || k === "final" ? k : k === "draft" || k === "still" ? "viewer" : "");
 
 // jobName says what a job makes, in program time.
 V.jobName = (j, fps) => {
   const tc = (f) => T.timecode(f, fps);
   if (j.kind === "sheet") return "Sheet " + j.name;
+  if (j.kind === "final") return "Video " + tc(j.to);
   if (j.kind === "draft") return "Draft " + tc(j.from) + "–" + tc(j.to) + " · " + (j.to - j.from) + " frames";
   return (j.kind === "still" ? "Still " : "dalcy scope ") + tc(j.from);
 };
@@ -207,7 +208,7 @@ function plot(canvas, counts, w, h, bars) {
 // vw.mode is what the user asked the viewer for; vw.shown is the picture on screen and what it is (its mode, clip or
 // job), or null while the asked-for picture is not ready. jobsRev is the newest job list's number.
 const vw = { mode: null, clip: null, jobs: [], jobsRev: 0, at: 0, send: null, scopeSend: null, scopes: null, err: "",
-  shown: null };
+  shown: null, final: null, finalSend: null, finalErr: "" };
 
 // program is the playhead's program frame, or null when a cut removed it.
 function program() {
@@ -215,10 +216,10 @@ function program() {
   return c ? T.toProgram(c.steps, Math.round(tl.st.playhead)) : null;
 }
 
-// latestJob is the job of the newest request of a kind ("viewer" or "scope"), or undefined. A job is matched by its
+// latestJob is the job of the newest request of a kind ("viewer", "scope" or "final"), or undefined. A job is matched by its
 // page token, number and kind, so a job of another page or kind never stands in for it.
 function latestJob(kind) {
-  const seq = (kind === "scope" ? vw.scopeSend : vw.send).latest();
+  const seq = { viewer: vw.send, scope: vw.scopeSend, final: vw.finalSend }[kind].latest();
   return vw.jobs.find((j) => seq > 0 && j.token === tl.token && j.id === seq && V.kind(j.kind) === kind);
 }
 
@@ -347,10 +348,31 @@ function elapsed(j, now) { return j.elapsed_s + (j.state === "running" ? (now - 
 // setJobs takes a job list from GET /api/jobs or a jobs event, unless the page already has a newer one.
 function setJobs(list) {
   if (!list || list.rev <= vw.jobsRev) return;
-  [vw.jobs, vw.jobsRev] = [list.jobs || [], list.rev];
+  [vw.jobs, vw.jobsRev, vw.final] = [list.jobs || [], list.rev, list.final || null];
   vw.at = performance.now();
   showJobs();
   show();
+  showFinal();
+}
+
+// renderFinal asks dalcy-ui for a final render of the whole program (Render video).
+function renderFinal() {
+  const c = check();
+  if (c && !tl.stale && !tl.ended) vw.finalSend(JSON.stringify({ kind: "final", revision: c.revision, frame: 0 }));
+  showFinal();
+}
+
+// showFinal shows Render video's state: this page's newest final while it runs or after it failed, and the newest
+// done final as a link that saves it.
+function showFinal() {
+  const c = check(), fps = c ? c.fps : 24, j = latestJob("final"), f = vw.final;
+  const busy = j && (j.state === "waiting" || j.state === "running");
+  $("final-render").disabled = !c || busy || tl.stale || tl.ended;
+  $("final-state").textContent = vw.finalErr || (busy ? "Rendering the video; this takes minutes." :
+    j && j.state !== "done" ? V.jobState(j, 0) : f ? "Ready: " + size(f.size) + ", " + T.timecode(f.to, fps) : "");
+  const a = $("final-save");
+  a.hidden = !f;
+  if (f) [a.href, a.download] = [f.files.video, f.name];
 }
 
 async function loadJobs() {
@@ -393,12 +415,15 @@ function startViewer() {
   vw.scopes = new Scopes();
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.scopeSend = viewerSender((e) => { $("scope-note").textContent = e; });
+  vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
+  $("final-render").addEventListener("click", renderFinal);
   const video = $("viewer-video");
   document.addEventListener("project", (e) => {
     vw.mode = vw.clip = vw.shown = null;
     video.removeAttribute("src");
     video.hidden = $("viewer-still").hidden = true;
     $("viewer-label").textContent = "Click a clip to see its source, or press D for a draft of the program here.";
+    showFinal();
   });
   document.addEventListener("timeline", () => {
     if (tl.selClip && !T.sameClip(tl.selClip, vw.clip)) [vw.mode, vw.clip] = ["source", tl.selClip];

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -35,7 +36,7 @@ type Session struct {
 	names     []string                 // event names in first-publish order
 }
 
-type artifact struct{ rel, ctype string }
+type artifact struct{ rel, ctype, name string } // name is a download's file name, "" for others
 
 func newSession(base context.Context, root *os.Root) *Session {
 	ctx, cancel := context.WithCancel(base)
@@ -58,20 +59,29 @@ func (s *Session) CSRF() string { return s.csrf }
 // outside the artifact list, a path that leaves the folder (including through a symlink), and anything but a regular
 // file.
 func (s *Session) Register(rel string) (string, error) {
+	url, _, err := s.register(rel, "")
+	return url, err
+}
+
+// Download is Register for a file the page offers to save: its URL answers with Content-Disposition: attachment and
+// the file name name. It also returns the file's size.
+func (s *Session) Download(rel, name string) (string, int64, error) { return s.register(rel, name) }
+
+func (s *Session) register(rel, name string) (string, int64, error) {
 	ctype, ok := artifactTypes[strings.ToLower(path.Ext(rel))]
 	if !ok {
-		return "", fmt.Errorf("server: %s is not a file type the UI serves", rel)
+		return "", 0, fmt.Errorf("server: %s is not a file type the UI serves", rel)
 	}
-	f, _, err := s.open(rel)
+	f, st, err := s.open(rel)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	_ = f.Close()
 	id := randHex(16)
 	s.mu.Lock()
-	s.artifacts[id] = artifact{rel: rel, ctype: ctype}
+	s.artifacts[id] = artifact{rel: rel, ctype: ctype, name: name}
 	s.mu.Unlock()
-	return "/a/" + id, nil
+	return "/a/" + id, st.Size(), nil
 }
 
 // open opens rel through the folder's os.Root at request time, so a file replaced by a symlink that leaves the folder
@@ -108,5 +118,8 @@ func (s *Session) serveArtifact(w http.ResponseWriter, r *http.Request, id strin
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	if a.name != "" {
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.name}))
+	}
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }
