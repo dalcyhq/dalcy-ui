@@ -97,6 +97,16 @@
     </div>
   </section>
 </main>
+<dialog id="plan-review" aria-labelledby="plan-review-title">
+  <div class="review-heading">
+    <h2 id="plan-review-title">Review edit</h2>
+    <button type="button" data-action="review-plans-close" aria-label="Close plan review">×</button>
+  </div>
+  <label id="review-picker" hidden>Plan <select id="review-card"></select></label>
+  <p id="review-empty" class="note-line">No plans yet.</p>
+  <p id="review-note" class="note-line" role="status"></p>
+  <ul id="plans" aria-label="Plans"></ul>
+</dialog>
 <aside id="drawer" class="why-scope" aria-label="Claude">
   <h2>Claude</h2>
   <p id="drawer-status" class="facts-line">Connecting…</p>
@@ -105,7 +115,10 @@
   <p id="drawer-hidden" class="note-line"></p>
   <ol id="drawer-log"></ol>
   <ul id="drawer-requests"></ul>
-  <ul id="plans" aria-label="Plans"></ul>
+  <section id="chat-proposal" class="card" aria-label="Latest proposal" hidden>
+    <h3 id="chat-proposal-title"></h3>
+    <button type="button" data-action="review-plans" aria-haspopup="dialog">Review plans</button>
+  </section>
   <p id="drawer-note" class="note-line" role="status"></p>
   <p id="drawer-why" class="note-line" role="status"></p>
   <p class="why note-line" role="status"></p>

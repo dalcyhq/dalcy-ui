@@ -186,6 +186,7 @@ function sendFrom(field) {
 }
 
 function openBar() {
+  $("plan-review").close();
   $("bar").hidden = false;
   $("bar-text").focus();
   controls(); // its field's reason, if any, now shows in the viewer's why line

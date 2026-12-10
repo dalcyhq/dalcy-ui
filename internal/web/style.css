@@ -33,7 +33,7 @@ h1 { margin: 0; font-size: 16px; font-weight: 650; }
 .brand { color: var(--text); font-size: 19px; font-weight: 800; letter-spacing: -.04em; }
 #folder:not(:empty) { border-left: 1px solid var(--line); color: var(--muted); margin-left: 8px; padding-left: 10px; }
 #status { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
-button, input, textarea {
+button, input, textarea, select {
   color: inherit;
   background: var(--control);
   border: 1px solid var(--line);
@@ -44,7 +44,7 @@ button, input, textarea {
 button { cursor: pointer; }
 button:disabled { color: var(--muted); cursor: default; }
 button:hover:not(:disabled) { border-color: var(--muted); }
-:where(button, input, textarea, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:where(button, input, textarea, select, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 main { min-width: 0; }
 #media, #viewer-box, #edit, #drawer {
   min-width: 0;
@@ -77,7 +77,7 @@ dialog::backdrop { background: rgb(0 0 0 / 60%); }
 dialog h2 { margin: 0 0 8px; font-size: 16px; }
 dialog img { max-width: 100%; display: block; }
 dialog form { float: right; }
-dialog button { font-size: 20px; background: none; border: 0; color: var(--text); cursor: pointer; }
+#viewer button { font-size: 20px; background: none; border: 0; }
 .label { font-size: 12px; font-weight: 500; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); }
 .facts-line, .note-line { color: var(--muted); font-size: 13px; font-weight: 400; }
 .note-line:empty { display: none; }
@@ -115,17 +115,24 @@ dialog button { font-size: 20px; background: none; border: 0; color: var(--text)
 .msg.partial::after { content: " …"; color: var(--muted); }
 .turn-chips { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .card { padding: 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
-.card h2 { margin: 0 0 6px; font-size: 15px; }
+.card h2, .card h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }
 .card pre { overflow-x: auto; font-size: 12px; }
 #drawer-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
 #bar { margin-bottom: 8px; } #bar input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 10px; }
 #bar[hidden], #ask-menu[hidden] { display: none; }
 #ask-menu { position: absolute; z-index: 10; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
   padding: 4px; }
-#plans { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; overflow-y: auto; max-height: 50vh; }
+#plans { list-style: none; margin: 0; padding: 0; }
+#plan-review { width: min(calc(100% - 20px), 540px); max-height: calc(100dvh - var(--kb, 0px) - 20px);
+  border-radius: var(--radius); overflow: auto; }
+.review-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#review-card { display: block; width: 100%; margin: 4px 0 8px; }
+#review-picker { font-size: 13px; color: var(--muted); }
 #trim-n { width: 4em; }
 button.refused { opacity: 0.6; font-style: italic; }
 .plan .steps { margin: 0 0 6px; padding-left: 20px; font-size: 13px; }
+.plan-status { color: var(--muted); margin: 0 0 8px; font-size: 13px; }
+.plan-actions { margin-top: 8px; }
 .diff .add { color: #2e7d32; } .diff .del { color: var(--error); }
 .split { position: relative; --at: 50%; } .split img { display: block; width: 100%; }
 .split img.after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--at)); }
@@ -193,7 +200,7 @@ button.refused { opacity: 0.6; font-style: italic; }
   #drawer-log { flex: 1 0 auto; overflow: visible; }
   #drawer-form { display: flex; gap: 6px; align-items: flex-end; padding-bottom: 6px; }
   #drawer-form textarea { flex: 1; height: 64px; }
-  #plans { max-height: none; overflow: visible; }
+  #plan-review { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
   body[data-pane="media"] #edit, body[data-pane="media"] #viewer-box, body[data-pane="media"] #drawer,
   body[data-pane="edit"] #media, body[data-pane="edit"] #drawer, body[data-pane="chat"] main { display: none; }
   #tabs { display: flex; border-top: 1px solid var(--line); background: var(--card);

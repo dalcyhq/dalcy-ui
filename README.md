@@ -60,8 +60,8 @@ leaves at least one frame. Otherwise the button reads Program cut, its tooltip g
 plain program cut of the same frames. dalcy-ui refuses a plan at a revision that is no longer the project's, before
 dalcy runs, and otherwise runs `dalcy edit plan`.
 
-Each plan shows as a card beside the conversation, with each step's op and program frames (op times are program times
-at that step, after the earlier ops), the frame counts before and after, and the lines the plan changes in the project
+Review plans beside the conversation opens the plan cards. Choose a plan to see its steps and program frames
+(after earlier ops), the frame counts before and after each step, and the lines it changes in the project
 file. dalcy-ui then makes a still of the project and one of the plan at the playhead, which the card shows split, with
 a slider that moves the line between them; Draft adds a draft of the plan around that frame. Every dalcy job, of a
 card or of the viewer, writes into a folder of its own under `.dalcy/ui/jobs/`, mounted in the sandbox where dalcy
