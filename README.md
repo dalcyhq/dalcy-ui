@@ -4,7 +4,7 @@ dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy)
 opens a folder and lists the media files at its top level with their size, picture size, frame rate, length and
 codecs from `dalcy probe`, and each video's `dalcy sheet` (a labelled still for every second).
 
-In a folder without a project, New edit runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
+In a folder without a project, New edit in Media runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
 file. dalcy-ui refuses New edit when that file exists, and dalcy refuses too. The timeline shows the project's tracks
 and clips from `dalcy check`, before cuts: clips stay at their base frames, and each op is a marker at the base frames
 it covers. Clips show frames that the browser decodes from the media file, read through the clip's speed; a clip
@@ -21,7 +21,7 @@ Draft here) asks dalcy for a draft of the program from 1 second before the playh
 render --range --draft`), and the viewer plays it. While the viewer's video plays, it moves the playhead. A clip whose
 file the browser cannot play shows a still from `dalcy still` instead. Until the draft or still asked for last is
 ready, the viewer shows its state and no picture. The label says what the viewer shows and the
-playhead's place in the program, after cuts. The progress strip lists dalcy's jobs (sheets, drafts, stills and scope
+playhead's place in the program, after cuts. Open Jobs to see dalcy's jobs (sheets, drafts, stills and scope
 checks) with their state and running time. Jobs run one at a time; a new draft or still supersedes the one before it,
 which stops first. Scopes shows a waveform, a vectorscope and a luma histogram of the viewer's frame, drawn by the
 browser and marked approximate: with WebGL2 they use every pixel, or every fourth pixel when a frame takes over 8 ms,

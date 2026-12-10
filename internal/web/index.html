@@ -18,8 +18,13 @@
   <p id="stale" class="note-line" role="alert"></p>
 </header>
 <main>
-  <section id="media" aria-labelledby="media-title">
-    <h2 id="media-title">Media</h2>
+  <section id="media" class="why-scope" aria-labelledby="media-title">
+    <div class="media-heading">
+      <h2 id="media-title">Media</h2>
+      <button id="new-edit" type="button">New edit</button>
+    </div>
+    <p id="timeline-status" class="note-line" role="status"></p>
+    <p class="why note-line" role="status"></p>
     <ul id="files"></ul>
   </section>
   <section id="viewer-box" class="why-scope" aria-labelledby="preview-title">
@@ -47,13 +52,15 @@
         <img id="dalcy-waveform" alt="dalcy waveform" hidden><img id="dalcy-vectorscope" alt="dalcy vectorscope" hidden>
       </div>
     </div>
-    <ol id="jobs" aria-label="Jobs"></ol>
+    <details id="activity" hidden>
+      <summary>Jobs <span id="job-status" class="facts-line"></span></summary>
+      <ol id="jobs" aria-label="Jobs"></ol>
+    </details>
   </section>
   <section id="edit" class="why-scope" aria-label="Timeline">
     <h2>Timeline <span class="label">before cuts</span> <span id="timeline-facts" class="facts-line"></span></h2>
-    <p id="timeline-status" class="note-line"></p>
+    <p id="project-error" class="note-line" role="alert"></p>
     <p class="why note-line" role="status"></p>
-    <button id="new-edit" type="button">New edit</button>
     <div id="timeline-box">
       <div class="tools">
         <button id="zoom-out" type="button" aria-label="Zoom out">−</button>

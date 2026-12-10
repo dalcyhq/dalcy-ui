@@ -476,10 +476,12 @@ function input(e) {
     if (a && !(el || $(a.control || "") || {}).disabled && (!a.when || a.when())) a.run(el, e);
   };
   if (tl.link !== "failed") return run();
+  const pending = tl.renewal;
   move("retry");
   if (a?.local) run();
   const then = a?.local ? () => {} : run;
-  if (!tl.csrf || !tl.project || !tl.token) renew().then(then, () => {});
+  // A failed send may leave its last renewal pending. If that renewal fails too, this click gets a fresh attempt.
+  if (!tl.csrf || !tl.project || !tl.token) (pending ? pending.catch(() => renew()) : renew()).then(then, () => {});
   else then();
 }
 
@@ -522,8 +524,9 @@ function showProject(p) {
   document.dispatchEvent(new CustomEvent("project", { detail: p }));
   tl.selClip = null;
   tl.st = { playhead: 0, speed: 0, mark: [null, null] };
-  $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." :
-    p.state === "error" ? "dalcy check failed: " + p.error : "";
+  const error = p.state === "error" ? "dalcy check failed: " + p.error : "";
+  $("project-error").textContent = error;
+  $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." : error;
   if (p.state === "ready") {
     const c = p.check;
     $("timeline-facts").textContent = c.clips.length + " clips · " + c.steps.length + " ops · " + c.fps + " fps · rev " +
@@ -547,7 +550,8 @@ function controls() {
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
     tl.link === "renewing" && tl.csrf && p ? "The page is getting a new token from dalcy-ui." :
     tl.link === "renewing" || !p && tl.link !== "failed" ? "The page is still loading." : ""; // a click renews
-  const noProject = ready ? "" : !p ? loading : "The folder has no project dalcy check accepts.";
+  const noProject = ready ? "" : !p ? loading : p.state === "none" ? "To start a project, choose New edit in Media." :
+    "The folder has no project dalcy check accepts.";
   const video = typeof vw === "object" && vw.shown && vw.shown.mode !== "still" ? "" : "No video is in the viewer.";
   const why = {
     "new-edit": ask || (tl.busy ? "dalcy init is running." : !p ? loading : p.state !== "none" ?
@@ -749,6 +753,7 @@ async function newEdit() {
     const r = await post("/api/edit/new", {});
     if (refused(r) && !tl.stale) status.textContent = "New edit failed: the page was setting itself up; try again.";
     else if (!r.ok && !tl.stale) status.textContent = "New edit failed: " + (await r.text()).trim();
+    else if (r.ok && document.body.dataset.pane === "media") showPane("edit");
   } catch (err) {
     status.textContent = "New edit failed: " + err.message;
   } finally {
