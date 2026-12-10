@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,21 +25,21 @@ import (
 // under fixed names in .dalcy/preview/ or a plan's preview folder; each job has a folder of its own mounted there, so
 // no job writes over another's files. A plan's preview records what it read, so the folder runs jobs one at a time.
 type Job struct {
-	Token   int64             `json:"token"`          // the page token of the request; 0 for a sheet
-	ID      int64             `json:"id"`             // the page's request seq; 0 for a sheet
-	Kind    string            `json:"kind"`           // sheet, draft, still, scope or final
-	Plan    string            `json:"plan,omitempty"` // the plan a draft or still previews
-	Name    string            `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
-	Size    int64             `json:"size,omitempty"` // a done final's file size
+	Token int64  `json:"token"`          // the page token of the request; 0 for a sheet
+	ID    int64  `json:"id"`             // the page's request seq; 0 for a sheet
+	Kind  string `json:"kind"`           // sheet, draft, still, scope or final
+	Plan  string `json:"plan,omitempty"` // the plan a draft or still previews
+	Name  string `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
+	Size  int64  `json:"size,omitempty"` // a done final's file size
 	// Revision and Length are a final's project revision and its length in seconds, kept with its file.
-	Revision string  `json:"revision,omitempty"`
-	Length   float64 `json:"length_s,omitempty"`
-	From    int               `json:"from"`           // program frames: a draft's range [from, to), or the frame
-	To      int               `json:"to"`
-	State   string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
-	Elapsed float64           `json:"elapsed_s"` // seconds it has run, as of this answer
-	Error   string            `json:"error,omitempty"`
-	Files   map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
+	Revision string            `json:"revision,omitempty"`
+	Length   float64           `json:"length_s,omitempty"`
+	From     int               `json:"from"` // program frames: a draft's range [from, to), or the frame
+	To       int               `json:"to"`
+	State    string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
+	Elapsed  float64           `json:"elapsed_s"` // seconds it has run, as of this answer
+	Error    string            `json:"error,omitempty"`
+	Files    map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
@@ -181,7 +183,8 @@ func (a *App) registerJobLocked(s *server.Session, j *Job) {
 // ("" for .dalcy/preview/). It returns dalcy's output when the job is done. When ctx ends first the job is
 // "superseded" (by a newer request of its viewer) or "stopped" (its session ended), and a job that ends while waiting
 // never runs. A plan's preview (out set) runs under the read-set recorder and returns its record; a preview whose read
-// set is not known is "discarded".
+// set is not known is "discarded". A final fails unless the project holds the bytes of its revision both before and
+// after dalcy runs, so its revision and length are those of the file it rendered.
 func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string, args ...string) ([]byte, record, bool) {
 	a.mu.Lock()
 	if j.dir == "" {
@@ -228,6 +231,9 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 		defer rec.close()
 	}
+	if j.Kind == "final" && !a.holds(j.Revision) {
+		return end("failed", "the project changed after dalcy-ui checked it; render again once it is loaded")
+	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
 	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, dst, dir, args...)
 	switch {
@@ -237,6 +243,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return end("failed", err.Error())
 	case res.ExitCode != 0:
 		return end("failed", diagnostic(res))
+	case j.Kind == "final" && !a.holds(j.Revision):
+		return end("failed", "the project changed while dalcy rendered it; render again once it is loaded")
 	}
 	var out map[string]any
 	files := map[string]string{}
@@ -260,6 +268,14 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	a.setJob(s, j, func() { j.State, j.Files, j.Size, j.ended = "done", files, size, time.Now() })
 	return res.Stdout, r, true
+}
+
+// holds reports whether the project file's bytes are those of revision.
+func (a *App) holds(revision string) bool {
+	var b []byte
+	err := a.inRoot(func(r *os.Root) (err error) { b, err = r.ReadFile(projectFile); return err })
+	sum := sha256.Sum256(b)
+	return err == nil && hex.EncodeToString(sum[:]) == revision
 }
 
 // artifact registers a file dalcy wrote, which must be under out, the folder dalcy writes to, where the job's own
