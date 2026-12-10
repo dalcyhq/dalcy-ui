@@ -716,11 +716,11 @@ async function newEdit() {
   }
 }
 
-// sendSelection tells the server the current selection once it settles. A 409 means the project changed under the
-// page, so the page loads it again.
+// sendSelection tells the server the current selection once it settles, with the playhead's program frame (null when
+// a cut removed it). A 409 means the project changed under the page, so the page loads it again.
 function sendSelection() {
   const c = check();
-  if (c) tl.send(JSON.stringify(T.selection(tl.st, tl.selClip, c.revision)));
+  if (c) tl.send(JSON.stringify({ ...T.selection(tl.st, tl.selClip, c.revision), program: program() }));
 }
 
 function showChips() {

@@ -13,7 +13,7 @@ zooms from the whole project to single frames (Ctrl+wheel, `+` and `-`). Space p
 and L shuttle, the arrow keys step one frame, and I and O mark a range. The chips under the timeline show the
 selected clip (by its ID, or by its place such as `tracks[0].clips[1]` when it has none), the marked range and the
 playhead, each with the coordinate (`base`) and the revision it was made in. The page sends the latest selection to
-dalcy-ui for `get_selection`. When a send fails or gets no answer within 5 seconds, the page says so under the chips
+dalcy-ui for `get_selection`, with the playhead's program frame (`program`, left out when a cut removed it). When a send fails or gets no answer within 10 seconds, the page says so under the chips
 and sends the latest selection again until dalcy-ui takes it.
 
 The viewer under the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
@@ -42,7 +42,7 @@ start) show in the conversation.
 
 A plan is a list of dalcy ops at one project revision. Claude's allowed `propose_plan` call makes one, and so do the
 buttons under the timeline: Cut (or B) makes a `range.cut` of the marked range, and Grade the range makes a
-`layer.add` with a `color` effect of the exposure, contrast and saturation typed beside it. Delete clip (or the Delete
+`layer.add` with a `color` effect of the contrast, gamma and saturation typed beside it. Delete clip (or the Delete
 key), Trim head and Trim tail act on the selected clip and trim by the frames typed beside them. Each one becomes a
 `range.cut` of the clip's frames only when that cut gives the same picture as the clip edit: the project has no ops,
 every clip is on one track, no clip has `at`, neither the clip nor the next one has a transition in, and a trim
@@ -151,8 +151,8 @@ still waiting for an answer is then refused and can no longer be answered. A rel
 ## Requirements
 
 Linux or WSL, Go 1.26, `dalcy`, FFmpeg 9.1 or newer with `ffprobe` beside `ffmpeg`, and bubblewrap (`bwrap`) with
-unprivileged user namespaces. At start-up dalcy-ui names each missing program and exits 1. It warns when neither
-`claude` nor `codex` is installed; the drawer needs `claude`. A Chromium-based browser (Edge, Chrome) is the one tested.
+unprivileged user namespaces. At start-up dalcy-ui names each missing program and exits 1. It warns when `claude` is
+not installed; the drawer needs it. A Chromium-based browser (Edge, Chrome) is the one tested.
 
 ## License
 

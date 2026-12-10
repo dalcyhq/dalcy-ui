@@ -27,7 +27,7 @@ const (
 	DalcyRead Profile = iota + 1
 	// DalcyInit writes in the folder, for `dalcy init` (New edit).
 	DalcyInit
-	// DalcyWrite writes in the folder, for `edit apply` and Export.
+	// DalcyWrite writes in the folder, for `edit apply`.
 	DalcyWrite
 )
 

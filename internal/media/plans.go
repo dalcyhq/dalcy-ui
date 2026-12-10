@@ -106,7 +106,7 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if p := a.projects[s]; p.State != "ready" || p.revision != revision {
-		return nil, http.StatusConflict, "the project changed; call get_project"
+		return nil, http.StatusConflict, "the project changed; get_selection gives the new revision"
 	}
 	a.planN++
 	c := &Card{Key: a.planN, Origin: origin, Name: name, Base: revision, Frame: max(frame, 0), State: "making"}
@@ -298,8 +298,8 @@ func stale(res sandbox.Result) bool {
 func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error) {
 	a.mu.Lock()
 	frame := 0
-	if sel := a.sels[s]; sel != nil {
-		frame = sel.Playhead
+	if sel := a.sels[s]; sel != nil && sel.Program != nil {
+		frame = *sel.Program
 	}
 	a.mu.Unlock()
 	c, _, msg := a.newCard(s, "agent", "Claude's plan", revision, ops, frame)

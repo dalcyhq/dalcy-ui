@@ -47,8 +47,9 @@ type Selection struct {
 	Path       string  `json:"path,omitempty"` // its place in the project, as dalcy check gives it
 	Frames     *[2]int `json:"frames,omitempty"`
 	Playhead   int     `json:"playhead"`
-	Seq        int64   `json:"seq"` // grows with each new selection of a page; a lower or equal one is answered
-	// and ignored
+	Program    *int    `json:"program,omitempty"` // the playhead's program frame; nil when a cut removed it
+	// Seq grows with each new selection of a page; a lower or equal one is answered and ignored.
+	Seq int64 `json:"seq"`
 }
 
 // load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
