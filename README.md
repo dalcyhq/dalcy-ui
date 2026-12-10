@@ -77,9 +77,9 @@ The conversation goes on until the user clicks New conversation. A reload, a sec
 dalcy-ui on the same folder all show the same messages, and the next message runs `claude --resume` with the saved
 session. New conversation deletes the saved file, stops Claude and clears the drawer; when the file cannot be deleted,
 it changes nothing and says why. While Claude is answering, the first click only changes the button to a confirm, and
-the second click clears; dalcy-ui refuses a clear without that confirm while Claude answers. When the saved file cannot
-be read or Claude cannot resume the saved session, the drawer says so and refuses messages until the user clicks New
-conversation. The drawer shows at most the newest 200 messages and 256 KiB of message text, and a line counts the older
+the second click clears; dalcy-ui refuses a clear without that confirm while Claude answers. When the saved file
+cannot be read (also when dalcy-ui cannot look in its directory) or Claude cannot resume the saved session, the drawer
+says so and refuses messages until the user clicks New conversation; only a file known to be absent starts fresh. The drawer shows at most the newest 200 messages and 256 KiB of message text, and a line counts the older
 ones, which Claude keeps in its session; a newest message longer than 256 KiB shows only its end, under a line that
 says so.
 

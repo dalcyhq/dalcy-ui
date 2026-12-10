@@ -81,6 +81,7 @@ type conv struct {
 	ended      bool
 	sent       [2]int64 // the page token and number of the last message taken
 	saveFailed bool     // the notice that saving failed was shown
+	noSave     bool     // the state directory failed the mount check at start: this run neither loads nor saves
 }
 
 func (c *conv) publish() {

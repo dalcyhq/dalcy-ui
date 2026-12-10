@@ -52,20 +52,21 @@ func (a *App) statePath() (string, error) {
 }
 
 // load reads the saved conversation, if any, and continues it: the next message resumes its Claude session. A file
-// that cannot be read is not loaded, and the drawer says why. When the file is there, it is not replaced either: no
-// message goes until the user starts a New conversation.
+// that cannot be read, or a path dalcy-ui cannot look at, is not loaded, and the drawer says why; it is not replaced
+// either, so no message goes until the user starts a New conversation. Only a path known to be absent starts fresh.
+// The drawer shows the saved messages as they were capped, with nothing added after them.
 func (c *conv) load() {
 	if c.app.cfg.StateDir == "" {
 		return
 	}
 	path, err := c.app.statePath()
 	if err != nil {
-		c.saveFailed = true
+		c.saveFailed, c.noSave = true, true
 		c.notice("dalcy-ui does not save or resume conversations: " + err.Error())
 		return
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) { // ENOTDIR: a parent is a file
 		return
 	}
 	var sv saved
@@ -77,16 +78,15 @@ func (c *conv) load() {
 		err = fmt.Errorf("the Claude session ID %q is not one", sv.ClaudeID)
 	}
 	if err != nil {
-		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it was not continued: %v", path, err))
-		if _, err = os.Lstat(path); err == nil {
-			c.st.Lost = true
-			c.notice("Start a New conversation to go on.")
-		}
+		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it was not continued: %v. Start a New "+
+			"conversation to go on.", path, err))
+		c.st.Lost = true
 		return
 	}
-	c.claudeID, c.st.Hidden = sv.ClaudeID, sv.Hidden
-	c.st.Messages = append(sv.Messages, Message{Role: "notice", Text: "Continuing the conversation saved at " +
-		sv.Time + ". New conversation starts over."})
+	c.claudeID, c.st.Hidden, c.st.Messages = sv.ClaudeID, sv.Hidden, sv.Messages
+	if c.st.Messages == nil {
+		c.st.Messages = []Message{}
+	}
 	c.trim()
 }
 
@@ -158,7 +158,7 @@ func (c *conv) unsave() error {
 // save writes the conversation for a later dalcy-ui: the Claude session and the newest messages, in a file only the
 // user can read, replaced whole. When it cannot, the drawer says so once.
 func (c *conv) save() {
-	if c.app.cfg.StateDir == "" || c.claudeID == "" {
+	if c.app.cfg.StateDir == "" || c.claudeID == "" || c.noSave {
 		return
 	}
 	c.trim()
