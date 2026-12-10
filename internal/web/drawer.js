@@ -73,8 +73,9 @@ function showChat(st) {
   }));
   dw.cards = [];
   $("drawer-requests").replaceChildren(...st.requests.map((q) => {
-    const li = tag("li", "card " + q.state);
-    li.append(tag("h2", "", "Claude proposes a plan"), tag("pre", "", JSON.stringify(q.input, null, 2)));
+    const li = tag("li", "card why-scope " + q.state);
+    li.append(tag("h2", "", "Claude proposes a plan"), tag("pre", "", JSON.stringify(q.input, null, 2)),
+      tag("p", "why note-line"));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
       const b = tag("button", "", allow ? "Allow" : "Decline");
@@ -85,7 +86,7 @@ function showChat(st) {
     }
     return li;
   }));
-  $("drawer-log").scrollTop = 1e9;
+  $("drawer-log").scrollTop = $("drawer").scrollTop = 1e9; // the newest message, or in the Chat pane the composer
   controls();
 }
 
@@ -165,8 +166,10 @@ function askMenu(e) {
   e.preventDefault();
   if (clip) [tl.selClip, dw.pick] = [clip, kind];
   if (clip) update(); else dw.pick = kind;
-  Object.assign($("ask-menu").style, { left: e.pageX + "px", top: e.pageY + "px" });
-  $("ask-menu").hidden = false;
+  const menu = $("ask-menu");
+  menu.hidden = false; // shown first, so its width keeps it inside the viewport
+  Object.assign(menu.style, { left: Math.max(0, Math.min(e.pageX, innerWidth - menu.offsetWidth)) + "px",
+    top: e.pageY + "px" });
 }
 
 // sendFrom sends the text of field, the drawer's or the command bar's, which closes once it sends.
@@ -180,6 +183,7 @@ function sendFrom(field) {
 function openBar() {
   $("bar").hidden = false;
   $("bar-text").focus();
+  controls(); // its field's reason, if any, now shows in the viewer's why line
 }
 
 // askThis keeps the one chip the menu offered and starts the question in the drawer.
@@ -187,11 +191,22 @@ function askThis() {
   if (!dw.pick) return;
   [dw.only, dw.pick, $("drawer-text").value, $("ask-menu").hidden] = [dw.pick, "", dw.pick === "clip" ?
     "What's wrong here?" : "Suggest a cut point", true];
+  showPane("chat");
   showDrawerChips();
   $("drawer-text").focus();
 }
 
+// keyboardInset sets --kb to the height of a soft keyboard that covers the page without shrinking it (Safari on iOS),
+// so the narrow layout ends above it. Chrome on Android shrinks the page itself (interactive-widget=resizes-content),
+// and a pinch zoom is not a keyboard.
+function keyboardInset() {
+  const v = window.visualViewport;
+  const kb = v && v.scale < 1.01 ? Math.max(0, Math.round(innerHeight - v.height - v.offsetTop)) : 0;
+  document.documentElement.style.setProperty("--kb", kb + "px");
+}
+
 function startDrawer() {
+  window.visualViewport?.addEventListener("resize", keyboardInset);
   $("timeline").addEventListener("contextmenu", askMenu);
   document.addEventListener("click", (e) => { if (!e.target.closest?.("#ask-menu")) $("ask-menu").hidden = true; });
   document.addEventListener("timeline", showDrawerChips);
