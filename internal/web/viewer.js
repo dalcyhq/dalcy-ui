@@ -373,7 +373,7 @@ function renderFinal() {
 // done render as a link that saves it, with its own length, marked older when the project changed since.
 function showFinal() {
   const c = check(), f = vw.final, st = V.finalState(vw.render, f, c ? c.revision : "");
-  $("final-render").disabled = !c || st.busy || tl.stale || tl.ended;
+  controls(); // Render video waits while the session renders
   $("final-state").textContent = vw.finalErr || [st.busy ? "Rendering the video; this takes minutes." : st.failed,
     f ? (st.older ? "Older render, from before the last change: " : "Ready: ") + size(f.size) + ", " +
       length(f.length_s) : ""].filter(Boolean).join(" · ");
@@ -423,7 +423,6 @@ function startViewer() {
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.scopeSend = viewerSender((e) => { $("scope-note").textContent = e; });
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
-  $("final-render").addEventListener("click", renderFinal);
   const video = $("viewer-video");
   document.addEventListener("project", (e) => {
     vw.mode = vw.clip = vw.shown = null;
