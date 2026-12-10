@@ -494,13 +494,18 @@ function transport(key) {
 
 // showPane opens one pane of the narrow layout: media, edit (the viewer above the timeline) or chat. The wide layout
 // shows every pane, so there it changes nothing on screen.
+// showPane shows one pane of the narrow layout. A hidden Chat pane cannot follow new messages, so Chat opens at the
+// newest message when it was left at its end (or never shown), and where the user left it after scrolling up.
 function showPane(name) {
+  const d = $("drawer"), hidden = d.clientHeight === 0;
+  if (!hidden && name !== "chat") dw.chatEnd = d.scrollHeight - d.scrollTop - d.clientHeight < FOLLOW_PX;
   document.body.dataset.pane = name;
   for (const b of document.querySelectorAll("#tabs button")) {
     if (b.dataset.pane === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
   draw(); // a hidden canvas has no width
   controls();
+  if (name === "chat" && hidden && dw.chatEnd !== false) d.scrollTop = 1e9;
 }
 
 function check() { return tl.project && tl.project.state === "ready" ? tl.project.check : null; }
