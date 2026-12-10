@@ -7,7 +7,7 @@
 
 // pl is the cards shown, the buttons of the cards (controls() sets them), and the number of the newest card request,
 // whose refusal, if any, the plans line shows.
-const pl = { cards: [], rev: -1, buttons: [], last: 0 };
+const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map() };
 
 const planStates = {
   making: "dalcy is making the plan…", previewing: "dalcy is making the preview…",
@@ -19,41 +19,101 @@ const planStates = {
 // showPlans takes a card list from GET /api/plans or a plans event, unless the page already has a newer one.
 function showPlans(list) {
   if (!list || list.rev <= pl.rev) return;
-  [pl.cards, pl.rev, pl.buttons] = [list.cards, list.rev, []];
-  $("plans").replaceChildren(...pl.cards.map((c) => {
-    const li = tag("li", "card plan why-scope " + c.state);
-    li.append(tag("h2", "", c.name + (c.origin === "agent" ? " · from Claude" : "")),
-      tag("p", "note", planStates[c.state] + (c.note ? " " + c.note : "")));
-    const steps = tag("ol", "steps");
-    steps.append(...(c.steps || []).map((s, i) => tag("li", "", T.stepLabel(s, i))));
-    const diff = tag("details");
-    diff.append(tag("summary", "", "Project file changes"), tag("pre", "diff"));
+  const picker = $("review-card"), selected = picker.value;
+  const changedKeys = pl.cards.map((c) => c.key).join() !== list.cards.map((c) => c.key).join();
+  [pl.cards, pl.rev] = [list.cards, list.rev];
+  const keys = new Set(pl.cards.map((c) => c.key));
+  for (const [key, parts] of pl.nodes) {
+    if (keys.has(key)) continue;
+    parts.li.remove();
+    pl.nodes.delete(key);
+  }
+  for (const c of pl.cards) {
+    const parts = pl.nodes.get(c.key) || makeCard(c.key);
+    updateCard(parts, c);
+  }
+  if (changedKeys) {
+    picker.replaceChildren(...pl.cards.map((c) => Object.assign(tag("option", "", c.name), { value: c.key })));
+    const keep = $("plan-review").open && pl.cards.some((c) => String(c.key) === selected);
+    picker.value = keep ? selected : String(pl.cards.at(-1)?.key ?? "");
+  }
+  $("review-picker").hidden = pl.cards.length < 2;
+  $("review-empty").hidden = pl.cards.length > 0;
+  const latest = pl.cards.at(-1);
+  $("chat-proposal").hidden = !latest;
+  $("chat-proposal-title").textContent = latest?.name || "";
+  pl.buttons = [...$("plans").querySelectorAll("button")];
+  selectReviewCard();
+}
+
+function makeCard(key) {
+  const li = tag("li", "card plan why-scope"), title = tag("h3"), status = tag("p", "plan-status");
+  status.setAttribute("role", "status");
+  const steps = tag("ol", "steps"), diff = tag("details"), preview = split();
+  const draft = Object.assign(tag("video"), { controls: true, muted: true, playsInline: true });
+  diff.append(tag("summary", "", "Project file changes"), tag("pre", "diff"));
+  const buttons = tag("div", "tools plan-actions");
+  for (const [action, text] of [["plan-apply", "Apply"], ["plan-draft", "Draft"], ["plan-preview", "Preview again"],
+    ["plan-discard", "Discard"], ["plan-rebuild", "Rebuild"]]) {
+    const b = tag("button", "", text);
+    b.type = "button";
+    Object.assign(b.dataset, { action, key });
+    buttons.append(b);
+  }
+  li.append(title, status, preview, draft, steps, diff, buttons, tag("p", "why note-line"));
+  $("plans").append(li);
+  const parts = { li, title, status, steps, diff, preview, draft, rebuild: buttons.lastChild, card: {} };
+  pl.nodes.set(key, parts);
+  return parts;
+}
+
+// Keep the split input, draft and action buttons mounted while server updates change the card's state.
+function updateCard(parts, c) {
+  const { li, title, status, steps, diff, preview, draft, rebuild, card } = parts;
+  li.className = "card plan why-scope " + c.state;
+  title.textContent = c.name + (c.origin === "agent" ? " · from Claude" : "");
+  const text = planStates[c.state] + (c.note ? " " + c.note : "");
+  if (status.textContent !== text) status.textContent = text;
+  if (JSON.stringify(card.steps) !== JSON.stringify(c.steps)) {
+    steps.replaceChildren(...(c.steps || []).map((s, i) => tag("li", "", T.stepLabel(s, i))));
+  }
+  if (JSON.stringify(card.project) !== JSON.stringify(c.project)) {
     const [was, now] = (c.project || ["", ""]).map((t) => t.split("\n"));
-    diff.lastChild.append(...T.lineDiff(was, now).filter((l) => l[0] !== " ").map((l) =>
+    diff.lastChild.replaceChildren(...T.lineDiff(was, now).filter((l) => l[0] !== " ").map((l) =>
       tag("span", l[0] === "+" ? "add" : "del", l + "\n")));
-    li.append(steps, diff);
-    if (c.before && c.after) li.append(split(c));
-    if (c.draft) li.append(Object.assign(tag("video"), { src: c.draft, controls: true, muted: true }));
-    li.append(tag("p", "why note-line"));
-    for (const [action, text] of [["plan-apply", "Apply"], ["plan-draft", "Draft"], ["plan-preview", "Preview again"],
-      ["plan-discard", "Discard"], ["plan-rebuild", "Rebuild"]]) {
-      if (action === "plan-rebuild" && !(c.state === "stale" && c.origin === "agent")) continue;
-      const b = tag("button", "", text);
-      b.type = "button";
-      Object.assign(b.dataset, { action, key: c.key });
-      pl.buttons.push(b);
-      li.append(b);
-    }
-    return li;
-  }));
+  }
+  preview.hidden = !(c.before && c.after);
+  const [before, after] = preview.querySelectorAll("img");
+  if (c.before && c.before !== card.before) before.src = c.before;
+  if (c.after && c.after !== card.after) after.src = c.after;
+  before.alt = "Before the plan, program frame " + c.frame;
+  draft.hidden = !c.draft;
+  if (c.draft && c.draft !== card.draft) draft.src = c.draft;
+  if (!c.draft && card.draft) { draft.removeAttribute("src"); draft.load(); }
+  rebuild.hidden = !(c.state === "stale" && c.origin === "agent");
+  parts.card = c;
+}
+
+function selectReviewCard() {
+  const selected = $("review-card").value;
+  for (const [key, { li, draft }] of pl.nodes) {
+    li.hidden = String(key) !== selected;
+    if (li.hidden) draft.pause();
+  }
   controls();
 }
 
-// split is the before and after stills of a card, stacked: the range moves the line between them.
-function split(c) {
+function openPlanReview() {
+  const latest = pl.cards.at(-1);
+  if (!latest) return;
+  $("review-card").value = String(latest.key);
+  $("plan-review").showModal();
+  selectReviewCard();
+}
+
+function split() {
   const box = tag("div", "split"), range = tag("input");
-  box.append(Object.assign(tag("img"), { src: c.before, alt: "Before the plan, program frame " + c.frame }),
-    Object.assign(tag("img", "after"), { src: c.after, alt: "After the plan" }));
+  box.append(tag("img"), Object.assign(tag("img", "after"), { alt: "After the plan" }));
   Object.assign(range, { type: "range", min: 0, max: 100, value: 50, ariaLabel: "Before and after" });
   range.dataset.split = "";
   box.append(range);
@@ -112,7 +172,7 @@ async function planWrite(route, body) {
   } catch (err) {
     msg = err.message;
   }
-  if (seq === pl.last) $("plans-note").textContent = msg;
+  if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
 }
 
 // planAction runs a card button: the request goes with the card's key, and Apply with the candidate the card shows.
@@ -120,9 +180,12 @@ function planAction(b) {
   const c = pl.cards.find((x) => String(x.key) === b.dataset.key);
   const act = b.dataset.action.slice(5);
   if (!c) return;
-  if (act === "rebuild") sendChat("Rebuild your plan \"" + c.name + "\" at the new revision; the project changed.",
-    { value: "" }); // the drawer's own draft stays
-  else planWrite(act === "draft" ? "preview" : act, { key: c.key, candidate: c.candidate,
+  if (act === "rebuild") {
+    $("plan-review").close();
+    showPane("chat");
+    sendChat("Rebuild your plan \"" + c.name + "\" at the new revision; the project changed.",
+      { value: "" }); // the drawer's own draft stays
+  } else planWrite(act === "draft" ? "preview" : act, { key: c.key, candidate: c.candidate,
     what: act === "draft" ? "draft" : "still" });
 }
 
@@ -132,6 +195,10 @@ async function loadPlans() {
 }
 
 function startPlans() {
+  $("review-card").addEventListener("change", selectReviewCard);
+  $("plan-review").addEventListener("close", () => {
+    for (const { draft } of pl.nodes.values()) draft.pause();
+  });
   document.addEventListener("input", (e) => { // a split's line follows its range; the trim length sets the shortcuts
     if (e.target.dataset?.split !== undefined) e.target.parentNode.style.setProperty("--at", e.target.value + "%");
     if (e.target.id === "trim-n") controls();
