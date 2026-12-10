@@ -75,12 +75,16 @@ dalcy-ui neither saves nor resumes conversations and the drawer says why.
 
 The conversation goes on until the user clicks New conversation. A reload, a second tab, a stopped Claude and the next
 dalcy-ui on the same folder all show the same messages, and the next message runs `claude --resume` with the saved
-session. New conversation stops Claude, clears the drawer and deletes the saved file. While Claude is answering, the
-first click only changes the button to a confirm, and the second click clears. When Claude cannot resume the saved
-session, the drawer says so and refuses messages until the user clicks New conversation. The drawer shows at most the
-newest 200 messages and 256 KiB of message text, and a line counts the older ones, which Claude keeps in its session.
+session. New conversation deletes the saved file, stops Claude and clears the drawer; when the file cannot be deleted,
+it changes nothing and says why. While Claude is answering, the first click only changes the button to a confirm, and
+the second click clears; dalcy-ui refuses a clear without that confirm while Claude answers. When the saved file cannot
+be read or Claude cannot resume the saved session, the drawer says so and refuses messages until the user clicks New
+conversation. The drawer shows at most the newest 200 messages and 256 KiB of message text, and a line counts the older
+ones, which Claude keeps in its session; a newest message longer than 256 KiB shows only its end, under a line that
+says so.
 
-The drawer is shown in every state of the page. When a message cannot go (the page is loading, renewing its token,
+The drawer is shown in every state of the page, also while a sheet is open, and stays usable. When dalcy-ui stops,
+the page says the session ended. When a message cannot go (the page is loading, renewing its token,
 out of date, disconnected, or its session ended; Claude is answering or not installed), the drawer shows the reason
 under the message field.
 

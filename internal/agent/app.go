@@ -75,7 +75,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	a.mu.Unlock()
 	var body struct {
 		Text, ID, Revision string
-		Allow              bool
+		Allow, Confirm     bool
 		Token, Seq         int64
 		Chips              []string
 	}
@@ -103,7 +103,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	case "POST /api/chat/send":
 		code, msg = c.send(body.Token, body.Seq, body.Text, body.Revision, body.Chips, a.next.Revision(s))
 	case "POST /api/chat/new":
-		code, msg = c.clear()
+		code, msg = c.clear(body.Confirm)
 	case "POST /api/chat/answer":
 		code, msg = c.answer(body.ID, body.Allow)
 	case "POST /api/chat/restart":

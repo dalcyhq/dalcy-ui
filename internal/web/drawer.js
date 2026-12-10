@@ -15,7 +15,7 @@ const chatStatus = {
   working: "Claude is answering…",
   ready: "Claude is waiting for your next message.",
   stopped: "Claude is stopped. The next message starts it again and resumes the conversation.",
-  lost: "Claude could not resume the saved conversation. Start a New conversation to go on.",
+  lost: "The saved conversation could not be continued. Start a New conversation to go on.",
 };
 
 function tag(name, cls, text) {
@@ -140,11 +140,17 @@ async function sendChat(text, field) {
   }
 }
 
-// newConversation clears the conversation. While Claude is answering, the first click only asks to confirm.
+// newConversation clears the conversation. While Claude is answering, the first click only asks to confirm; dalcy-ui
+// refuses an unconfirmed clear then (409), even before the page has heard Claude started, and that asks too.
 function newConversation(confirmed) {
   dw.confirm = !confirmed && dw.st.status === "working";
   controls();
-  if (!dw.confirm) chatWrite(() => post("/api/chat/new", {}));
+  if (!dw.confirm) chatWrite(async () => {
+    const r = await post("/api/chat/new", { confirm: confirmed });
+    dw.confirm = r.status === 409;
+    controls();
+    return r;
+  });
 }
 
 // askMenu offers "Ask about this" for the clip or the marked range under a right-click on the timeline. A clip

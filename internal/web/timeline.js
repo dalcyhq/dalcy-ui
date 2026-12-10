@@ -423,7 +423,10 @@ const ACTIONS = [
   { name: "bar", run: () => { if (!$("bar").hidden) sendFrom($("bar-text")); } },
   { name: "bar key", keys: ["k", "K"], mod: true, field: true, run: () => openBar() },
   { name: "bar slash", keys: ["/"], run: () => openBar() },
-  { name: "close key", keys: ["Escape"], field: true, run: () => { $("bar").hidden = $("ask-menu").hidden = true; } },
+  { name: "close key", keys: ["Escape"], field: true, run: () => {
+    $("bar").hidden = $("ask-menu").hidden = true;
+    $("viewer").close();
+  } },
   { name: "ask-this", run: () => askThis() },
   { name: "restart", run: () => chatWrite(() => post("/api/chat/restart", {})) },
   { name: "new-conversation", run: () => newConversation(dw.confirm) }, // while Claude answers, the second click
@@ -530,7 +533,7 @@ function controls() {
   const d = typeof dw === "object" ? dw : { missing: false, st: null, cards: [] };
   const chat = ask || (d.missing ? "Claude is not installed; install Claude Code and sign in to it to use the drawer." :
     !d.st ? "The drawer is still loading." : "");
-  const talk = chat || (d.st.lost ? "Claude could not resume the saved conversation; start a New conversation." : "");
+  const talk = chat || (d.st.lost ? "The saved conversation could not be continued; start a New conversation." : "");
   const send = talk || (d.st.status === "working" ? "Claude is answering." : tl.link === "sending" ? "Sending…" : "");
   Object.assign(why, { "drawer-send": send, "drawer-text": send, "bar-text": send, "ask-this": talk,
     "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? "Claude is not running." : ""),

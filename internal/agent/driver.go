@@ -49,8 +49,8 @@ type Request struct {
 }
 
 // State is the whole chat as the page shows it. Status is idle, working, ready or stopped. Hidden counts the older
-// messages trimmed off Messages. Lost is set when Claude could not resume the conversation; only New conversation
-// goes on from there.
+// messages trimmed off Messages. Lost is set when the saved conversation could not be read or Claude could not resume
+// it; only New conversation goes on from there.
 type State struct {
 	Rev      int        `json:"rev"`
 	Status   string     `json:"status"`
@@ -123,7 +123,7 @@ func (c *conv) send(token, seq int64, text, revision string, chips []string, loa
 	case c.ended:
 		return http.StatusGone, "the session ended"
 	case c.st.Lost:
-		return http.StatusConflict, "Claude could not resume the saved conversation; start a New conversation"
+		return http.StatusConflict, "the saved conversation could not be continued; start a New conversation"
 	case revision != loaded:
 		return http.StatusConflict, "the project changed since the selection was made; the message was not sent"
 	case !madeAt(chips, loaded):
