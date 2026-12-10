@@ -372,7 +372,7 @@ const tl = {
   project: null, rev: 0, csrf: "", view: null, selClip: null,
   st: { playhead: 0, speed: 0, mark: [null, null] },
   thumbs: null, frame: 0, send: null, token: 0, tokenAsk: 0, tokenWait: null, stale: false,
-  online: false, busy: false, link: "idle", renewal: null,
+  online: false, ended: false, busy: false, link: "idle", renewal: null, // ended: the event stream closed for good
 };
 
 // LINK is the page's one state machine for what it waits on from dalcy-ui, held in tl.link and changed only by move:
@@ -414,7 +414,7 @@ const ACTIONS = [
   { name: "transport-next", run: () => transport("ArrowRight") },
   { name: "mark-in", run: () => transport("i") },
   { name: "mark-out", run: () => transport("o") },
-  { name: "pane", run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
+  { name: "pane", local: true, run: (b) => showPane(b.dataset.pane) }, // a tab of the narrow layout
   { name: "viewer-play", run: () => { const v = $("viewer-video"); if (v.paused) v.play(); else v.pause(); } },
   { name: "draft-here", run: () => draft() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
@@ -465,7 +465,7 @@ function row(e) {
 // so it runs before anything else sees the event. It runs the event's row once. It is also the only way out of failed:
 // there a click or submit anywhere, or a shortcut key, is the retry. The page first gets what it lacks, so a control
 // that needs the project comes back on too, and then runs the row once. Requests the page retries by itself never
-// leave failed.
+// leave failed. A local row (a tab) needs nothing from dalcy-ui: it runs at once and still starts the retry.
 function input(e) {
   const [a, el] = row(e);
   if (!a && e.type === "keydown") return; // only a shortcut is input
@@ -475,8 +475,10 @@ function input(e) {
   };
   if (tl.link !== "failed") return run();
   move("retry");
-  if (!tl.csrf || !tl.project || !tl.token) renew().then(run, () => {});
-  else run();
+  if (a?.local) run();
+  const then = a?.local ? () => {} : run;
+  if (!tl.csrf || !tl.project || !tl.token) renew().then(then, () => {});
+  else then();
 }
 
 function $(id) { return document.getElementById(id); }
@@ -534,6 +536,7 @@ function controls() {
   const loading = tl.link === "failed" ? "dalcy-ui did not answer; click anywhere on the page to try again." :
     "The page is still loading.";
   const ask = tl.stale ? "This page is out of date; reload it to work here." :
+    tl.ended ? "The dalcy-ui session ended. Start dalcy-ui again." :
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
     tl.link === "renewing" && tl.csrf && p ? "The page is getting a new token from dalcy-ui." :
     tl.link === "renewing" || !p && tl.link !== "failed" ? "The page is still loading." : ""; // a click renews
@@ -949,7 +952,8 @@ function startTouch(canvas) {
       tl.st = { ...tl.st, speed: 0, playhead: Math.min(Math.max(T.frameAt(tl.view, x), 0), Math.max(frames() - 1, 0)) };
       update();
     } else if (tg.kind === "pinch" && tg.pts.size === 2) {
-      const s = spread(), v = tg.pinch.view, ppf = v.ppf * (s.d / tg.pinch.d);
+      const s = spread(), v = tg.pinch.view;
+      const ppf = T.clampView({ ...v, ppf: v.ppf * (s.d / tg.pinch.d) }, frames()).ppf; // the zoom limits first, as T.zoom
       tl.view = T.clampView({ start: tg.pinch.frame - s.x / ppf, ppf, width: v.width }, frames());
       draw();
     }
@@ -1013,7 +1017,10 @@ function start() {
   window.addEventListener("resize", draw);
   events.addEventListener("project", (e) => showProject(JSON.parse(e.data)));
   events.addEventListener("open", () => { tl.online = true; loadProject(); });
-  events.addEventListener("error", () => { tl.online = false; controls(); });
+  events.addEventListener("error", () => {
+    [tl.online, tl.ended] = [false, events.readyState === EventSource.CLOSED];
+    controls();
+  });
   tl.online = events.readyState === 1;
   renew().catch(() => {});
   requestAnimationFrame(tick);

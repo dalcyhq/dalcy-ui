@@ -93,7 +93,9 @@ events.addEventListener("media", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
 events.addEventListener("error", () => {
   if (events.readyState === EventSource.CLOSED) {
-    document.getElementById("status").textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+    const s = document.getElementById("status");
+    s.textContent = "The dalcy-ui session ended. Start dalcy-ui again.";
+    s.className = "ended"; // shown even in the one-line header of a phone on its side
   }
 });
 load();
