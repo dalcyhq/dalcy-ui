@@ -50,6 +50,8 @@ Do not run `go mod tidy` without the overlay. Nothing else imports testify, so t
 ## CI
 
 The `suite` and `lint` jobs overlay the pinned tests first, so the test code is linted too.
+`suite` runs `internal/web`, whose tests start Chrome, in a step after every other package, so Chrome never starts
+beside the sandbox tests' bubblewrap runs.
 The `test` job passes only when `suite` passed; it is the check the main branch requires.
 The `.github/actions/private-tests` action gets a token limited to dalcy-ui-test from the dalcy-testing-bot GitHub App.
 It needs the `DALCY_TEST_APP_ID` variable and the `DALCY_TEST_APP_PRIVATE_KEY` secret.
