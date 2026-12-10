@@ -21,8 +21,8 @@
     --muted: #acb5a6;
     --line: #374033;
     --control: #242922;
-    --accent: #d0f291;
-    --focus: #d0f291;
+    --accent: #ffcb9c;
+    --focus: #ffcb9c;
     --error: #ffae9d;
   }
 }
@@ -46,14 +46,14 @@ button:disabled { color: var(--muted); cursor: default; }
 button:hover:not(:disabled) { border-color: var(--muted); }
 :where(button, input, textarea, select, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 main { min-width: 0; }
-#media, #viewer-box, #edit, #drawer {
+#media, #viewer-box, #drawer {
   min-width: 0;
   padding: 12px;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
-:is(#media, #viewer-box, #edit, #drawer) > h2 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
+:is(#media, #viewer-box, #drawer) > h2 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
 .media-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
   margin-bottom: 8px; }
 .media-heading h2 { margin: 0; font-size: 16px; font-weight: 650; }
@@ -75,9 +75,7 @@ main { min-width: 0; }
 dialog { max-width: min(96vw, 1400px); border: 1px solid var(--line); border-radius: 8px; background: var(--card);
   color: var(--text); padding: 12px 16px 16px; }
 dialog::backdrop { background: rgb(0 0 0 / 60%); }
-#viewer[open] { position: fixed; inset: 16px calc(var(--drawer-width) + 32px) auto 16px; z-index: 20;
-  width: auto; max-width: none; margin: 0; max-height: calc(100dvh - 64px); overflow: auto;
-  box-shadow: 0 8px 32px rgb(0 0 0 / 40%); } /* clear of the drawer */
+#viewer[open] { width: min(96vw, 1000px); max-height: calc(100dvh - 24px); overflow: auto; }
 dialog h2 { margin: 0 0 8px; font-size: 16px; }
 dialog img { max-width: 100%; display: block; }
 dialog form { float: right; }
@@ -86,17 +84,12 @@ dialog form { float: right; }
 .facts-line, .note-line { color: var(--muted); font-size: 13px; font-weight: 400; }
 .note-line:empty { display: none; }
 .tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
-#timeline { display: block; width: 100%; border-radius: 4px; cursor: crosshair; }
-#chips { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 13px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 12px;
   font-variant-numeric: tabular-nums; }
 .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 6px; }
 /* Reserve the same picture box before and after a browser decodes the source dimensions. */
 #viewer-video, #viewer-still { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 40dvh;
   background: #000; object-fit: contain; }
-#viewer-video[hidden], #viewer-still[hidden], #scopes canvas[hidden], #scopes img[hidden] { display: none; }
-#scopes canvas, #scopes img { height: 192px; margin: 6px 6px 0 0; background: #111; image-rendering: pixelated; }
-#scope-hist { width: 256px; height: 128px !important; }
 #jobs { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--muted);
   font-variant-numeric: tabular-nums; }
 #activity summary { padding: 10px 0 6px; cursor: pointer; }
@@ -111,8 +104,7 @@ dialog form { float: right; }
 #drawer > h2 { margin-bottom: 0; }
 #drawer-log, #drawer-requests, #drawer-chips { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 #drawer-log { flex: 1; overflow-y: auto; align-content: start; grid-template-columns: minmax(0, 1fr); }
-#drawer-chips, #bar-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-#bar-chips { list-style: none; margin: 0 0 4px; padding: 0; }
+#drawer-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .msg { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
 .msg.user { border-color: var(--text); }
 .msg.tool, .msg.notice { color: var(--muted); font-size: 13px; }
@@ -122,18 +114,12 @@ dialog form { float: right; }
 .card h2, .card h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }
 .card pre { overflow-x: auto; font-size: 12px; }
 #drawer-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
-#bar { margin-bottom: 8px; } #bar input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 10px; }
-#bar[hidden], #ask-menu[hidden] { display: none; }
-#ask-menu { position: absolute; z-index: 10; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
-  padding: 4px; }
 #plans { list-style: none; margin: 0; padding: 0; }
 #plan-review { width: min(calc(100% - 20px), 540px); max-height: calc(100dvh - var(--kb, 0px) - 20px);
   border-radius: var(--radius); overflow: auto; }
 .review-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 #review-card { display: block; width: 100%; margin: 4px 0 8px; }
 #review-picker { font-size: 13px; color: var(--muted); }
-#trim-n { width: 4em; }
-button.refused { opacity: 0.6; font-style: italic; }
 .plan .steps { margin: 0 0 6px; padding-left: 20px; font-size: 13px; }
 .plan-status { color: var(--muted); margin: 0 0 8px; font-size: 13px; }
 .plan-actions { margin-top: 8px; }
@@ -142,92 +128,48 @@ button.refused { opacity: 0.6; font-style: italic; }
 .split img.after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--at)); }
 .split input { width: 100%; }
 .plan video { width: 100%; }
-#timeline { touch-action: none; } /* the timeline's own touch gestures: drag, pinch, long press */
 #drawer { overflow-y: auto; }
 #drawer-form { position: sticky; bottom: 0; background: var(--card); padding-top: 4px; }
-#scopes canvas, #scopes img, .chip { max-width: 100%; }
 .chip { overflow-wrap: anywhere; }
-.why, #tabs { display: none; }
+.why { display: none; }
 
-@media (min-width: 900px) {
-  body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--drawer-width);
-    grid-template-rows: auto 1fr;
-    gap: var(--gap);
-    padding: 0 16px 16px;
-  }
-  body > header { grid-column: 1 / -1; padding-inline: 4px; }
-  main {
-    display: grid;
-    grid-template-columns: clamp(168px, 16vw, 228px) minmax(0, 1fr);
-    grid-template-areas: "media preview" "timeline timeline";
-    gap: var(--gap);
-    align-content: start;
-  }
-  #media { grid-area: media; }
-  #viewer-box { grid-area: preview; }
-  #media, #viewer-box { max-height: max(240px, 56dvh); overflow: auto; }
-  #bar:focus-within { position: relative; z-index: 21; }
-  #edit { grid-area: timeline; }
-  #drawer { position: sticky; top: var(--gap); height: max(220px, calc(100dvh - 88px)); align-self: start; }
-  #drawer p { overflow-wrap: anywhere; }
-  #viewer-label { overflow-wrap: anywhere; }
-}
 
-/* Touch: the controls are at least 44×44 CSS px, inputs use 16 px text (iOS zooms into smaller), the keyboard hints
-   are hidden, and each .why line shows the reasons a title would show on hover. */
-@media (max-width: 899px), (pointer: coarse) {
+[hidden] { display: none !important; }
+body { min-height: 100dvh; }
+.workspace-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
+.workspace-heading h2 { margin: 0; font-size: 17px; }
+.workspace-heading .tools { margin: 0; }
+main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: var(--gap); padding: var(--gap); }
+#viewer-box { align-self: start; }
+#viewer-label { flex: 1; overflow-wrap: anywhere; }
+#result-picture { margin-top: 8px; }
+#viewer-video, #viewer-still { border-radius: 8px; aspect-ratio: 16 / 9; max-height: 54dvh; }
+#media[open] { width: min(calc(100% - 20px), 540px); max-height: calc(100dvh - 20px); overflow: auto; }
+#media .thumb img { height: clamp(44px, 28dvh, 150px); object-fit: contain; }
+#drawer { min-height: calc(100dvh - 100px); }
+#drawer-form { display: flex; align-items: flex-end; gap: 6px; }
+#drawer-form textarea { flex: 1; min-width: 0; }
+#drawer-send { border-color: var(--accent); }
+#project-error { color: var(--error); overflow-wrap: anywhere; }
+
+@media (max-width: 760px), (pointer: coarse) {
   button, input, select, textarea, summary { min-height: 44px; }
   button, summary, input[type="range"] { min-width: 44px; }
-  input, select, textarea, #drawer-form textarea, #bar input { font-size: 16px; }
-  .chip { display: inline-flex; align-items: center; }
+  input, select, textarea, #drawer-form textarea { font-size: 16px; }
+  .chip { display: inline-flex; align-items: center; max-width: 100%; }
   .chip button { min-height: 44px; }
-  .keys { display: none; }
   .why:not(:empty) { display: block; margin: 4px 0; }
 }
-
-/* narrow: up to 899 px wide, one pane at a time (body[data-pane]): media, edit (the viewer above the timeline) or chat
-   (the drawer), switched by the tab bar. The document never scrolls; a pane scrolls inside itself. */
-@media (max-width: 899px) {
+@media (max-width: 760px) {
   body { display: flex; flex-direction: column; height: calc(100dvh - var(--kb, 0px)); overflow: hidden; }
-  body > header { padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 7px
-    max(12px, env(safe-area-inset-left)); }
-  h1 { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  main, #drawer { flex: 1; min-height: 0; overflow-y: auto; }
-  main { display: flex; flex-direction: column; gap: 8px; padding: 8px max(12px, env(safe-area-inset-right)) 8px
-    max(12px, env(safe-area-inset-left)); }
-  #timeline-box { display: flex; flex-direction: column; } /* the canvas first, next to the picture */
-  #timeline { order: -1; margin-bottom: 6px; }
-  #drawer { border: 0; border-radius: 0; padding: 8px max(12px, env(safe-area-inset-right)) 0
-    max(12px, env(safe-area-inset-left)); }
+  body > header { padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 7px
+    max(10px, env(safe-area-inset-left)); }
+  h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  main { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto;
+    padding: 8px max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left)); }
+  #viewer-box { align-self: stretch; }
+  #drawer { min-height: 0; flex: 1 0 auto; overflow: visible; padding-bottom: env(safe-area-inset-bottom); }
   #drawer-log { flex: 1 0 auto; overflow: visible; }
-  #drawer-form { display: flex; gap: 6px; align-items: flex-end; padding-bottom: 6px; }
-  #drawer-form textarea { flex: 1; height: 64px; }
-  #plan-review { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
-  body[data-pane="media"] #edit, body[data-pane="media"] #viewer-box, body[data-pane="media"] #drawer,
-  body[data-pane="edit"] #media, body[data-pane="edit"] #drawer, body[data-pane="chat"] main { display: none; }
-  #tabs { display: flex; border-top: 1px solid var(--line); background: var(--card);
-    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  #tabs button { flex: 1; min-height: 49px; font: inherit; background: none; border: 0; border-radius: 0; color: var(--muted); }
-  #tabs button[aria-current="page"] { color: var(--accent); background: var(--control); font-weight: 650;
-    box-shadow: inset 0 2px var(--accent); }
-  #chat-count:not(:empty) { padding: 0 6px; border-radius: 8px; background: var(--text); color: var(--bg); }
-  body:has(#drawer textarea:focus) #tabs { display: none; } /* the soft keyboard is up: room for the chat */
-  /* The sheet: no drawer beside it, so it spans the width, ends above the tab bar (48 px buttons, a 1 px border and the
-     safe area), and shows only in the Media pane, so Edit and Chat stay clear. */
-  #viewer[open] { inset: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto
-    max(8px, env(safe-area-inset-left)); max-height: calc(100dvh - var(--kb, 0px) - max(8px, env(safe-area-inset-top)) -
-    66px - env(safe-area-inset-bottom)); }
-  body:not([data-pane="media"]) #viewer[open] { display: none; }
-}
-/* narrow and short (a phone on its side): the viewer and the timeline side by side, each scrolling itself, and a one
-   line header. */
-@media (max-width: 899px) and (max-height: 500px) {
-  #status:not(.ended) { display: none; }
-  #media .thumb img { height: clamp(44px, 28dvh, 128px); object-fit: contain; }
-  #drawer-form textarea { height: 44px; }
-  body[data-pane="edit"] main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr);
-    gap: 8px; overflow: hidden; }
-  body[data-pane="edit"] #viewer-box, body[data-pane="edit"] #edit { min-height: 0; overflow-y: auto; margin: 0; }
+  #drawer-form textarea { height: 54px; }
+  dialog { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
 }

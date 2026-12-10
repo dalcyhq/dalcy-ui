@@ -1,124 +1,55 @@
 # dalcy-ui
 
-dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy), in its first stage. Today it
-opens a folder and lists the media files at its top level with their size, picture size, frame rate, length and
-codecs from `dalcy probe`, and each video's `dalcy sheet` (a labelled still for every second).
+dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy). Open a folder, ask Claude to edit
+the project, and review the rendered candidate in the browser. On a phone, Result sits above the conversation.
+On a desktop, Result and Claude sit beside each other.
 
-Add clips, on the Media pane, sends `.mp4`, `.mov` and `.m4v` files from the browser (a phone's camera roll, say)
+Open Media to see the folder's top-level media files, their size, codecs, duration and frame rate, and the labelled
+contact sheets from `dalcy sheet`. In a folder without a project, New edit runs `dalcy init`, which writes
+`edit.dalcy.yaml` with one clip per media file. New edit refuses to replace an existing file. A failed project
+check shows its diagnostic under Result and in Media.
+
+Add clips, in Media, sends `.mp4`, `.mov` and `.m4v` files from the browser (a phone's camera roll, say)
 into the folder, one at a time, each up to 8 GiB, with its progress. A file is written as `.<name>.part` and moved to
 its name when it is whole, so a cut upload leaves no media file. dalcy-ui refuses a name that is already in the
 folder, a name with a path or a leading dot, and a second upload while one runs. It then lists, probes and sheets the
 new file. New edit waits until every picked file is in.
 
-In a folder without a project, New edit in Media runs `dalcy init`, which writes `edit.dalcy.yaml` with one clip per media
-file. dalcy-ui refuses New edit when that file exists, and dalcy refuses too. The timeline shows the project's tracks
-and clips from `dalcy check`, before cuts: clips stay at their base frames, and each op is a marker at the base frames
-it covers. Clips show frames that the browser decodes from the media file, read through the clip's speed; a clip
-whose file the browser cannot play, or is not sent, or that has a speed ramp, shows its name and why. The timeline
-zooms from the whole project to single frames (Ctrl+wheel, `+` and `-`). Space plays and pauses the playhead, J, K
-and L shuttle, the arrow keys step one frame, and I and O mark a range. The chips under the timeline show the
-selected clip (by its ID, or by its place such as `tracks[0].clips[1]` when it has none), the marked range and the
-playhead, each with the coordinate (`base`) and the revision it was made in. The page sends the latest selection to
-dalcy-ui for `get_selection`, with the playhead's program frame (`program`, left out when a cut removed it). When a send fails or gets no answer within 10 seconds, the page says so under the chips
-and sends the latest selection again until dalcy-ui takes it.
-
-The Preview panel above the timeline follows the playhead. Clicking a clip shows its source file at the playhead. D (or
-Draft here) asks dalcy for a draft of the program from 1 second before the playhead to 4 seconds after it (`dalcy
-render --range --draft`), and the viewer plays it. While the viewer's video plays, it moves the playhead. A clip whose
-file the browser cannot play shows a still from `dalcy still` instead. Until the draft or still asked for last is
-ready, the viewer shows its state and no picture. The label says what the viewer shows and the
-playhead's place in the program, after cuts. Open Jobs to see dalcy's jobs (sheets, drafts, stills and scope
-checks) with their state and running time. Jobs run one at a time; a new draft or still supersedes the one before it,
-which stops first. Scopes shows a waveform, a vectorscope and a luma histogram of the viewer's frame, drawn by the
-browser and marked approximate: with WebGL2 they use every pixel, or every fourth pixel when a frame takes over 8 ms,
-and without WebGL2 they use canvas 2D at 480×270. Check with dalcy runs `dalcy scope` on the same program frame and
-shows FFmpeg's waveform and vectorscope beside them. Only the page opened last can change the selection or ask for
-jobs: an older tab, or the page before a reload, says it is out of date and asks for a reload. A control that cannot work
-yet stays on the page, disabled, and its tooltip says why.
+Render preview plays a short draft of the project at its current revision. The first draft starts at frame zero.
+The preview button renders around the currently displayed program position, and Next preview starts near the end
+of the current draft. If the browser cannot play the video, Result requests a still from dalcy. The label says what
+job produced the picture. Open Jobs to see dalcy's recent sheets, drafts and stills with their state and running
+time. Jobs run one at a time. A new draft or still supersedes the earlier viewer job. Only the newest page can
+start a job or write to the project. An older page asks the user to reload.
 
 Render video renders the whole program (`dalcy render -o`) as a job that drafts and stills do not supersede. When it
 is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer render replaces the file only once it is
 done. The button stays disabled while any page of the session renders, and a render made before the project's
 last change is marked older. The browser saves the file to Downloads (Android) or Files (iOS).
 
-The drawer on the right talks to the user's installed `claude`, and its replies stream in as Claude writes them. A
-message carries the selection chips shown above the input (clip, range, playhead, each with the project revision),
-sent to Claude as a short block before the words; × leaves a chip out of the next message. Each message in the
-conversation keeps the chips it was sent with. When the project revision changes, the chips made at the old revision
-are dropped and the drawer says so. Ctrl-K, or / outside a text field, opens a one-line bar over the viewer that sends the same
-way. Right-clicking a clip or the marked range on the timeline offers "Ask about this", which leaves that item as the
-only chip and starts the question. Claude can read the folder, ask for the timeline's selection and propose a plan;
-the user allows or declines each `propose_plan` call. Notices from dalcy-ui (a refused tool, a hook that ran, a failed
-start) show in the conversation.
+The Claude panel talks to the user's installed `claude` and streams its replies. Ask about the preview time attaches
+the program position and project revision to the next message. Use × to remove that position before sending.
+Ctrl-K or / focuses the composer. The page clears an attached position when the project revision changes. Each
+message keeps the context it had when sent. Notices show when a tool is refused or Claude cannot start.
 
-On a wide screen, Media sits to the left of Preview and Claude to its right. The timeline spans Media and Preview.
-In a window 899 px wide or less, such as a phone, the page shows one pane at a time, and a tab bar at the bottom
-switches between them: Media (the file list), Edit (the viewer above the timeline, or beside it when the window is
-under 500 px tall) and Chat (the drawer). The Chat tab shows how many plan requests and ready plan cards wait for the
-user. On a touch screen every control is at least 44 by 44 CSS px, text fields use 16 px text, and the reasons that
-disabled controls give in their tooltips also show as a line of text in their part of the page. On the timeline, a tap
-selects, a one-finger drag moves the playhead, two fingers pinch to zoom and pan, and a long press offers "Ask about
-this". The buttons under the zoom buttons step one frame back or forward, play, and set In and Out. While the soft
-keyboard is up, the tab bar hides and the chat input stays above the keyboard.
+Claude can read the folder, ask for the current revision, and propose a plan of dalcy ops. The user allows or
+declines the tool call. Allowing it prepares the checked candidate and its preview. Review plans opens the proposal
+named beside the conversation. Each plan shows its steps in program frames after earlier ops, its frame count
+changes, the project file diff, and the before/after stills. Draft prepares a playable comparison around that
+position. Preview again refreshes the stills and drops the earlier draft.
 
-A plan is a list of dalcy ops at one project revision. Claude's allowed `propose_plan` call makes one, and so do the
-buttons under the timeline: Cut (or B) makes a `range.cut` of the marked range, and Grade the range makes a
-`layer.add` with a `color` effect of the contrast, gamma and saturation typed beside it. Delete clip (or the Delete
-key), Trim head and Trim tail act on the selected clip and trim by the frames typed beside them. Each one becomes a
-`range.cut` of the clip's frames only when that cut gives the same picture as the clip edit: the project has no ops,
-every clip is on one track, no clip has `at`, neither the clip nor the next one has a transition in, and a trim
-leaves at least one frame. Otherwise the button reads Program cut, its tooltip gives the reason, and it makes the
-plain program cut of the same frames. dalcy-ui refuses a plan at a revision that is no longer the project's, before
-dalcy runs, and otherwise runs `dalcy edit plan`.
+Apply commits the candidate only at its base project revision and while its preview's input files and links still
+match their recorded digests. When the files changed, Preview again produces a new comparison. When the project
+changed, Rebuild asks Claude for a new proposal. Discard removes the card and its preview files, and removes the
+plan folder unless another card uses it. Discard is disabled while dalcy works for the card.
 
-Review plans beside the conversation opens the plan cards. Choose a plan to see its steps and program frames
-(after earlier ops), the frame counts before and after each step, and the lines it changes in the project
-file. dalcy-ui then makes a still of the project and one of the plan at the playhead, which the card shows split, with
-a slider that moves the line between them; Draft adds a draft of the plan around that frame. Every dalcy job, of a
-card or of the viewer, writes into a folder of its own under `.dalcy/ui/jobs/`, mounted in the sandbox where dalcy
-writes its previews, so no job writes over another's files. Preview again replaces the stills and the record of what
-the preview read, and drops the draft; a draft that fails leaves the stills as they were. While dalcy makes the plan's
-still or draft, dalcy-ui records with inotify every file in the folder that dalcy opens, and the folder's symlinks,
-and keeps a SHA-256 digest of them. A preview is thrown away, and the card says why, when one of those files changes
-during the job (also when a rename replaces it), when inotify's queue overflows, or when a directory cannot be watched
-or read. Apply, which cannot be undone yet, runs `dalcy edit apply` only while the files and links give the same
-digest, and refuses with "files changed since this preview" otherwise; Preview again makes a new preview. One Apply
-has one outcome on the card: applied, files changed, stale (dalcy's `stale_base`: the project changed since the plan;
-on Claude's card Rebuild asks Claude for a new plan) or failed. Discard, refused while dalcy works for the card,
-removes the card with its preview files, and the plan's folder under `.dalcy/plans/` unless another card has the same
-plan. The card states are making, previewing, ready, discarded, changed, applying, applied, stale and failed.
+After each answer, dalcy-ui saves the conversation under `$XDG_STATE_HOME/dalcy-ui/` or
+`~/.local/state/dalcy-ui/`, one file per folder, readable only by the user. The next session continues the
+conversation. The drawer reports when the state directory overlaps paths visible to Claude or when a saved
+conversation cannot be resumed. Use New conversation to start again.
 
-After each answer dalcy-ui saves the conversation (Claude's session ID, the shown messages, the count of older ones and
-the time) to `$XDG_STATE_HOME/dalcy-ui/` (`~/.local/state/dalcy-ui/` by default), one file per folder, readable only by
-the user. When that directory is, holds or is inside any path Claude's sandbox mounts (the folder, `~/.claude`, Claude's
-program folder and the others), also through a symlink, a bind mount or another filesystem mounted inside the folder,
-dalcy-ui neither saves nor resumes conversations and the drawer says why.
-
-The conversation goes on until the user clicks New conversation. A reload, a second tab, a stopped Claude and the next
-dalcy-ui on the same folder all show the same messages, and the next message runs `claude --resume` with the saved
-session. New conversation deletes the saved file, stops Claude and clears the drawer; when the file cannot be deleted,
-it changes nothing and says why. While Claude is answering, the first click only changes the button to a confirm, and
-the second click clears; dalcy-ui refuses a clear without that confirm while Claude answers. When the saved file
-cannot be read (also when dalcy-ui cannot look in its directory) or Claude cannot resume the saved session, the drawer
-says so and refuses messages until the user clicks New conversation; only a file known to be absent starts fresh. The drawer shows at most the newest 200 messages and 256 KiB of message text, and a line counts the older
-ones, which Claude keeps in its session; a newest message longer than 256 KiB shows only its end, under a line that
-says so.
-
-The drawer is shown in every state of the page, also while a sheet is open, and stays usable. When dalcy-ui stops,
-the page says the session ended. When a message cannot go (the page is loading, renewing its token,
-out of date, disconnected, or its session ended; Claude is answering or not installed), the drawer shows the reason
-under the message field.
-
-A message carries the chips of the timeline's selection at the moment it is sent, which are the chips the drawer and
-the command bar show; a right-click on a clip selects it before "Ask about this" keeps its chip. The menu and the bar
-close when the revision changes, and dalcy-ui refuses a message whose chips are from another revision. Each try of a
-send, with the CSRF value and the page token it may need, waits up to 10 seconds for dalcy-ui's answer; it is sent
-again, with the same number, at most twice, and the drawer then says whether dalcy-ui refused it or never answered. A
-request that dalcy-ui refuses because the page's CSRF value or token is no longer valid is sent again once the page
-has a new one. When the page cannot get them in time, or a send runs out of tries, the page stops asking by itself.
-The next click or form submit anywhere on the page, or the next shortcut key, gets them again and then does what that
-click, submit or key does, once. A key typed in a text field, or with Ctrl, ⌘ or Alt held (other than Ctrl-K), is not a
-shortcut and does not count.
+The page retries failed sends with the same request number. It renews refused page credentials before retrying.
+When retries run out, the next click, submit or shortcut starts a fresh renewal and runs the requested action once.
 
 ## Run
 
@@ -168,9 +99,7 @@ Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`,
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
 sheets, drafts, stills, scope images and renders that dalcy wrote in its own session's job folders, under `.dalcy/ui/jobs/`, and the media
-files the project names, inside the folder.
-dalcy-ui reads the project's `media:` map only to name each clip's file; when it cannot read the map, the timeline
-shows the media keys. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
+files the project names, inside the folder. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
 that is a symlink or a file.
 
 Claude runs inside bubblewrap too, launched with `--restricted --tools Read,Glob,Grep --strict-mcp-config`. It sees

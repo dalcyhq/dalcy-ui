@@ -124,35 +124,6 @@ function planWhy(b, ask, send) {
   }[b.dataset.action] || "";
 }
 
-// userPlans are the reasons and plans of the user actions, from the timeline's selection: Cut and Grade act on the
-// marked range in program frames, and the clip shortcuts on the selected clip by the shortcut rule.
-function userPlans() {
-  const c = check(), m = tl.st.mark, n = Number($("trim-n").value);
-  const a = c && m[0] !== null && m[1] !== null ? T.toProgram(c.steps, m[0]) : null;
-  const b = a !== null ? T.toProgram(c.steps, m[1] - 1) : null;
-  const range = !c ? "There is no project." : a === null || b === null ?
-    "Mark a range with I and O that no op has cut." : "";
-  const out = { "plan-cut": { why: range, name: "cut program frames " + a + "–" + (b + 1) + " from every track",
-    ops: [{ op: "range.cut", from: a + "f", to: b + 1 + "f" }] }, "grade-form": { why: range,
-    name: "grade program frames " + a + "–" + (b + 1), ops: [{ op: "layer.add", id: "grade-" + ids.next(),
-      from: a + "f", to: b + 1 + "f", effects: [{ color: Object.fromEntries(["contrast", "gamma", "saturation"]
-        .map((k) => [k, Number($("grade-" + k).value)])) }] }] } };
-  for (const kind of ["delete", "head", "tail"]) {
-    const clip = c && tl.selClip && c.clips.find((x) => T.sameClip(x, tl.selClip));
-    const r = clip ? T.shortcut(c, tl.project.pinned, clip, kind, n) : {};
-    out["shortcut-" + kind] = { offer: r.why, name: r.name, ops: [{ op: "range.cut", from: r.from + "f",
-      to: r.to + "f" }], why: !clip ? "Select a clip." : kind !== "delete" && !(n > 0) ? "Trim by at least 1 frame." : "" };
-  }
-  return out;
-}
-
-// makePlan asks the server for the plan of a user action, at the loaded revision and the playhead's program frame.
-function makePlan(action) {
-  const u = userPlans()[action], c = check();
-  if (!u || u.why || !c) return;
-  planWrite("", { name: u.name, revision: c.revision, frame: program() || 0, ops: u.ops });
-}
-
 // planWrite sends a card request (route "" makes a plan; preview, apply or discard acts on a card) with the next
 // number and shows dalcy-ui's refusal of the newest one.
 async function planWrite(route, body) {
@@ -174,7 +145,7 @@ function planAction(b) {
   if (!c) return;
   if (act === "rebuild") {
     $("plan-review").close();
-    showPane("chat");
+    $("drawer-text").focus();
     sendChat("Rebuild your plan \"" + c.name + "\" at the new revision; the project changed.",
       { value: "" }); // the drawer's own draft stays
   } else planWrite(act === "draft" ? "preview" : act, { key: c.key, candidate: c.candidate,
@@ -191,9 +162,8 @@ function startPlans() {
   $("plan-review").addEventListener("close", () => {
     for (const { draft } of pl.nodes.values()) draft.pause();
   });
-  document.addEventListener("input", (e) => { // a split's line follows its range; the trim length sets the shortcuts
+  document.addEventListener("input", (e) => { // a split's line follows its range
     if (e.target.dataset?.split !== undefined) e.target.parentNode.style.setProperty("--at", e.target.value + "%");
-    if (e.target.id === "trim-n") controls();
   });
   events.addEventListener("plans", (e) => showPlans(JSON.parse(e.data)));
   events.addEventListener("open", loadPlans);

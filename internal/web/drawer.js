@@ -1,15 +1,7 @@
 "use strict";
 
-// The agent drawer. The server sends the whole chat state, numbered by rev, as a "chat" event each time it changes,
-// streamed replies included; the drawer also loads it at start and on reconnect. A message goes with the selection
-// chips the drawer shows, and each turn keeps the chips it was sent with.
-
-// dw is the drawer's state: the chat state shown, whether Claude is missing, the chips the user removed for the next
-// message, the one kind of chip (clip or range) "Ask about this" kept, the kind an open menu offers, the buttons of
-// pending plan requests, the revision the chips were last shown for, and whether New conversation waits for its
-// confirm (asked while Claude answers). A message being sent is tl.link "sending".
-const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "", confirm: false,
-  chatEnd: true }; // chatEnd: the Chat pane was at its end when the narrow layout last hid it
+// Chat state is streamed by revision. The optional point is a program time from the shown preview.
+const dw = { st: null, missing: false, point: null, cards: [], confirm: false };
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 
 const chatStatus = {
@@ -27,32 +19,21 @@ function tag(name, cls, text) {
   return e;
 }
 
-// selected is the one source of the chips a message carries, which the drawer and the command bar show: the
-// timeline's selection at the loaded revision, without the chips the user removed, or only its chip of the kind
-// "Ask about this" kept.
 function selected() {
-  const c = check();
-  if (!c) return { revision: "", chips: [] };
-  const all = T.chips(T.selection(tl.st, tl.selClip, c.revision), c, tl.project.media);
-  return { revision: c.revision, chips: all.filter((ch) => (dw.only ? ch.kind === dw.only : !dw.removed.has(ch.text))) };
+  const revision = check()?.revision || "";
+  return { revision, chips: revision && dw.point?.revision === revision ? [dw.point.text] : [] };
 }
 
 function showDrawerChips() {
   const { chips } = selected();
-  for (const id of ["drawer-chips", "bar-chips"]) $(id).replaceChildren(...chips.map((ch) => {
-    const li = tag("li", "chip", ch.text), x = tag("button", "", "×");
-    x.type = "button"; // in the command bar's form, a click must not send the message
-    x.setAttribute("aria-label", "Leave out of the next message");
-    Object.assign(x.dataset, { action: "drop-chip", text: ch.text });
-    li.append(x);
+  $("drawer-chips").replaceChildren(...chips.map((text) => {
+    const li = tag("li", "chip", text), button = tag("button", "", "×");
+    button.type = "button";
+    button.setAttribute("aria-label", "Leave time out of the next message");
+    button.dataset.action = "drop-chip";
+    li.append(button);
     return li;
   }));
-}
-
-// dropChip leaves a chip out of the next message (its ×).
-function dropChip(text) {
-  if (dw.only) dw.only = ""; else dw.removed.add(text);
-  showDrawerChips();
 }
 
 function note(text) { $("drawer-note").textContent = text; }
@@ -83,7 +64,7 @@ function showChat(st) {
       tag("p", "why note-line"));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
-      const b = tag("button", "", allow ? "Allow" : "Decline");
+      const b = tag("button", "", allow ? "Prepare preview" : "Decline");
       b.type = "button";
       Object.assign(b.dataset, { action: "answer", id: q.id, allow: String(allow) });
       dw.cards.push(b);
@@ -121,7 +102,7 @@ async function chatWrite(write) {
 async function sendChat(text, field) {
   move("send");
   if (tl.link !== "sending") return; // never two sends at once
-  const sel = selected(), body = { text, revision: sel.revision, chips: sel.chips.map((ch) => ch.text), seq: ids.next() };
+  const sel = selected(), body = { text, revision: sel.revision, chips: sel.chips, seq: ids.next() };
   let [end, sent] = ["dalcy-ui did not take the message; send it again.", false];
   try {
     for (let i = 0; i < 3 && !tl.stale; i++) {
@@ -133,7 +114,7 @@ async function sendChat(text, field) {
         });
         if (!r.ok && !answer) continue; // refused: the page sets itself up again
         [end, sent, field.value] = [answer, true, r.ok ? "" : field.value];
-        if (r.ok) [dw.only, dw.removed] = ["", new Set()];
+        if (r.ok) dw.point = null;
         return;
       } catch (err) {
         end = err.message + (/did not answer/.test(err.message) ? " The message may not have been sent." : "");
@@ -159,47 +140,23 @@ function newConversation(confirmed) {
   });
 }
 
-// askMenu offers "Ask about this" for the clip or the marked range under a right-click on the timeline. A clip
-// becomes the timeline's selection, so the chip the menu keeps is the one selected() derives and the drawer shows.
-function askMenu(e) {
-  const c = check();
-  if (!c || !tl.view) return;
-  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, f = T.frameAt(tl.view, x);
-  const clip = clipAt(x, e.clientY - r.top), [a, b] = tl.st.mark;
-  const kind = clip ? "clip" : a !== null && b !== null && f >= Math.min(a, b) && f <= Math.max(a, b) ? "range" : "";
-  if (!kind) return;
-  e.preventDefault();
-  if (clip) [tl.selClip, dw.pick] = [clip, kind];
-  if (clip) update(); else dw.pick = kind;
-  const menu = $("ask-menu");
-  menu.hidden = false; // shown first, so its width keeps it inside the viewport
-  Object.assign(menu.style, { left: Math.max(0, Math.min(e.pageX, innerWidth - menu.offsetWidth)) + "px",
-    top: e.pageY + "px" });
-}
-
-// sendFrom sends the text of field, the drawer's or the command bar's, which closes once it sends.
 function sendFrom(field) {
   const text = field.value.trim();
-  if (!text) return;
-  if (field.id === "bar-text") $("bar").hidden = true;
-  sendChat(text, field);
+  if (text) sendChat(text, field);
 }
 
-function openBar() {
-  $("plan-review").close();
-  $("bar").hidden = false;
-  $("bar-text").focus();
-  controls(); // its field's reason, if any, now shows in the viewer's why line
-}
-
-// askThis keeps the one chip the menu offered and starts the question in the drawer.
-function askThis() {
-  if (!dw.pick) return;
-  [dw.only, dw.pick, $("drawer-text").value, $("ask-menu").hidden] = [dw.pick, "", dw.pick === "clip" ?
-    "What's wrong here?" : "Suggest a cut point", true];
-  showPane("chat");
-  showDrawerChips();
+function focusComposer() {
+  for (const id of ["viewer", "media", "plan-review"]) $(id).close();
   $("drawer-text").focus();
+}
+
+function askAtTime() {
+  const project = check(), frame = program();
+  if (!project || frame === null) return;
+  dw.point = { revision: project.revision, text: "Program " + T.timecode(frame, project.fps) + " · rev " +
+    project.revision.slice(0, 8) };
+  showDrawerChips();
+  focusComposer();
 }
 
 // keyboardInset sets --kb to the height of a soft keyboard that covers the page without shrinking it (Safari on iOS),
@@ -213,17 +170,12 @@ function keyboardInset() {
 
 function startDrawer() {
   window.visualViewport?.addEventListener("resize", keyboardInset);
-  $("timeline").addEventListener("contextmenu", askMenu);
-  document.addEventListener("click", (e) => { if (!e.target.closest?.("#ask-menu")) $("ask-menu").hidden = true; });
-  document.addEventListener("timeline", showDrawerChips);
-  document.addEventListener("project", (e) => {
-    const rev = e.detail.check ? e.detail.check.revision : "";
-    if (rev !== dw.rev && (dw.only || dw.pick || !$("bar").hidden || tl.selClip)) {
-      note("The project changed, so the chips made at the old revision were dropped.");
+  document.addEventListener("project", () => {
+    if (dw.point && dw.point.revision !== check()?.revision) {
+      dw.point = null;
+      note("The project changed, so the previous playback time was removed.");
+      showDrawerChips();
     }
-    [dw.rev, dw.only, dw.pick, $("ask-menu").hidden, $("bar").hidden] = [rev, "", "", true, true];
-    dw.removed.clear();
-    queueMicrotask(showDrawerChips); // after the timeline has reset its selection for the new project
   });
   events.addEventListener("chat", (e) => showChat(JSON.parse(e.data)));
   events.addEventListener("open", loadChat);
