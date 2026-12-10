@@ -3,10 +3,10 @@
 // Shared page request and formatting functions.
 const T = {};
 
+// timecode is frame f as minutes, seconds and hundredths, the way a video player counts time: 0:03.54.
 T.timecode = (f, fps) => {
-  const r = Math.round(fps);
-  const s = Math.floor(f / r);
-  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + ":" + String(f % r).padStart(2, "0");
+  const c = Math.floor(f * 100 / fps + 1e-6), s = Math.floor(c / 100);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + "." + String(c % 100).padStart(2, "0");
 };
 
 T.lineDiff = (x, y) => {
@@ -229,11 +229,11 @@ function controls() {
   $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :
     "New conversation";
   // A touch screen never shows a title, so each part of the page (.why-scope) also lists the distinct reasons of its
-  // shown controls in its .why line. The drawer leaves out the one #drawer-why shows.
+  // shown controls in its .why line. No part repeats the reason #drawer-why shows.
   const lines = new Map();
   for (const [b, reason] of all) {
     const box = reason && b.getClientRects().length ? b.closest(".why-scope") : null;
-    if (box && !(box.id === "drawer" && reason === send)) lines.set(box, (lines.get(box) || new Set()).add(reason));
+    if (box && reason !== send) lines.set(box, (lines.get(box) || new Set()).add(reason));
   }
   for (const w of document.querySelectorAll(".why")) w.textContent = [...(lines.get(w.closest(".why-scope")) || [])].join(" ");
 
