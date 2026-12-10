@@ -8,7 +8,8 @@
 // message, the one kind of chip (clip or range) "Ask about this" kept, the kind an open menu offers, the buttons of
 // pending plan requests, the revision the chips were last shown for, and whether New conversation waits for its
 // confirm (asked while Claude answers). A message being sent is tl.link "sending".
-const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "", confirm: false };
+const dw = { st: null, missing: false, removed: new Set(), only: "", pick: "", cards: [], rev: "", confirm: false,
+  chatEnd: true }; // chatEnd: the Chat pane was at its end when the narrow layout last hid it
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 
 const chatStatus = {
