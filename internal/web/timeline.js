@@ -264,7 +264,7 @@ function projectResponse(r) {
   const version = r.headers.get("X-Dalcy-Project");
   if (version && tl.projectVersion && version !== tl.projectVersion) {
     tl.stale = true;
-    document.dispatchEvent(new CustomEvent("project-version-changed", { detail: version }));
+    document.dispatchEvent(new Event("project-version-changed"));
     return false;
   }
   tl.projectVersion ||= version || "";

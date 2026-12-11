@@ -219,12 +219,16 @@ function reloadProject(created = false) {
   location.replace(created ? "/?new-project=1" : "/");
 }
 
+function projectVersionChanged() {
+  picker.changed = true;
+  // The catalog can reach this page before Create answers. Its answer decides whether to open Media.
+  if (!picker.creating) reloadProject();
+}
+
 function observeProject(version) {
   if (picker.navigating) return false;
   if (version && picker.version && version !== picker.version) {
-    picker.changed = true;
-    // The catalog can reach this page before Create answers. Its answer decides whether to open Media.
-    if (!picker.creating) reloadProject();
+    projectVersionChanged();
     return false;
   }
   picker.version ||= version || "";
@@ -293,7 +297,7 @@ const events = new EventSource("/api/events?page=media");
 events.addEventListener("project-open", (e) => { if (observeProject(JSON.parse(e.data))) loadProjects(); });
 events.addEventListener("project-changed", (e) => reloadProject(JSON.parse(e.data)));
 events.addEventListener("projects", loadProjects);
-document.addEventListener("project-version-changed", (e) => observeProject(e.detail));
+document.addEventListener("project-version-changed", projectVersionChanged);
 if (new URLSearchParams(globalThis.location?.search).get("new-project") === "1") {
   history.replaceState(null, "", "/");
   document.getElementById("media").showModal();
