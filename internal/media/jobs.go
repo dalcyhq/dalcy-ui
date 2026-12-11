@@ -42,6 +42,7 @@ type Job struct {
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
+	projectState   string // file state when the checked revision was loaded
 }
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
@@ -236,7 +237,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 		defer rec.close()
 	}
-	if (j.Kind == "final" || j.Kind == "draft" || j.Kind == "still") && j.Revision != "" && !a.holds(j.Revision) {
+	if a.jobProjectChanged(j) {
 		return a.changed(s, end, "after dalcy-ui checked it")
 	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
@@ -248,7 +249,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return end("failed", err.Error())
 	case res.ExitCode != 0:
 		return end("failed", diagnostic(res))
-	case (j.Kind == "final" || j.Kind == "draft" || j.Kind == "still") && j.Revision != "" && !a.holds(j.Revision):
+	case a.jobProjectChanged(j):
 		return a.changed(s, end, "while dalcy rendered it")
 	}
 	var out map[string]any
@@ -273,6 +274,13 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	a.setJob(s, j, func() { j.State, j.Files, j.Size, j.ended = "done", files, size, time.Now() })
 	return res.Stdout, r, true
+}
+
+func (a *App) jobProjectChanged(j *Job) bool {
+	if j.Kind == "final" {
+		return !a.holds(j.Revision)
+	}
+	return (j.Kind == "draft" || j.Kind == "still") && j.projectState != "" && a.projectState() != j.projectState
 }
 
 // holds reports whether the project file's bytes are those of revision.
@@ -402,7 +410,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	}
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
-	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1}
+	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, projectState: p.observed}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames

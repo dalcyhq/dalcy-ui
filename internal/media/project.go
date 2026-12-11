@@ -31,6 +31,7 @@ type Project struct {
 	AppliedOps []int            `json:"applied_ops,omitempty"`
 
 	revision    string // the revision in Check
+	observed    string // project file state at the start of the most recent check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
@@ -57,11 +58,23 @@ type Selection struct {
 
 // load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
 func (a *App) load(s *server.Session) {
+	observed := a.projectState()
 	p := Project{State: "none"}
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
 		p = a.check(s)
 	}
+	p.observed = observed
 	a.publishProject(s, p)
+}
+
+// projectState records file changes even when dalcy cannot check the file.
+func (a *App) projectState() string {
+	var data []byte
+	err := a.inRoot(func(root *os.Root) (err error) { data, err = root.ReadFile(projectFile); return err })
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return projectRevision(data)
 }
 
 func (a *App) publishProject(s *server.Session, p Project) {

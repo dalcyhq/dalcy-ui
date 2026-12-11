@@ -242,9 +242,9 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	case "GET /api/media", "GET /api/project", "GET /api/jobs", "GET /api/plans":
 		if r.URL.Path == "/api/project" {
 			a.mu.Lock()
-			revision := a.projects[s].revision
+			observed := a.projects[s].observed
 			a.mu.Unlock()
-			if revision != "" && !a.holds(revision) {
+			if observed != "" && a.projectState() != observed {
 				a.load(s)
 			}
 		}
