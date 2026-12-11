@@ -196,25 +196,23 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request, s *server.Session
 		return
 	}
 	err := errors.New("refused by Google: " + q.Get("error"))
+	var tok *oauth2.Token
 	if q.Get("error") == "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		var tok *oauth2.Token
 		if tok, err = a.conf.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(p.verifier)); err == nil {
 			tok = tok.WithExtra(map[string]any{"channel_identity": a.identity(ctx, tok)})
-			a.mu.Lock()
-			if p.generation != a.generation {
-				err = errors.New("sign-in was cancelled by sign-out")
-			} else {
-				err = a.save(tok)
-			}
-			a.mu.Unlock()
 		}
 		cancel()
 	}
 	a.mu.Lock()
-	a.problem = ""
-	if err != nil {
-		a.problem = "YouTube sign-in failed: " + err.Error()
+	if p.generation == a.generation {
+		if err == nil {
+			err = a.save(tok)
+		}
+		a.problem = ""
+		if err != nil {
+			a.problem = "YouTube sign-in failed: " + err.Error()
+		}
 	}
 	a.mu.Unlock()
 	// A redirect would keep the cross-site mark that the server refuses; the page's own link starts a same-origin load.
