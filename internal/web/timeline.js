@@ -108,12 +108,10 @@ const ACTIONS = [
   { name: "project-delete", local: true, run: () => showDeleteProject() },
   { name: "project-delete-cancel", local: true, run: () => deleteDialog.close() },
   { name: "project-delete-confirm", run: () => confirmDeleteProject() },
-  { name: "open-media", local: true, run: () => { $("media").showModal(); controls(); } },
-  { name: "close-media", local: true, run: () => $("media").close() },
   { name: "open-youtube", local: true, run: () => { $("youtube").showModal(); loadYouTube(); } },
   { name: "close-youtube", local: true, run: () => $("youtube").close() },
   { name: "youtube-upload", run: () => youTubeUpload() },
-  { name: "new-edit", run: () => newEdit() },
+  { name: "add-clips", local: true, run: () => $("import-files").click() },
   { name: "draft-here", run: () => draft() },
   { name: "next-preview", run: () => nextPreview() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
@@ -190,15 +188,10 @@ function showProject(p) {
   tl.project = p;
   const error = p.state === "error" ? "dalcy check failed: " + p.error : "";
   $("project-error").textContent = error;
-  $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." : error;
-  const sources = $("sources"), importer = $("import");
-  if (sources) {
-    const target = p.state === "none" ? $("media") : sources;
-    if (importer.parentElement && importer.parentElement !== target) {
-      const before = p.state === "none" ? $("new-edit") : $("sources-list");
-      target.insertBefore(importer, before);
-    }
-  }
+  if (p.state === "ready") $("timeline-status").textContent = "";
+  const hasClips = p.state === "ready" && !!p.check?.clips?.length;
+  $("render-tools").hidden = $("result-controls").hidden = !hasClips;
+  $("empty-project").hidden = hasClips || p.state === "error";
   document.dispatchEvent(new CustomEvent("project", { detail: p }));
   controls();
 }
@@ -216,7 +209,7 @@ function controls() {
     !tl.online ? "dalcy-ui is not reachable; reconnecting." :
     tl.link === "renewing" && tl.csrf && p ? "The page is getting a new token from dalcy-ui." :
     tl.link === "renewing" || !p && tl.link !== "failed" ? "The page is still loading." : ""; // a click renews
-  const noProject = ready ? "" : !p ? loading : p.state === "none" ? "To start a project, choose New edit in Media." :
+  const noProject = ready ? "" : !p ? loading : p.state === "none" ? "Add clips to start." :
     "The folder has no project dalcy check accepts.";
   const shown = typeof vw === "object" && vw.shown;
   const projectAction = ask || (tl.projectChanging ? "Updating projects…" :
@@ -231,8 +224,6 @@ function controls() {
       picker.demo ? "The demo project cannot be deleted." : ""),
     "project-delete-cancel": "",
     "project-delete-confirm": projectAction,
-    "new-edit": ask || (tl.busy ? "dalcy init is running." : !p ? loading : p.state !== "none" ?
-      "The folder already has a project." : typeof im === "object" && im.busy ? "Files are being added." : ""),
     "draft-here": ask || noProject,
     "next-preview": ask || noProject ||
       (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
@@ -240,7 +231,7 @@ function controls() {
       "dalcy is rendering the video." : ""),
     "youtube-signin": ask || (typeof yt === "object" ? yt.off : "The page is still loading."),
     "youtube-upload": ask || (typeof yt === "object" ? yt.upOff : "The page is still loading."),
-    "import-files": ask || (typeof im === "object" && im.busy ? "Files are being added." : ""),
+    "add-clips": ask || (typeof im === "object" && im.busy ? "Files are being added." : ""),
   };
   // The drawer: Claude must be installed and its chat loaded, and a conversation Claude could not resume replaced by a
   // new one. The reason a message cannot go is shown in the drawer, not only as a title.
@@ -462,23 +453,31 @@ async function upload(file, shown) {
   }
 }
 
-// newEdit asks dalcy-ui to run dalcy init. Whatever happens, New edit is set from the state again at the end.
-async function newEdit() {
+// Start the project after its first uploaded clip arrives.
+async function startProject() {
+  if (im.started) return true;
+  if (im.starting) return im.starting;
+  im.starting = doStartProject();
+  try { return await im.starting; } finally { im.starting = null; }
+}
+
+async function doStartProject() {
   tl.busy = true;
   controls();
   const status = $("timeline-status");
-  status.textContent = "Running dalcy init…";
+  status.textContent = "Starting project…";
   try {
     const r = await post("/api/edit/new", {});
-    if (refused(r) && !tl.stale) status.textContent = "New edit failed: the page was setting itself up; try again.";
-    else if (!r.ok && !tl.stale) status.textContent = "New edit failed: " + (await r.text()).trim();
-    else if (r.ok && $("media").open) $("media").close();
+    if (refused(r) && !tl.stale) status.textContent = "Could not start project: the page was setting itself up.";
+    else if (!r.ok && !tl.stale) status.textContent = "Could not start project: " + (await r.text()).trim();
+    else if (r.ok) { im.started = true; status.textContent = ""; return true; }
   } catch (err) {
-    status.textContent = "New edit failed: " + err.message;
+    status.textContent = "Could not start project: " + err.message;
   } finally {
     tl.busy = false;
     controls();
   }
+  return false;
 }
 
 function start() {

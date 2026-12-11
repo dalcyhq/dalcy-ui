@@ -40,7 +40,7 @@ V.applied = (c, ops) => (c.steps || []).map((s) => {
   const op = ops?.[s.index]?.op === s.op ? ops[s.index] : null, tc = (f) => T.timecode(f, c.fps);
   const range = tc(s.from_frame) + "–" + tc(s.to_frame), effects = V.effects(op), id = s.id || op?.id;
   const shorter = s.frames_before - s.frames_after; // picture frames; a cut of sound after the picture removes none
-  if (s.op === "range.cut") return { title: "Cut " + range + " from the edit",
+  if (s.op === "range.cut") return { title: "Cut " + range + " from the project",
     detail: shorter > 0 ? shorter + " picture frames shorter" : "" };
   return { title: (s.op === "layer.add" ? "Layer" : s.op) + (id ? " " + id : "") + (effects ? ": " + effects : ""),
     detail: "Applied to " + range };
@@ -104,7 +104,7 @@ function show() {
   $("viewer-updating").hidden = !updating;
   $("result-picture").classList.toggle("updating-empty", updating && !out.video && !out.image);
   const status = job ? V.jobName(job, c.fps) + " · " + V.jobState(job, elapsed(job, performance.now())) :
-    active ? "Preview pending…" : "Render a preview of the current edit.";
+    active ? "Preview pending…" : "Render a preview of the current project.";
   $("viewer-label").textContent = status + (active && vw.err ? " " + vw.err : "");
   showTime();
   controls();
