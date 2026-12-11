@@ -252,7 +252,7 @@ func (c *conv) start() error {
 		_ = in.Close()
 	}()
 	go c.watch(ctx, r)
-	go func() {
+	c.app.work.Go(func() {
 		c.read(r, out)
 		err := cmd.Wait()
 		cancel()
@@ -265,7 +265,7 @@ func (c *conv) start() error {
 			_ = os.Remove(r.editDir)
 		}
 		c.end(r, strings.TrimSpace(fmt.Sprintf("Claude stopped (%v). %s", err, stderr)), true)
-	}()
+	})
 	r.write(map[string]any{"type": "control_request", "request_id": "init-" + rand.Text(),
 		"request": map[string]any{"subtype": "initialize", "hooks": nil}})
 	return nil

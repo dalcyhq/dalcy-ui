@@ -50,6 +50,7 @@ type App struct {
 
 	mu    sync.Mutex
 	convs map[*server.Session]*conv
+	work  sync.WaitGroup
 }
 
 // New returns the chat app. box and next must not be nil.
@@ -65,15 +66,33 @@ func (a *App) StartSession(s *server.Session) {
 	a.mu.Lock()
 	a.convs[s] = c
 	a.mu.Unlock()
-	go func() {
+	a.work.Go(func() {
 		<-s.Context().Done()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.ended = true
 		c.stop("the session ended")
-	}()
+	})
 	a.next.StartSession(s)
 }
+
+// Busy reports whether any conversation has a turn in progress.
+func (a *App) Busy() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, c := range a.convs {
+		c.mu.Lock()
+		working := c.st.Status == "working"
+		c.mu.Unlock()
+		if working {
+			return true
+		}
+	}
+	return false
+}
+
+// Wait drains Claude processes after all sessions are cancelled.
+func (a *App) Wait() { a.work.Wait() }
 
 // ServeSession serves the chat routes. The page itself comes from the next app with the other web files. Every write
 // carries the page token, and only the session's newest page may write.

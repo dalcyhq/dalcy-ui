@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
@@ -53,12 +54,13 @@ type Listing struct {
 
 // App serves one folder's media page.
 type App struct {
-	folder string
-	run    Runner
-	web    fs.FS
-	queue  chan struct{}  // holds the one job that runs (or applies a plan) at a time
-	work   sync.WaitGroup // every goroutine that runs dalcy
-	hashes hashCache      // the SHA-256 of the files previews read
+	folder  string
+	run     Runner
+	web     fs.FS
+	queue   chan struct{} // holds the one job that runs (or applies a plan) at a time
+	work    projectWork   // every goroutine that runs dalcy
+	cleanup sync.WaitGroup
+	hashes  hashCache // the SHA-256 of the files previews read
 	// uploading is held while a file is added to the folder: one upload at a time.
 	uploading sync.Mutex
 
@@ -97,9 +99,27 @@ func (a *App) StartSession(s *server.Session) {
 	a.work.Go(func() { a.load(s) })
 }
 
-// Wait returns when every dalcy command the app started has ended. Sessions end with the server, so after the server
-// stopped Wait returns once their jobs stopped, and no dalcy process is left.
-func (a *App) Wait() { a.work.Wait() }
+type projectWork struct {
+	sync.WaitGroup
+	active atomic.Int64
+}
+
+func (w *projectWork) Go(f func()) {
+	w.active.Add(1)
+	w.WaitGroup.Go(func() {
+		defer w.active.Add(-1)
+		f()
+	})
+}
+
+// Busy reports whether the app has any media work queued or running.
+func (a *App) Busy() bool { return a.work.active.Load() != 0 }
+
+// Wait drains media work and its cleanup after all sessions are cancelled.
+func (a *App) Wait() {
+	a.work.Wait()
+	a.cleanup.Wait()
+}
 
 // update changes the listing under the lock and sends the whole listing to the page.
 func (a *App) update(s *server.Session, l *Listing, change func()) {

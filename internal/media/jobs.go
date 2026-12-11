@@ -312,7 +312,9 @@ func (a *App) jobDir(s *server.Session) string {
 	if a.jobDirs[s] == "" {
 		root := ".dalcy/ui/jobs/" + rand.Text()
 		a.jobDirs[s] = root
+		a.cleanup.Add(1)
 		context.AfterFunc(s.Context(), func() { // once the job holding the queue ends, no job of the session runs
+			defer a.cleanup.Done()
 			a.queue <- struct{}{}
 			_ = a.remove(root)
 			<-a.queue

@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -45,6 +46,7 @@ type Server struct {
 	folder string
 	app    App
 	listen Listen
+	build  func(string) (ProjectApp, error)
 }
 
 // New returns a server for an absolute folder path. app must not be nil.
@@ -91,6 +93,14 @@ type instance struct {
 	cookie string // the session cookie's name; browsers share loopback cookies across ports, so it names the port
 	base   context.Context
 
+	projectMu    sync.RWMutex // keeps requests on the same app and sessions through dispatch
+	projectsRoot string
+	startup      string
+	active       string
+	version      string
+	build        func(string) (ProjectApp, error)
+	project      ProjectApp
+
 	users    map[string]struct{} // the Tailscale logins signed in by tailscale serve's identity header
 	served   map[string]struct{} // the --allow-host names, which tailscale serve sends as Host without a port
 	mu       sync.Mutex
@@ -121,12 +131,22 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
+	project := ProjectApp{App: s.app}
+	if s.build != nil {
+		project, err = s.build(s.folder)
+		if err != nil {
+			_ = root.Close()
+			return nil, err
+		}
+	}
 	ln, err := net.Listen("tcp", b.addr)
 	if err != nil {
 		_ = root.Close()
 		return nil, fmt.Errorf("server: %w", err)
 	}
-	in := &instance{app: s.app, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32), base: ctx,
+	in := &instance{app: project.App, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32),
+		build: s.build, project: project, projectsRoot: filepath.Dir(s.folder), startup: filepath.Base(s.folder),
+		active: filepath.Base(s.folder), version: randHex(16),
 		sessions: map[string]*Session{}, users: map[string]struct{}{}, logins: map[string]*login{},
 		served: map[string]struct{}{}}
 	for _, u := range s.listen.TailscaleUsers {
@@ -142,22 +162,32 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	}
 	ctrl.addr = in.dial
 	in.cookie = fmt.Sprintf("dalcy_s_%d", in.port)
+	base, cancel := context.WithCancel(ctx)
+	in.base = base
 	srv := &http.Server{Handler: in, ReadHeaderTimeout: 10 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return ctx }}
+		BaseContext: func(net.Listener) context.Context { return in.base }}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	go func() {
 		defer close(ctrl.done)
-		defer func() { _ = root.Close() }()
 		var err error
 		select {
 		case <-ctx.Done():
 			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = srv.Shutdown(shutdown)
+			if srv.Shutdown(shutdown) != nil {
+				_ = srv.Close()
+			}
 			cancel()
 			err = ErrServerClosed
 		case err = <-served:
 		}
+		cancel()
+		in.projectMu.Lock()
+		defer in.projectMu.Unlock()
+		if in.build != nil {
+			in.project.Wait()
+		}
+		_ = in.root.Close()
 		ctrl.err.Store(&err)
 	}()
 	return ctrl, nil
@@ -195,6 +225,22 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad host", http.StatusForbidden)
 		return
 	}
+	manage := in.build != nil && projectsPath(r)
+	locked := true
+	if manage && r.Method == http.MethodPost {
+		if !in.projectMu.TryLock() {
+			http.Error(w, "Wait for the current project request to finish.", http.StatusConflict)
+			return
+		}
+		defer in.projectMu.Unlock()
+	} else {
+		in.projectMu.RLock()
+		defer func() {
+			if locked {
+				in.projectMu.RUnlock()
+			}
+		}()
+	}
 	if strings.HasPrefix(r.URL.Path, "/agent/") {
 		in.serveAgent(w, r)
 		return
@@ -220,6 +266,13 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no session", http.StatusUnauthorized)
 		return
 	}
+	if in.build != nil {
+		w.Header().Set("X-Dalcy-Project", in.version)
+		if v := r.Header.Get("X-Dalcy-Project"); v != "" && v != in.version {
+			http.Error(w, "The active project changed.", http.StatusConflict)
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodGet:
 	case http.MethodPost:
@@ -239,10 +292,14 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && len(r.URL.Path) > 3 && r.URL.Path[:3] == "/a/":
 		ss.serveArtifact(w, r, r.URL.Path[3:])
 	case r.Method == http.MethodGet && r.URL.Path == "/api/events":
+		in.projectMu.RUnlock()
+		locked = false
 		ss.serveEvents(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/session/end":
 		in.end(ss)
 		w.WriteHeader(http.StatusNoContent)
+	case manage:
+		in.serveProjects(w, r, ss)
 	default:
 		in.app.ServeSession(w, r, ss)
 	}
@@ -332,7 +389,7 @@ func (in *instance) launch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.used = true
-	ss := newSession(in.base, in.root)
+	ss := in.newSession()
 	ss.addr = in.dial
 	in.sessions[ss.id] = ss
 	in.mu.Unlock()
@@ -353,7 +410,7 @@ func (in *instance) identity(w http.ResponseWriter, r *http.Request) *Session {
 	in.mu.Lock()
 	l := in.logins[name]
 	if l == nil {
-		l = &login{ss: newSession(in.base, in.root), ready: make(chan struct{})}
+		l = &login{ss: in.newSession(), ready: make(chan struct{})}
 		l.ss.addr, in.logins[name] = in.dial, l
 		in.mu.Unlock()
 		in.app.StartSession(l.ss)
@@ -378,7 +435,7 @@ func (in *instance) end(ss *Session) {
 		}
 	}
 	in.mu.Unlock()
-	ss.cancel()
+	ss.cancel(nil)
 }
 
 const (
