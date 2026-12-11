@@ -37,11 +37,13 @@ type Guard interface {
 	Outside(dir string) error
 }
 
-// Pages refuses a request of a page that is not the session's newest, and gives the path and saved name of the
-// session's newest done final render, or false when there is none; *media.App is one.
+// Pages refuses a request of a page that is not the session's newest, gives the saved name of the session's newest
+// done final render (false when there is none), and opens that render inside the project folder (a nil file when
+// there is none); *media.App is one.
 type Pages interface {
 	Current(w http.ResponseWriter, s *server.Session, token int64) bool
-	Final(s *server.Session) (string, string, bool)
+	Final(s *server.Session) (string, bool)
+	OpenFinal(s *server.Session) (*os.File, string, error)
 }
 
 type Config struct {
@@ -117,7 +119,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 			state["upload"] = up
 		}
 		a.mu.Unlock()
-		if _, name, ok := a.pages.Final(s); ok {
+		if name, ok := a.pages.Final(s); ok {
 			state["final"] = name
 		}
 		if gerr := a.check(); gerr != nil {

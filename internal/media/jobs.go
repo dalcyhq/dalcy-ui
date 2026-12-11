@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
@@ -416,13 +417,36 @@ func (a *App) inRoot(f func(*os.Root) error) error {
 	return f(root)
 }
 
-// Final gives the path and saved name of the session's newest done final render, and false when there is none.
-func (a *App) Final(s *server.Session) (string, string, bool) {
+// Final gives the saved name of the session's newest done final render, and false when there is none.
+func (a *App) Final(s *server.Session) (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if v := a.views[s]["final"]; v != nil && v.done != nil {
+		return v.done.Name, true
+	}
+	return "", false
+}
+
+// OpenFinal opens the session's newest done final render through the folder's os.Root, as a regular file, with its
+// saved name; the file is nil when there is none. It holds a.mu, so a newer render cannot remove the file first.
+func (a *App) OpenFinal(s *server.Session) (f *os.File, name string, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	v := a.views[s]["final"]
 	if v == nil || v.done == nil {
-		return "", "", false
+		return nil, "", nil
 	}
-	return filepath.Join(a.folder, v.dirs["final"], "final.mp4"), v.done.Name, true
+	err = a.inRoot(func(r *os.Root) (err error) {
+		f, err = r.OpenFile(filepath.Join(v.dirs["final"], "final.mp4"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+			_ = f.Close()
+			f = nil
+			return errors.New("the render is not a regular file")
+		}
+		return nil
+	})
+	return f, v.done.Name, err
 }

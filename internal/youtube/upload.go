@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -71,36 +70,40 @@ func (a *App) uploadPost(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		return
 	}
 	tok, terr := a.load()
-	path, name, ok := a.pages.Final(s)
+	f, name, ferr := a.pages.OpenFinal(s)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
 	case terr != nil:
 		http.Error(w, "sign in to YouTube first", http.StatusConflict)
-	case !ok:
+	case ferr != nil:
+		http.Error(w, "dalcy-ui cannot open the render: "+ferr.Error(), http.StatusConflict)
+	case f == nil:
 		http.Error(w, "render the video first", http.StatusConflict)
 	case a.up != nil && a.up.State == "uploading":
 		http.Error(w, "an upload is running", http.StatusConflict)
 	default:
 		a.up = &Upload{State: "uploading", Name: name}
 		a.sent.Store(0)
-		go a.upload(s.Context(), path, m, tok)
+		go a.upload(s.Context(), f, m, tok)
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if f != nil {
+		_ = f.Close()
 	}
 }
 
-func (a *App) upload(ctx context.Context, path string, m meta, tok *oauth2.Token) {
+// upload sends f, which it closes.
+func (a *App) upload(ctx context.Context, f *os.File, m meta, tok *oauth2.Token) {
+	defer func() { _ = f.Close() }()
 	var id string
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	fi, err := f.Stat()
 	if err == nil {
-		defer func() { _ = f.Close() }()
-		var fi os.FileInfo
-		if fi, err = f.Stat(); err == nil {
-			a.mu.Lock()
-			a.up.Total = fi.Size()
-			a.mu.Unlock()
-			id, err = a.send(ctx, a.conf.Client(ctx, tok), f, fi.Size(), m)
-		}
+		a.mu.Lock()
+		a.up.Total = fi.Size()
+		a.mu.Unlock()
+		id, err = a.send(ctx, a.conf.Client(ctx, tok), f, fi.Size(), m)
 	}
 	var re *oauth2.RetrieveError
 	if errors.As(err, &re) {
@@ -154,6 +157,7 @@ func (a *App) send(ctx context.Context, c *http.Client, f *os.File, size int64, 
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPut, session, rd)
 		if !probe {
 			req.ContentLength = n
+			req.Header.Set("Content-Type", "video/mp4") // as the session start declared
 		}
 		req.Header.Set("Content-Range", rng)
 		resp, err := c.Do(req)
@@ -174,11 +178,16 @@ func (a *App) send(ctx context.Context, c *http.Client, f *os.File, size int64, 
 			if end, err := strconv.ParseInt(strings.TrimPrefix(resp.Header.Get("Range"), "bytes=0-"), 10, 64); err == nil {
 				next = end + 1
 			}
+			_ = resp.Body.Close()
 			if next > off { // only failures in a row without progress count
 				fails = 0
+			} else if !probe { // a part that YouTube kept none of fails; a query after a failure does not count again
+				if fails++; fails == retries {
+					return "", fmt.Errorf("the upload failed %d times: YouTube kept none of the part", fails)
+				}
+				time.Sleep(retryDelay)
 			}
 			off, probe = next, false
-			_ = resp.Body.Close()
 		case resp.StatusCode/100 == 2:
 			var v struct{ ID string }
 			err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v)

@@ -121,7 +121,7 @@ async function load() {
 // --youtube-client (404), or when it did not answer; the page asks again each time its event stream opens) and upOff
 // why Upload is. Sign in asks dalcy-ui for Google's consent URL and goes there; Google sends the browser back. Upload
 // sends the session's newest render; the page asks for its progress every 2 s while it runs. asked numbers the status
-// requests: only the newest one's answer is shown.
+// requests: only the newest one's answer is shown. up is the last upload dalcy-ui reported.
 const yt = { off: "The page is still loading.", upOff: "The page is still loading.", final: "", asked: 0 };
 async function loadYouTube() {
   const n = ++yt.asked;
@@ -130,7 +130,9 @@ async function loadYouTube() {
   if (n !== yt.asked) return;
   yt.off = got ? "" : r && r.status === 404 ? "dalcy-ui runs without --youtube-client." :
     "dalcy-ui did not say whether YouTube is set up; the page asks again when it reconnects.";
-  const st = got || {}, up = st.upload, line = $("youtube-upload-state");
+  // When dalcy-ui does not answer, the last upload seen stays, so the page keeps asking while it runs.
+  const st = got || {}, up = yt.up = got ? st.upload : r && r.status === 404 ? null : yt.up;
+  const line = $("youtube-upload-state");
   yt.upOff = yt.off || (!st.signed_in ? "Sign in to YouTube first." : !st.final ? "Render the video first." :
     up && up.state === "uploading" ? "An upload is running." : "");
   $("youtube-signin").textContent = st.signed_in ? "Sign in to YouTube again" : "Sign in to YouTube";
