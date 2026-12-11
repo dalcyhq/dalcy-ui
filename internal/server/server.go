@@ -47,6 +47,7 @@ type Server struct {
 	app    App
 	listen Listen
 	build  func(string) (ProjectApp, error)
+	demo   bool
 }
 
 // New returns a server for an absolute folder path. app must not be nil.
@@ -54,6 +55,9 @@ func New(folder string, app App) *Server { return &Server{folder: folder, app: a
 
 // WithListen returns a copy of s that listens as l says.
 func (s *Server) WithListen(l Listen) *Server { c := *s; c.listen = l; return &c }
+
+// WithDemo marks the startup project as a read-only demo.
+func (s *Server) WithDemo(demo bool) *Server { c := *s; c.demo = demo; return &c }
 
 // Controller is the handle of one running server.
 type Controller struct {
@@ -100,6 +104,7 @@ type instance struct {
 	version      string
 	build        func(string) (ProjectApp, error)
 	project      ProjectApp
+	demo         bool
 
 	users    map[string]struct{} // the Tailscale logins signed in by tailscale serve's identity header
 	served   map[string]struct{} // the --allow-host names, which tailscale serve sends as Host without a port
@@ -123,6 +128,9 @@ func randHex(n int) string {
 
 // Run opens the folder, listens as the Listen says and serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) (*Controller, error) {
+	if s.demo && filepath.Clean(s.folder) == "/" {
+		return nil, errors.New("server: the filesystem root cannot be the demo")
+	}
 	b, err := s.listen.parse()
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
@@ -146,7 +154,7 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 	}
 	in := &instance{app: project.App, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32),
 		build: s.build, project: project, projectsRoot: filepath.Dir(s.folder), startup: filepath.Base(s.folder),
-		active: filepath.Base(s.folder), version: randHex(16),
+		active: filepath.Base(s.folder), version: randHex(16), demo: s.demo,
 		sessions: map[string]*Session{}, users: map[string]struct{}{}, logins: map[string]*login{},
 		served: map[string]struct{}{}}
 	for _, u := range s.listen.TailscaleUsers {
@@ -301,6 +309,10 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case manage:
 		in.serveProjects(w, r, ss)
 	default:
+		if in.demo && in.active == in.startup && r.Method == http.MethodPost && demoWrite(r.URL.Path) {
+			http.Error(w, "Make a demo copy first.", http.StatusConflict)
+			return
+		}
 		in.app.ServeSession(w, r, ss)
 	}
 }

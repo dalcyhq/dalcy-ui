@@ -263,6 +263,7 @@ function controls() {
 
 function projectResponse(r) {
   const version = r.headers.get("X-Dalcy-Project");
+  if (version && typeof projectPicker !== "undefined" && version === projectPicker.previousDemoVersion) return false;
   if (version && tl.projectVersion && version !== tl.projectVersion) {
     tl.stale = true;
     document.dispatchEvent(new Event("project-version-changed"));
@@ -400,12 +401,15 @@ function outOfDate() {
 // at most twice (the CSRF value, then the token), so a click of any kind reaches dalcy-ui once the page has what it
 // needs. Every POST of the page but the token request itself goes through it.
 async function post(path, body, signal) {
+  if (typeof ensureDemoCopy === "function" &&
+      ["/api/chat/send", "/api/edit/new", "/api/plan", "/api/plan/apply"].includes(path)) await ensureDemoCopy();
   for (let n = 0; ; n++) {
     const token = tl.csrf && tl.token ? tl.token : await renew();
     const r = await fetch(path, {
       method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
       headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": tl.projectVersion },
     });
+    if (path === "/api/projects/copy-demo" && r.ok) return r;
     if (n === 2 || !refused(r) || tl.stale) return r; // a later page took over: never sent again
   }
 }
@@ -413,6 +417,7 @@ async function post(path, body, signal) {
 // upload is post for a file: it sends the file itself as the body, with the token in the query, and reports the
 // share sent so far to shown. It renews and resends as post does. The answer has ok, status, text and headers.
 async function upload(file, shown) {
+  if (typeof ensureDemoCopy === "function") await ensureDemoCopy();
   for (let n = 0; ; n++) {
     const token = tl.csrf && tl.token ? tl.token : await renew();
     const r = await new Promise((done, fail) => {

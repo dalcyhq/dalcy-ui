@@ -209,8 +209,55 @@ async function youTubeSignIn() {
   else if (!r || !r.ok) $("youtube-state").textContent = "dalcy-ui did not start the sign-in; try again.";
 }
 
-const projectPicker = { version: "", active: "", asked: 0, creating: false, changed: false, navigating: false };
+const projectPicker = { version: "", active: "", asked: 0, creating: false, changed: false, navigating: false, demo: false,
+  previousDemoVersion: "" };
 const projectSelect = document.getElementById("project-select");
+
+let demoCopyWait = null;
+async function ensureDemoCopy() {
+  if (demoCopyWait) return demoCopyWait;
+  demoCopyWait = (async () => {
+    if (!tl.csrf || !tl.token) await renew();
+    if (!tl.projectVersion) return;
+    const catalog = await fetch("/api/projects", { cache: "no-store" });
+    if (!catalog.ok) throw new Error("dalcy-ui could not list projects.");
+    const state = await catalog.json();
+    if (state.version !== tl.projectVersion) {
+      projectVersionChanged();
+      throw new Error("The active project changed.");
+    }
+    projectPicker.active = state.active;
+    projectPicker.demo = !!state.projects.find((p) => p.id === state.active)?.demo;
+    if (!projectPicker.demo) return;
+    events.close();
+    let copied = false;
+    try {
+      const r = await post("/api/projects/copy-demo", {});
+      if (!r.ok) throw new Error((await r.text()).trim());
+      copied = true;
+      const version = r.headers.get("X-Dalcy-Project");
+      projectPicker.previousDemoVersion = tl.projectVersion;
+      projectPicker.version = tl.projectVersion = version;
+      projectPicker.demo = false;
+      tl.csrf = ""; tl.token = 0; tl.tokenWait = null; tl.project = null; tl.rev = 0;
+      rev = 0; dw.st = null; pl.rev = -1;
+      Object.assign(vw, { jobs: [], jobsRev: 0, revision: "", preview: null, shown: null, previous: null,
+        final: null, render: null, err: "", finalErr: "" });
+      await loadProjects();
+      for (let i = 0; i < 100 && !tl.project; i++) {
+        await loadProject();
+        if (!tl.project) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (!tl.project) throw new Error("The copied project did not finish opening.");
+      document.getElementById("project-status").textContent = "Made " +
+        projectSelect.selectedOptions[0].textContent + "; the demo stays original.";
+    } finally {
+      events.reopen();
+      if (!copied) loadProjects();
+    }
+  })();
+  try { return await demoCopyWait; } finally { demoCopyWait = null; }
+}
 
 function reloadProject(created = false) {
   if (projectPicker.navigating) return;
@@ -227,6 +274,7 @@ function projectVersionChanged() {
 
 function observeProject(version) {
   if (projectPicker.navigating) return false;
+  if (version && version === projectPicker.previousDemoVersion) return false;
   if (version && projectPicker.version && version !== projectPicker.version) {
     projectVersionChanged();
     return false;
@@ -243,8 +291,9 @@ async function loadProjects() {
     const state = await r.json();
     if (asked !== projectPicker.asked || !observeProject(state.version)) return;
     projectPicker.active = state.active;
-    projectSelect.replaceChildren(...state.projects.map(({ id, name }) =>
-      Object.assign(el("option", "", name), { value: id })));
+    projectPicker.demo = !!state.projects.find((p) => p.id === state.active)?.demo;
+    projectSelect.replaceChildren(...state.projects.map(({ id, name, demo }) =>
+      Object.assign(el("option", "", name + (demo ? " (demo)" : "")), { value: id })));
     projectSelect.value = projectPicker.active;
     document.getElementById("project-picker").hidden = false;
     if (typeof controls === "function") controls();
@@ -289,11 +338,23 @@ function createProject() {
 
 function renameProject() {
   const id = projectPicker.active;
-  const name = prompt("Rename project", projectSelect.selectedOptions[0]?.textContent || "");
-  if (name !== null) changeProject(() => post("/api/projects/rename", { id, name }), "rename");
+  const name = prompt("Rename project", projectSelect.selectedOptions[0]?.textContent.replace(/ \(demo\)$/, "") || "");
+  if (name !== null) changeProject(async () => {
+    await ensureDemoCopy();
+    return post("/api/projects/rename", { id: projectPicker.active || id, name });
+  }, "rename");
 }
 
-const events = new EventSource("/api/events?page=media");
+const events = (() => {
+  let stream = new EventSource("/api/events?page=media");
+  const listeners = [];
+  return {
+    addEventListener: (name, fn) => { listeners.push([name, fn]); stream.addEventListener(name, fn); },
+    close: () => stream.close(),
+    reopen: () => { stream = new EventSource("/api/events?page=media"); for (const [n, f] of listeners) stream.addEventListener(n, f); },
+    get readyState() { return stream.readyState; },
+  };
+})();
 events.addEventListener("project-open", (e) => { if (observeProject(JSON.parse(e.data))) loadProjects(); });
 events.addEventListener("project-changed", (e) => reloadProject(JSON.parse(e.data)));
 events.addEventListener("projects", loadProjects);
