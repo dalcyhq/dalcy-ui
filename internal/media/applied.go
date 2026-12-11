@@ -29,14 +29,11 @@ func appliedAt(root *os.Root, revision string) ([]string, []int) {
 	if err != nil || json.Unmarshal(b, &h) != nil {
 		return nil, nil
 	}
-	if revision == h.Revision {
+	if revision == h.Revision || h.Committed {
 		return append(h.Earlier, h.Added...), append(h.EarlierOps, h.AddedOps...)
 	}
 	if revision == h.Base {
 		return h.Earlier, h.EarlierOps
-	}
-	if h.Committed {
-		return append(h.Earlier, h.Added...), append(h.EarlierOps, h.AddedOps...)
 	}
 	return nil, nil
 }
