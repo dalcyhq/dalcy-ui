@@ -31,21 +31,29 @@ function openSheet(f) {
 // The import block adds the picked files to the folder one at a time through upload(), each with its progress and
 // outcome. dalcy-ui then lists, probes and sheets each file as it arrives. controls() turns the picker off while
 // files go up.
-const im = { busy: false };
+const im = { busy: false, started: false, starting: null, attempted: "" };
+
+function startExistingSources() {
+  if (im.busy || im.started || im.starting || tl.project?.state !== "none") return;
+  const names = [...sheets.values()].filter((f) => f.done && f.probe?.video).map((f) => f.name).sort();
+  const signature = JSON.stringify(names);
+  if (names.length && signature !== im.attempted) {
+    im.attempted = signature;
+    startProject();
+  }
+}
 
 async function importFiles(files) {
   im.busy = true;
   controls();
   const rows = files.map((f) => el("li", "", f.name + " · waiting"));
   document.getElementById("import-state").replaceChildren(...rows);
-  let attemptedStart = false;
   for (const [i, file] of files.entries()) {
     const shown = (s) => { rows[i].textContent = file.name + " · " + s; };
     try {
       const r = await upload(file, shown);
       shown(r.ok ? "added" : "not added: " + (refused(r) ? "the page was setting itself up; try again" : r.text.trim()));
-      if (r.ok && !attemptedStart && tl.project?.state === "none") {
-        attemptedStart = true;
+      if (r.ok && !im.started && tl.project?.state === "none") {
         await startProject();
       }
     } catch (err) {
@@ -117,6 +125,7 @@ function showSources() {
     li.append(pic, info);
     return li;
   }));
+  startExistingSources();
 }
 
 document.addEventListener("project", (e) => { sourceProject = e.detail; showSources(); });

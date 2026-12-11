@@ -455,6 +455,13 @@ async function upload(file, shown) {
 
 // Start the project after its first uploaded clip arrives.
 async function startProject() {
+  if (im.started) return true;
+  if (im.starting) return im.starting;
+  im.starting = doStartProject();
+  try { return await im.starting; } finally { im.starting = null; }
+}
+
+async function doStartProject() {
   tl.busy = true;
   controls();
   const status = $("timeline-status");
@@ -463,13 +470,14 @@ async function startProject() {
     const r = await post("/api/edit/new", {});
     if (refused(r) && !tl.stale) status.textContent = "Could not start project: the page was setting itself up.";
     else if (!r.ok && !tl.stale) status.textContent = "Could not start project: " + (await r.text()).trim();
-    else if (r.ok) status.textContent = "";
+    else if (r.ok) { im.started = true; status.textContent = ""; return true; }
   } catch (err) {
     status.textContent = "Could not start project: " + err.message;
   } finally {
     tl.busy = false;
     controls();
   }
+  return false;
 }
 
 function start() {
