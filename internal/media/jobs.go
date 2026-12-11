@@ -415,3 +415,14 @@ func (a *App) inRoot(f func(*os.Root) error) error {
 	defer func() { _ = root.Close() }()
 	return f(root)
 }
+
+// Final gives the path and saved name of the session's newest done final render, and false when there is none.
+func (a *App) Final(s *server.Session) (string, string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v := a.views[s]["final"]
+	if v == nil || v.done == nil {
+		return "", "", false
+	}
+	return filepath.Join(a.folder, v.dirs["final"], "final.mp4"), v.done.Name, true
+}

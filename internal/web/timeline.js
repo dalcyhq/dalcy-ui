@@ -105,6 +105,9 @@ function move(event) {
 const ACTIONS = [
   { name: "open-media", local: true, run: () => { $("media").showModal(); controls(); } },
   { name: "close-media", local: true, run: () => $("media").close() },
+  { name: "open-youtube", local: true, run: () => { $("youtube").showModal(); loadYouTube(); } },
+  { name: "close-youtube", local: true, run: () => $("youtube").close() },
+  { name: "youtube-upload", run: () => youTubeUpload() },
   { name: "new-edit", run: () => newEdit() },
   { name: "draft-here", run: () => draft() },
   { name: "next-preview", run: () => nextPreview() },
@@ -210,6 +213,7 @@ function controls() {
     "final-render": ask || noProject || (typeof vw === "object" && V.finalState(vw.render, null, "").busy ?
       "dalcy is rendering the video." : ""),
     "youtube-signin": ask || (typeof yt === "object" ? yt.off : "The page is still loading."),
+    "youtube-upload": ask || (typeof yt === "object" ? yt.upOff : "The page is still loading."),
     "import-files": ask || (typeof im === "object" && im.busy ? "Files are being added." : ""),
   };
   // The drawer: Claude must be installed and its chat loaded, and a conversation Claude could not resume replaced by a

@@ -117,23 +117,43 @@ async function load() {
   if (r.ok) render(await r.json());
 }
 
-// yt is the YouTube sign-in: off says why the button is off before dalcy-ui answers, when it runs without
-// --youtube-client (404), or when it did not answer; the page asks again each time its event stream opens. The button
-// asks dalcy-ui for Google's consent URL and goes there; Google sends the browser back. asked numbers the requests:
-// only the newest one's answer is shown.
-const yt = { off: "The page is still loading.", asked: 0 };
+// yt is the YouTube dialog: off says why Sign in is off (before dalcy-ui answers, when it runs without
+// --youtube-client (404), or when it did not answer; the page asks again each time its event stream opens) and upOff
+// why Upload is. Sign in asks dalcy-ui for Google's consent URL and goes there; Google sends the browser back. Upload
+// sends the session's newest render; the page asks for its progress every 2 s while it runs. asked numbers the status
+// requests: only the newest one's answer is shown.
+const yt = { off: "The page is still loading.", upOff: "The page is still loading.", final: "", asked: 0 };
 async function loadYouTube() {
   const n = ++yt.asked;
   const r = await fetch("/api/youtube", { cache: "no-store" }).catch(() => null);
-  let st = r && r.ok ? await r.json().catch(() => null) : null;
+  const got = r && r.ok ? await r.json().catch(() => null) : null;
   if (n !== yt.asked) return;
-  yt.off = st ? "" : r && r.status === 404 ? "dalcy-ui runs without --youtube-client." :
+  yt.off = got ? "" : r && r.status === 404 ? "dalcy-ui runs without --youtube-client." :
     "dalcy-ui did not say whether YouTube is set up; the page asks again when it reconnects.";
-  st ??= {};
+  const st = got || {}, up = st.upload, line = $("youtube-upload-state");
+  yt.upOff = yt.off || (!st.signed_in ? "Sign in to YouTube first." : !st.final ? "Render the video first." :
+    up && up.state === "uploading" ? "An upload is running." : "");
   $("youtube-signin").textContent = st.signed_in ? "Sign in to YouTube again" : "Sign in to YouTube";
   $("youtube-state").textContent = st.problem || (st.signed_in ? "Signed in to YouTube." : "");
+  line.textContent = !up ? (st.final ? "Uploads " + st.final + "." : "") : up.state === "uploading" ?
+    "Uploading " + up.name + ": " + size(up.sent) + " of " + size(up.total) + "." :
+    up.state === "failed" ? "Upload of " + up.name + " failed: " + up.error : "Uploaded " + up.name + ": ";
+  if (up && up.state === "done") line.append(Object.assign(el("a", "", up.url), { href: up.url }));
+  clearTimeout(yt.poll); // one poll, whichever call started it
+  if (up && up.state === "uploading") yt.poll = setTimeout(loadYouTube, 2000);
   if (typeof controls === "function") controls(); // timeline.js may not have loaded yet
 }
+async function youTubeUpload() {
+  const r = await post("/api/youtube/upload", { title: $("youtube-title").value,
+    description: $("youtube-description").value, privacy: $("youtube-privacy").value,
+    made_for_kids: $("youtube-kids").checked, paid_placement: $("youtube-paid").checked }).catch(() => null);
+  if (r && !r.ok) $("youtube-upload-state").textContent = "Upload refused: " + (await r.text()).trim();
+  else if (!r) $("youtube-upload-state").textContent = "dalcy-ui did not answer; try again.";
+  if (r && r.ok) loadYouTube();
+}
+document.getElementById("youtube-title").addEventListener("input", (e) => {
+  document.getElementById("youtube-count").textContent = String(e.target.value.length);
+});
 async function youTubeSignIn() {
   const r = await post("/api/youtube/signin", {}).catch(() => null);
   const url = r && r.ok ? (await r.json()).url : "";

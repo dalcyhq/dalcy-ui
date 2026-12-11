@@ -39,8 +39,7 @@
     <p class="why note-line" role="status"></p>
     <p id="final" class="facts-line"><button id="final-render" type="button">Render video</button>
       <span id="final-state" role="status"></span> <a id="final-save" download hidden>Save to phone</a>
-      <button id="youtube-signin" type="button">Sign in to YouTube</button>
-      <span id="youtube-state" role="status"></span></p>
+      <button type="button" data-action="open-youtube" aria-haspopup="dialog">YouTube</button></p>
     <details id="activity" hidden>
       <summary>Jobs <span id="job-status" class="facts-line"></span></summary>
       <ol id="jobs" aria-label="Jobs"></ol>
@@ -100,6 +99,23 @@
       <ul id="import-state"></ul>
     </div>
     <ul id="files"></ul>
+  </dialog>
+<dialog id="youtube" class="why-scope" aria-labelledby="youtube-heading">
+    <div class="media-heading">
+      <h2 id="youtube-heading">YouTube</h2>
+      <button type="button" data-action="close-youtube" aria-label="Close YouTube">×</button>
+    </div>
+    <p><button id="youtube-signin" type="button">Sign in to YouTube</button>
+      <span id="youtube-state" role="status"></span></p>
+    <label>Title (<span id="youtube-count">0</span>/100) <input id="youtube-title" maxlength="100"></label>
+    <label>Description <textarea id="youtube-description" maxlength="5000" rows="3"></textarea></label>
+    <label>Privacy <select id="youtube-privacy"><option>private</option><option>unlisted</option>
+      <option>public</option></select></label>
+    <label><input id="youtube-kids" type="checkbox"> Made for kids</label>
+    <label><input id="youtube-paid" type="checkbox"> Paid product placement</label>
+    <p><button id="youtube-upload" type="button">Upload the rendered video</button>
+      <span id="youtube-upload-state" role="status"></span></p>
+    <p class="why note-line" role="status"></p>
   </dialog>
 <dialog id="viewer">
   <form method="dialog"><button type="submit" aria-label="Close">×</button></form>

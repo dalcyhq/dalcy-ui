@@ -2,8 +2,7 @@
 
 YouTube upload needs a Google Cloud project with the YouTube Data API v3 turned on and an OAuth client that lets
 dalcy-ui upload to your channel. You make them once, in the Google Cloud console, with the Google Account that owns
-the channel. dalcy-ui reads the client with `--youtube-client` (see [Sign in](#sign-in)); it does not upload videos
-yet.
+the channel. dalcy-ui reads the client with `--youtube-client` (see [Sign in](#sign-in)).
 
 The client signs in through dalcy-ui's HTTPS name under `tailscale serve`, so the redirect URI is:
 
@@ -105,11 +104,18 @@ dalcy-ui --no-open --listen 127.0.0.1:8080 --allow-host box.example.ts.net --tai
 ```
 
 dalcy-ui refuses to start when no `--tailscale-user` is given, or when the client's first redirect URI is not
-`https://<an --allow-host name>/oauth/youtube/callback`. On the phone, tap Sign in to YouTube beside Render video in
-Result. Google shows its screens, then sends the phone back to a page that says the sign-in finished; its link returns
-to dalcy-ui, where the line beside the button says "Signed in to YouTube." or why the sign-in failed. dalcy-ui keeps
-the token in `$XDG_STATE_HOME/dalcy-ui/youtube-token.json` (`~/.local/state/dalcy-ui/` by default). Sign in to YouTube
-again replaces it.
+`https://<an --allow-host name>/oauth/youtube/callback`. On the phone, tap YouTube beside Render video in Result, then
+Sign in to YouTube. Google shows its screens, then sends the phone back to a page that says the sign-in finished; its
+link returns to dalcy-ui, where the YouTube dialog says "Signed in to YouTube." or why the sign-in failed. dalcy-ui
+keeps the token in `$XDG_STATE_HOME/dalcy-ui/youtube-token.json` (`~/.local/state/dalcy-ui/` by default). Sign in to
+YouTube again replaces it.
+
+## Upload
+
+Render video first, then open YouTube, fill in the title and tap Upload the rendered video. Privacy starts at private;
+dalcy-ui always sends the privacy and the made-for-kids and paid product placement answers, so YouTube never picks
+them. The line beside the button shows the bytes sent, then the video's link, or YouTube's reason when it refuses.
+When it says to sign in to YouTube again, Google no longer accepts the saved token: sign in and upload again.
 
 ## Daily upload quota
 

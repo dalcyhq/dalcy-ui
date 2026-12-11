@@ -138,6 +138,10 @@ function showFinal() {
   const a = $("final-save");
   a.hidden = !f;
   if (f) [a.href, a.download] = [f.files.video, f.name];
+  if (typeof yt === "object" && yt.final !== (f ? f.files.video : "")) { // Upload sends the newest render
+    yt.final = f ? f.files.video : "";
+    loadYouTube();
+  }
 }
 
 async function loadJobs() {

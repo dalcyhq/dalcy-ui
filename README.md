@@ -102,14 +102,22 @@ dalcy-ui restarts. Requests that are not from serve (another address, another lo
 tagged device) still need the launch URL. Any program on this machine can send the header too, so use it only on a
 machine whose local users you trust.
 
-Sign in to YouTube, beside Render video in Result, works when dalcy-ui runs with `--youtube-client file`; without it
-the button stays off and says so. The file is the JSON of a Google Web application client whose first redirect URI is
-`https://<name>/oauth/youtube/callback`, where `<name>` is an `--allow-host` name that `tailscale serve` answers on;
-dalcy-ui refuses to start with another redirect URI or without `--tailscale-user`. The sign-in asks Google for the
-`youtube.upload` scope with PKCE, and dalcy-ui takes Google's answer only once, within 10 minutes, in the dalcy-ui
-session that started the sign-in. It keeps the token in `$XDG_STATE_HOME/dalcy-ui/youtube-token.json`, readable only
-by the user, and never sends it to the browser. When Claude's sandbox can reach that directory, dalcy-ui keeps no
-token and the line beside the button says why. Uploading is not built yet.
+YouTube, beside Render video in Result, opens a dialog with Sign in to YouTube and the upload form. Sign in works when
+dalcy-ui runs with `--youtube-client file`; without it the button stays off and says so. The file is the JSON of a
+Google Web application client whose first redirect URI is `https://<name>/oauth/youtube/callback`, where `<name>` is
+an `--allow-host` name that `tailscale serve` answers on; dalcy-ui refuses to start with another redirect URI or
+without `--tailscale-user`. The sign-in asks Google for the `youtube.upload` scope with PKCE, and dalcy-ui takes
+Google's answer only once, within 10 minutes, in the dalcy-ui session that started the sign-in. It keeps the token in
+`$XDG_STATE_HOME/dalcy-ui/youtube-token.json`, readable only by the user, and never sends it to the browser. When
+Claude's sandbox can reach that directory, dalcy-ui keeps no token and the line beside Sign in says why.
+
+Upload the rendered video sends the session's newest Render video with the title (1 to 100 characters), description
+(up to 5000), privacy (private unless chosen otherwise) and the made-for-kids and paid product placement answers (no
+unless ticked). YouTube refuses `<` and `>` in the title and description, so dalcy-ui does too. dalcy-ui sends the
+file in 8 MiB parts in its own process, one upload at a time; after a failed part it asks YouTube how much arrived and
+goes on from there, and gives up after 5 failed requests in a row that make no progress. The line beside the button
+shows the bytes sent, then the video's link or YouTube's reason. When Google refuses the saved token, it asks to sign
+in to YouTube again. An upload stops when dalcy-ui stops; the next upload starts from the first byte.
 
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy

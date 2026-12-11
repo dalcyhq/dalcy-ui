@@ -3,6 +3,7 @@
 package youtube
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,9 +37,11 @@ type Guard interface {
 	Outside(dir string) error
 }
 
-// Pages refuses a request of a page that is not the session's newest; *media.App is one.
+// Pages refuses a request of a page that is not the session's newest, and gives the path and saved name of the
+// session's newest done final render, or false when there is none; *media.App is one.
 type Pages interface {
 	Current(w http.ResponseWriter, s *server.Session, token int64) bool
+	Final(s *server.Session) (string, string, bool)
 }
 
 type Config struct {
@@ -45,6 +49,7 @@ type Config struct {
 	StateDir   string
 	Guard      Guard // nil when Claude is not installed
 	Pages      Pages
+	API        string // YouTube's address; "" is https://youtube.googleapis.com
 }
 
 // App serves the sign-in routes and passes every other request to the next app.
@@ -53,11 +58,14 @@ type App struct {
 	dir   string
 	guard Guard
 	pages Pages
+	api   string
 	next  server.App
+	sent  atomic.Int64 // bytes of the running upload sent
 
 	mu      sync.Mutex
 	pending map[string]pending // by state value
 	problem string             // why the last sign-in failed
+	up      *Upload
 }
 
 // pending is a sign-in that only s may finish, once, before until.
@@ -81,7 +89,7 @@ func New(cfg Config, next server.App) (*App, error) {
 		return nil, fmt.Errorf("--youtube-client: the first redirect URI must be https://<host>%s", server.OAuthCallback)
 	}
 	return &App{conf: conf, dir: cfg.StateDir, guard: cfg.Guard, pages: cfg.Pages, next: next,
-		pending: map[string]pending{}}, nil
+		api: cmp.Or(cfg.API, "https://youtube.googleapis.com"), pending: map[string]pending{}}, nil
 }
 
 // RedirectHost must reach dalcy-ui through tailscale serve.
@@ -103,13 +111,23 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		_, err := a.load()
 		a.mu.Lock()
 		state := map[string]any{"signed_in": err == nil, "problem": a.problem}
+		if a.up != nil {
+			up := *a.up
+			up.Sent = a.sent.Load()
+			state["upload"] = up
+		}
 		a.mu.Unlock()
+		if _, name, ok := a.pages.Final(s); ok {
+			state["final"] = name
+		}
 		if gerr := a.check(); gerr != nil {
 			state["problem"] = "dalcy-ui does not keep a YouTube token: " + gerr.Error()
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		writeJSON(w, state)
+	case "POST /api/youtube/upload":
+		a.uploadPost(w, r, s)
 	case "POST /api/youtube/signin":
 		var body struct{ Token int64 }
 		if json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body) != nil {
@@ -229,7 +247,7 @@ func (a *App) check() error {
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
-	b, _ := json.Marshal(v) // only maps of strings and booleans
+	b, _ := json.Marshal(v) // maps of strings, booleans and an Upload
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
 }
