@@ -74,7 +74,15 @@
     <p id="plans-note" class="note-line" role="status"></p>
   </section>
   <aside id="drawer" class="why-scope" aria-label="Claude">
-  <h2 id="drawer-heading">Claude</h2>
+  <div class="drawer-header">
+    <h2 id="drawer-heading">Claude</h2>
+    <div id="drawer-agent" role="group" aria-label="Chat agent" aria-describedby="drawer-agent-help">
+      <button id="agent-claude" type="button" aria-pressed="true">Claude</button>
+      <button id="agent-codex" type="button" aria-pressed="false">Codex</button>
+    </div>
+  </div>
+  <p id="drawer-agent-help" class="note-line">First use starts a new conversation. Switching back resumes it.</p>
+  <p id="drawer-agent-note" class="note-line" role="status"></p>
   <p id="drawer-status" class="facts-line">Connecting…</p>
   <p class="facts-line"><button id="new-conversation" type="button">New conversation</button>
     <button id="restart" type="button">Restart Claude</button></p>

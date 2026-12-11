@@ -1,7 +1,7 @@
 "use strict";
 
 // Chat state is streamed by revision. The optional point is a program time from the shown preview.
-const dw = { st: null, missing: false, point: null, cards: [], confirm: false };
+const dw = { st: null, missing: false, point: null, cards: [], confirm: false, switching: false };
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 
 const chatStatus = {
@@ -52,6 +52,9 @@ function showChat(st) {
   dw.st = st;
   const agent = st.agent || "Claude";
   $("drawer-heading").textContent = agent;
+  $("drawer-agent").hidden = $("drawer-agent-help").hidden = !st.unavailable;
+  $("agent-claude").setAttribute("aria-pressed", String(agent === "Claude"));
+  $("agent-codex").setAttribute("aria-pressed", String(agent === "Codex"));
   $("drawer").setAttribute("aria-label", agent);
   $("restart").textContent = "Restart " + agent;
   $("drawer-text").setAttribute("aria-label", "Message " + agent);
@@ -98,6 +101,23 @@ async function chatWrite(write) {
     if (!refused(r) && !r.ok) note(await r.text());
   } catch (err) {
     note(err.message);
+  }
+}
+
+async function switchChatAgent(target) {
+  if (target === dw.st?.agent || dw.switching) return;
+  dw.switching = true;
+  controls();
+  note("");
+  try {
+    await chatWrite(async () => {
+      const r = await post("/api/chat/agent", { target });
+      await loadChat();
+      return r;
+    });
+  } finally {
+    dw.switching = false;
+    controls();
   }
 }
 

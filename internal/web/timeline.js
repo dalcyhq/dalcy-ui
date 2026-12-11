@@ -130,6 +130,8 @@ const ACTIONS = [
   { name: "drawer-form", run: () => sendFrom($("drawer-text")) },
   { name: "bar key", keys: ["k", "K"], mod: true, field: true, run: () => focusComposer() },
   { name: "bar slash", keys: ["/"], run: () => focusComposer() },
+  { name: "agent-claude", run: () => switchChatAgent("Claude") },
+  { name: "agent-codex", run: () => switchChatAgent("Codex") },
   { name: "restart", run: () => chatWrite(() => post("/api/chat/restart", {})) },
   { name: "new-conversation", run: () => newConversation(dw.confirm) },
   { name: "answer", run: (b) =>
@@ -243,15 +245,22 @@ function controls() {
   // The drawer: Claude must be installed and its chat loaded, and a conversation Claude could not resume replaced by a
   // new one. The reason a message cannot go is shown in the drawer, not only as a title.
   const d = typeof dw === "object" ? dw : { missing: false, st: null, cards: [] };
+  const agent = d.st?.agent || "Claude", unavailable = d.st?.unavailable || {};
   const chat = ask || (d.missing ? "Claude is not installed; install Claude Code and sign in to it to use the drawer." :
-    !d.st ? "The drawer is still loading." : "");
-  const talk = chat || (d.st.lost ? "The saved conversation could not be continued; start a New conversation." : "");
-  const agent = d.st?.agent || "Claude";
+    !d.st ? "The drawer is still loading." : d.switching ? "Switching agents…" : "");
+  const talk = chat || unavailable[agent] ||
+    (d.st.lost ? "The saved conversation could not be continued; start a New conversation." : "");
+  const switchWhy = chat || (d.st.status === "working" ? agent + " is answering." :
+    tl.link === "sending" ? "Sending…" : "");
   const send = talk || (d.st.status === "working" ? agent + " is answering." : tl.link === "sending" ? "Sending…" : "");
   Object.assign(why, { "drawer-send": send, "drawer-text": send,
     "ask-at-time": send || (!shown ? "Play a rendered preview to attach a time." : ""),
     "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? agent + " is not running." : ""),
-    "new-conversation": chat });
+    "new-conversation": chat || unavailable[agent],
+    "agent-claude": unavailable.Claude || switchWhy,
+    "agent-codex": unavailable.Codex || switchWhy });
+  const agentNote = Object.values(unavailable).join(" ");
+  $("drawer-agent-note").textContent = agentNote || switchWhy;
   const cards = typeof pl === "object" ? pl.buttons.map((b) => [b, planWhy(b, ask, send)]) : [];
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
     ...cards];
@@ -265,7 +274,7 @@ function controls() {
   const lines = new Map();
   for (const [b, reason] of all) {
     const box = reason && b.getClientRects().length ? b.closest(".why-scope") : null;
-    if (box && reason !== send) lines.set(box, (lines.get(box) || new Set()).add(reason));
+    if (box && reason !== send && b.parentElement?.id !== "drawer-agent") lines.set(box, (lines.get(box) || new Set()).add(reason));
   }
   for (const w of document.querySelectorAll(".why")) w.textContent = [...(lines.get(w.closest(".why-scope")) || [])].join(" ");
 
@@ -412,7 +421,14 @@ function outOfDate() {
 // needs. Every POST of the page but the token request itself goes through it.
 async function post(path, body, signal) {
   if (typeof ensureDemoCopy === "function" &&
-      ["/api/chat/send", "/api/edit/new", "/api/plan", "/api/plan/apply"].includes(path)) await ensureDemoCopy();
+      ["/api/chat/send", "/api/edit/new", "/api/plan", "/api/plan/apply"].includes(path)) {
+    const before = tl.projectVersion;
+    await ensureDemoCopy();
+    if (path === "/api/chat/send" && body.agent && before && tl.projectVersion !== before) {
+      const r = await post("/api/chat/agent", { target: body.agent }, signal);
+      if (!r.ok) return r;
+    }
+  }
   for (let n = 0; ; n++) {
     const token = tl.csrf && tl.token ? tl.token : await renew();
     const r = await fetch(path, {

@@ -120,7 +120,11 @@ dialog form { float: right; }
 @keyframes job-bar { from { background-position: -60% 0; } to { background-position: 160% 0; } }
 @media (prefers-reduced-motion: reduce) { .job .bar { animation: none; } }
 #drawer { display: flex; flex-direction: column; gap: 6px; }
-#drawer > h2 { margin-bottom: 0; }
+.drawer-header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.drawer-header h2 { margin: 0; font-size: 16px; font-weight: 650; }
+#drawer-agent:not([hidden]) { display: flex; gap: 4px; }
+#drawer-agent button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#drawer-agent-help, #drawer-agent-note { margin: 0; }
 #drawer-log, #drawer-requests, #drawer-chips { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 #drawer-log { flex: 1; overflow-y: auto; align-content: start; grid-template-columns: minmax(0, 1fr); }
 #drawer-chips { display: flex; flex-wrap: wrap; gap: 6px; }
