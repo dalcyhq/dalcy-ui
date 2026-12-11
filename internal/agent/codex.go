@@ -68,6 +68,10 @@ func (c *conv) codexThread(r *run) {
 		c.publish()
 		return
 	}
+	filesystem := map[string]string{":root": "deny", ":minimal": "read", folder: "read", runtime: "read"}
+	if r.editDir != "" {
+		filesystem[filepath.Join(folder, sandbox.AgentEditDir)] = "write"
+	}
 	config := map[string]any{
 		"mcp_servers": map[string]any{"dalcy": map[string]any{
 			"command": bridge, "args": []string{"mcp"}, "required": true,
@@ -76,7 +80,7 @@ func (c *conv) codexThread(r *run) {
 		}},
 		"default_permissions": "dalcy_ui",
 		"permissions": map[string]any{"dalcy_ui": map[string]any{
-			"filesystem": map[string]string{":root": "deny", ":minimal": "read", folder: "read", runtime: "read"},
+			"filesystem": filesystem,
 			"network":    map[string]bool{"enabled": false},
 		}},
 		"projects":          map[string]any{folder: map[string]string{"trust_level": "untrusted"}},
@@ -85,7 +89,7 @@ func (c *conv) codexThread(r *run) {
 		"allow_login_shell": false,
 	}
 	params := map[string]any{"cwd": folder, "approvalPolicy": "never", "config": config,
-		"developerInstructions": c.prompt(false)}
+		"developerInstructions": c.prompt(r.editDir != "")}
 	if c.app.cfg.Model != "" {
 		params["model"] = c.app.cfg.Model
 	}
@@ -168,8 +172,11 @@ func (c *conv) readCodex(r *run, b []byte) {
 			}
 		case "turn/completed":
 			c.expireRequests(r, "Codex finished the turn")
-			c.st.Status = "ready"
 			c.settle()
+			if m.Params.Turn.Status == "completed" && r.revision != "" && c.finishEdit(r) {
+				return
+			}
+			c.st.Status = "ready"
 			if failure := m.Params.Turn.Error; failure != nil {
 				c.notice("Codex's turn failed: " + failure.Message)
 			}

@@ -40,8 +40,8 @@ the program position and project revision to the next message. Use × to remove 
 Ctrl-K or / focuses the composer. The page clears an attached position when the project revision changes. Each
 message keeps the context it had when sent. Notices show when a tool is refused or the agent cannot start.
 
-Claude can edit the project YAML using the dalcy project guide. At the end of its turn, dalcy-ui checks the edit
-and sends errors back to Claude for correction. If the check passes and the live revision still matches, dalcy-ui
+Either agent can edit the project YAML using the dalcy project guide. At the end of its turn, dalcy-ui checks the edit
+and sends errors back for correction. If the check passes and the live revision still matches, dalcy-ui
 publishes the edit and refreshes the preview and Applied edits.
 
 Either agent can read the folder, ask for the current revision, and propose a plan of dalcy ops. Allowing the
@@ -141,8 +141,8 @@ tool list, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
 
-Codex runs through its app server inside bubblewrap and uses the same read-only folder and dalcy tools. Its
-commands can read the project and have no network access. Codex keeps thread state in the
+Codex runs through its app server inside bubblewrap and uses the same dalcy tools. Its commands can read the
+project, write inside the private edit directory, and run with network access disabled. Codex keeps thread state in the
 private `dalcy-ui-codex` directory beside `dalcy-ui` in the state directory. It borrows `~/.codex/auth.json`
 read-only when available. If Codex needs to refresh that login, sign in with `codex login` on the host and restart
 dalcy-ui. To let Codex refresh its own credentials, set `CODEX_HOME` to the private `dalcy-ui-codex` state
