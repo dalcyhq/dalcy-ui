@@ -38,6 +38,7 @@ type Card struct {
 	Note  string `json:"note,omitempty"`
 
 	records []record  // what each preview of the card read; Apply needs every one to still hold
+	atOp    bool      // use the first proposed step when the user supplied no program frame
 	next    int64     // the generation of the newest preview asked for: only it may replace the one shown
 	dirs    [3]string // the folders of the jobs that made Before, After and Draft, which the card owns
 }
@@ -109,7 +110,8 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 		return nil, http.StatusConflict, "the project changed; get_selection gives the new revision"
 	}
 	a.planN++
-	c := &Card{Key: a.planN, Origin: origin, Name: name, Base: revision, Frame: max(frame, 0), State: "making"}
+	c := &Card{Key: a.planN, Origin: origin, Name: name, Base: revision, Frame: max(frame, 0), State: "making",
+		atOp: frame < 0}
 	a.plans[s] = append(a.plans[s], c)
 	a.planRev[s]++
 	return c, 0, ""
@@ -154,6 +156,14 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage) ([]byt
 	a.setCards(s, func() {
 		c.Plan, c.Candidate, c.Frames, c.Steps, c.Project, c.State = out.Plan, out.Candidate, out.Frames, out.Steps,
 			texts, "previewing"
+		if c.atOp {
+			var steps []struct {
+				From int `json:"from_frame"`
+			}
+			if json.Unmarshal(c.Steps, &steps) == nil && len(steps) > 0 {
+				c.Frame = max(0, min(steps[0].From, c.Frames-1))
+			}
+		}
 	})
 	a.work.Go(func() { a.preview(s, c, "still") })
 	return res.Stdout, nil
@@ -297,7 +307,7 @@ func stale(res sandbox.Result) bool {
 // plan JSON, or the reason there is none.
 func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error) {
 	a.mu.Lock()
-	frame := 0
+	frame := -1
 	if sel := a.sels[s]; sel != nil && sel.Program != nil {
 		frame = *sel.Program
 	}

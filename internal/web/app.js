@@ -64,7 +64,7 @@ function card(f) {
 function openSheet(f) {
   document.getElementById("viewer-title").textContent = f.name;
   document.getElementById("viewer-img").src = f.sheet;
-  document.getElementById("viewer").show(); // not modal: the drawer and the command bar stay usable
+  document.getElementById("viewer").showModal();
 }
 
 // The import block adds the picked files to the folder one at a time through upload(), each with its progress and

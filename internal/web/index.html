@@ -11,111 +11,41 @@
 <script src="/drawer.js" defer></script>
 <script src="/plans.js" defer></script>
 </head>
-<body data-pane="edit">
+<body>
 <header>
-  <h1><span class="brand">dalcy-ui</span> <span id="folder"></span></h1>
+  <div class="workspace-heading"><h1><span class="brand">dalcy-ui</span> <span id="folder"></span></h1>
+    <button type="button" data-action="open-media" aria-haspopup="dialog">Media</button></div>
   <p id="status">Opening the folder…</p>
   <p id="stale" class="note-line" role="alert"></p>
 </header>
-<main>
-  <section id="media" class="why-scope" aria-labelledby="media-title">
-    <div class="media-heading">
-      <h2 id="media-title">Media</h2>
-      <button id="new-edit" type="button">New edit</button>
-    </div>
-    <p id="timeline-status" class="note-line" role="status"></p>
-    <p class="why note-line" role="status"></p>
-    <div id="import" class="why-scope">
-      <label>Add clips <input id="import-files" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple
-        disabled></label>
-      <p class="why note-line" role="status"></p>
-      <ul id="import-state"></ul>
-    </div>
-    <ul id="files"></ul>
-  </section>
+<main id="workspace">
   <section id="viewer-box" class="why-scope" aria-labelledby="preview-title">
-    <h2 id="preview-title">Preview</h2>
-    <form id="bar" hidden><ul id="bar-chips" aria-label="The message carries"></ul>
-      <input id="bar-text" placeholder="Ask Claude about the selection (Enter sends, Esc closes)" autocomplete="off"></form>
-    <div class="tools">
-      <button id="viewer-play" type="button">Play/pause</button>
-      <button id="draft-here" type="button">Draft here (D)</button>
-      <button id="scopes-toggle" type="button">Scopes</button>
-      <span id="viewer-label" class="facts-line" role="status"></span>
-    </div>
-    <p class="why note-line" role="status"></p>
-    <video id="viewer-video" muted playsinline preload="auto"></video>
-    <img id="viewer-still" alt="Still from dalcy" hidden>
-    <div id="scopes" hidden>
-      <p class="facts-line"><span class="label">approximate</span> Browser scopes from the viewer's frame,
-        <span id="scope-mode"></span>. <button id="scope-check" type="button">Check with dalcy</button></p>
-      <p id="scope-note" class="note-line"></p>
-      <canvas id="scope-gl" width="768" height="256"></canvas>
-      <canvas id="scope-wave" hidden></canvas><canvas id="scope-vec" hidden></canvas>
-      <canvas id="scope-hist"></canvas>
-      <div id="scope-dalcy" hidden>
-        <p id="scope-dalcy-status" class="facts-line"></p>
-        <img id="dalcy-waveform" alt="dalcy waveform" hidden><img id="dalcy-vectorscope" alt="dalcy vectorscope" hidden>
+    <div class="workspace-heading">
+      <h2 id="preview-title">Result</h2>
+      <div class="tools">
+        <button id="draft-here" type="button">Render preview</button>
+        <button id="next-preview" type="button">Next preview</button>
       </div>
     </div>
+    <p id="project-error" class="note-line" role="alert"></p>
+    <div id="result-picture">
+      <video id="viewer-video" controls playsinline preload="metadata" hidden></video>
+      <img id="viewer-still" alt="Still from the current edit" hidden>
+    </div>
+    <div class="workspace-heading">
+      <p id="viewer-label" class="facts-line" role="status">Loading the project…</p>
+      <button id="ask-at-time" type="button">Ask about <span id="point-time">this time</span></button>
+    </div>
+    <p class="why note-line" role="status"></p>
     <p id="final" class="facts-line"><button id="final-render" type="button">Render video</button>
       <span id="final-state" role="status"></span> <a id="final-save" download hidden>Save to phone</a></p>
     <details id="activity" hidden>
       <summary>Jobs <span id="job-status" class="facts-line"></span></summary>
       <ol id="jobs" aria-label="Jobs"></ol>
     </details>
+    <p id="plans-note" class="note-line" role="status"></p>
   </section>
-  <section id="edit" class="why-scope" aria-label="Timeline">
-    <h2>Timeline <span class="label">before cuts</span> <span id="timeline-facts" class="facts-line"></span></h2>
-    <p id="project-error" class="note-line" role="alert"></p>
-    <p class="why note-line" role="status"></p>
-    <div id="timeline-box">
-      <div class="tools">
-        <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
-        <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
-        <button id="zoom-fit" type="button">Fit</button>
-        <span id="zoom-level" class="facts-line"></span>
-        <span class="facts-line keys">Space play · J K L shuttle · ← → one frame · I O marks · B cut · Delete clip ·
-          Ctrl+wheel zoom</span>
-      </div>
-      <div class="tools">
-        <button id="transport-back" type="button" aria-label="One frame back">◀ 1</button>
-        <button id="transport-play" type="button">Play</button>
-        <button id="transport-next" type="button" aria-label="One frame forward">1 ▶</button>
-        <button id="mark-in" type="button">In</button>
-        <button id="mark-out" type="button">Out</button>
-      </div>
-      <canvas id="timeline"></canvas>
-      <ul id="chips" aria-label="Selection"></ul>
-      <div class="tools">
-        <button id="plan-cut" type="button">Cut</button>
-        <button id="shortcut-delete" type="button">Delete clip</button>
-        <button id="shortcut-head" type="button">Trim head</button>
-        <button id="shortcut-tail" type="button">Trim tail</button>
-        <label>by <input id="trim-n" type="number" min="1" value="12"> frames</label>
-      </div>
-      <form id="grade-form" class="tools">
-        <label>Contrast <input id="grade-contrast" type="number" step="0.1" value="1"></label>
-        <label>Gamma <input id="grade-gamma" type="number" step="0.1" value="1"></label>
-        <label>Saturation <input id="grade-saturation" type="number" step="0.1" value="1"></label>
-        <button id="grade-make" type="submit">Grade the range</button>
-      </form>
-      <p id="plans-note" class="note-line" role="status"></p>
-      <p id="selection-status" class="note-line" role="status"></p>
-    </div>
-  </section>
-</main>
-<dialog id="plan-review" aria-labelledby="plan-review-title">
-  <div class="review-heading">
-    <h2 id="plan-review-title">Review edit</h2>
-    <button type="button" data-action="review-plans-close" aria-label="Close plan review">×</button>
-  </div>
-  <label id="review-picker" hidden>Plan <select id="review-card"></select></label>
-  <p id="review-empty" class="note-line">No plans yet.</p>
-  <p id="review-note" class="note-line" role="status"></p>
-  <ul id="plans" aria-label="Plans"></ul>
-</dialog>
-<aside id="drawer" class="why-scope" aria-label="Claude">
+  <aside id="drawer" class="why-scope" aria-label="Claude">
   <h2>Claude</h2>
   <p id="drawer-status" class="facts-line">Connecting…</p>
   <p class="facts-line"><button id="new-conversation" type="button">New conversation</button>
@@ -132,16 +62,37 @@
   <p class="why note-line" role="status"></p>
   <ul id="drawer-chips" aria-label="The next message carries"></ul>
   <form id="drawer-form">
-    <textarea id="drawer-text" rows="3" placeholder="Ask Claude (Ctrl-K or / from anywhere)"></textarea>
+    <textarea id="drawer-text" rows="3" aria-label="Message Claude" placeholder="Tell Claude what to change"></textarea>
     <button id="drawer-send" type="submit">Send</button>
   </form>
-</aside>
-<nav id="tabs" aria-label="Panes">
-  <button type="button" data-action="pane" data-pane="media">Media</button>
-  <button type="button" data-action="pane" data-pane="edit" aria-current="page">Edit</button>
-  <button type="button" data-action="pane" data-pane="chat">Chat <span id="chat-count"></span></button>
-</nav>
-<div id="ask-menu" hidden><button id="ask-this" type="button">Ask about this</button></div>
+  </aside>
+</main>
+<dialog id="plan-review" aria-labelledby="plan-review-title">
+  <div class="review-heading">
+    <h2 id="plan-review-title">Review edit</h2>
+    <button type="button" data-action="review-plans-close" aria-label="Close plan review">×</button>
+  </div>
+  <label id="review-picker" hidden>Plan <select id="review-card"></select></label>
+  <p id="review-empty" class="note-line">No plans yet.</p>
+  <p id="review-note" class="note-line" role="status"></p>
+  <ul id="plans" aria-label="Plans"></ul>
+</dialog>
+<dialog id="media" class="why-scope" aria-labelledby="media-title">
+    <div class="media-heading">
+      <h2 id="media-title">Media</h2>
+      <button type="button" data-action="close-media" aria-label="Close Media">×</button>
+    </div>
+    <button id="new-edit" type="button">New edit</button>
+    <p id="timeline-status" class="note-line" role="status"></p>
+    <p class="why note-line" role="status"></p>
+    <div id="import" class="why-scope">
+      <label>Add clips <input id="import-files" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple
+        disabled></label>
+      <p class="why note-line" role="status"></p>
+      <ul id="import-state"></ul>
+    </div>
+    <ul id="files"></ul>
+  </dialog>
 <dialog id="viewer">
   <form method="dialog"><button type="submit" aria-label="Close">×</button></form>
   <h2 id="viewer-title"></h2>

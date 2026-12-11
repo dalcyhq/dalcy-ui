@@ -122,14 +122,15 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	w.WriteHeader(code)
 }
 
-// ServeAgent answers the MCP bridge's tool calls. get_selection returns the timeline's selection; propose_plan makes
+// ServeAgent answers the MCP bridge's tool calls. get_selection returns the selection or the live revision; propose_plan makes
 // a plan card, which only the user's Apply can apply.
 func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	switch r.URL.Path {
 	case "/agent/tool/get_selection":
 		sel := a.next.Selection(s)
 		if sel == nil {
-			sel = []byte(`{"selection": null, "note": "Nothing is selected on the timeline."}`)
+			_ = json.NewEncoder(w).Encode(map[string]any{"selection": nil, "revision": a.next.Revision(s)})
+			return
 		}
 		_, _ = w.Write(sel)
 	case "/agent/tool/propose_plan":

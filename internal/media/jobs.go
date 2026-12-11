@@ -126,12 +126,14 @@ func (a *App) take(s *server.Session, kind string, token, seq int64) (*view, boo
 // jobList is the session's jobs as the strip gets them. rev grows with every change, so the page keeps the newest
 // list when an answer to GET /api/jobs and a jobs event arrive out of order.
 // Final is the newest done final render, which stays after the strip dropped its job, and Render is the job of the
-// session's newest Render video request, from any page, in whatever state it is.
+// session's newest Render video request, from any page, in whatever state it is. Preview is the job of the session's
+// newest draft or still request, which stays after the strip dropped it.
 type jobList struct {
-	Rev    int64 `json:"rev"`
-	Jobs   []Job `json:"jobs"`
-	Final  *Job  `json:"final,omitempty"`
-	Render *Job  `json:"render,omitempty"`
+	Rev     int64 `json:"rev"`
+	Jobs    []Job `json:"jobs"`
+	Final   *Job  `json:"final,omitempty"`
+	Render  *Job  `json:"render,omitempty"`
+	Preview *Job  `json:"preview,omitempty"`
 }
 
 // jobsLocked returns the session's jobs with each one's elapsed time as of now. a.mu is held.
@@ -149,6 +151,10 @@ func (a *App) jobsLocked(s *server.Session) jobList {
 	l := jobList{Rev: a.jobRev[s], Jobs: []Job{}}
 	for _, j := range a.jobs[s] {
 		l.Jobs = append(l.Jobs, snap(j))
+	}
+	if v := a.views[s]["viewer"]; v != nil && v.cur != nil {
+		p := snap(v.cur)
+		l.Preview = &p
 	}
 	if v := a.views[s]["final"]; v != nil && v.cur != nil {
 		r := snap(v.cur)
