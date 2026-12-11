@@ -119,14 +119,17 @@ async function load() {
 
 // yt is the YouTube sign-in: off says why the button is off before dalcy-ui answers, when it runs without
 // --youtube-client (404), or when it did not answer; the page asks again each time its event stream opens. The button
-// asks dalcy-ui for Google's consent URL and goes there; Google sends the browser back.
-const yt = { off: "The page is still loading." };
+// asks dalcy-ui for Google's consent URL and goes there; Google sends the browser back. asked numbers the requests:
+// only the newest one's answer is shown.
+const yt = { off: "The page is still loading.", asked: 0 };
 async function loadYouTube() {
+  const n = ++yt.asked;
   const r = await fetch("/api/youtube", { cache: "no-store" }).catch(() => null);
-  yt.off = r && r.ok ? "" : r && r.status === 404 ?
-    "dalcy-ui runs without --youtube-client." :
+  let st = r && r.ok ? await r.json().catch(() => null) : null;
+  if (n !== yt.asked) return;
+  yt.off = st ? "" : r && r.status === 404 ? "dalcy-ui runs without --youtube-client." :
     "dalcy-ui did not say whether YouTube is set up; the page asks again when it reconnects.";
-  const st = yt.off ? {} : await r.json();
+  st ??= {};
   $("youtube-signin").textContent = st.signed_in ? "Sign in to YouTube again" : "Sign in to YouTube";
   $("youtube-state").textContent = st.problem || (st.signed_in ? "Signed in to YouTube." : "");
   if (typeof controls === "function") controls(); // timeline.js may not have loaded yet
