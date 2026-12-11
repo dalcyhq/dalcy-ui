@@ -110,19 +110,19 @@ func projectChanges(before, after []byte) ([]string, []string) {
 	if yaml.Unmarshal(before, &old) != nil || yaml.Unmarshal(after, &next) != nil || len(old.Content) == 0 || len(next.Content) == 0 {
 		return []string{"Project settings changed"}, []string{"Changed project"}
 	}
-	changes := changeList{root: next.Content[0]}
+	changes := changeList{root: next.Content[0], oldRoot: old.Content[0]}
 	compareNodes(old.Content[0], next.Content[0], "", &changes)
 	return changes.details, changes.summaries
 }
 
 type changeList struct {
 	details, summaries []string
-	root               *yaml.Node
+	root, oldRoot      *yaml.Node
 }
 
 func (c *changeList) add(path string, old, next *yaml.Node) {
 	c.details = append(c.details, describeChange(path, old, next))
-	summary := []rune(summarizeChange(path, old, next, c.root))
+	summary := []rune(summarizeChange(path, old, next, c.oldRoot, c.root))
 	if len(summary) > 80 {
 		summary = append(summary[:79], '…')
 	}
@@ -366,11 +366,16 @@ func shortTime(n float64) string {
 	return fmt.Sprintf("%d:%04.1f", minutes, seconds)
 }
 
-func summarizeChange(path string, old, next, root *yaml.Node) string {
+func projectFPS(root *yaml.Node) float64 {
 	fps, _ := strconv.ParseFloat(nodeValue(nodeField(root, "output"), "fps"), 64)
 	if math.IsNaN(fps) || math.IsInf(fps, 0) {
-		fps = 0
+		return 0
 	}
+	return fps
+}
+
+func summarizeChange(path string, old, next, oldRoot, root *yaml.Node) string {
+	fps := projectFPS(root)
 	var track, clip int
 	trackFields, _ := fmt.Sscanf(path, "track %d", &track)
 	if old == nil && next != nil && trackFields == 1 && !strings.Contains(path, ",") {
@@ -432,10 +437,13 @@ func summarizeChange(path string, old, next, root *yaml.Node) string {
 				return "Changed text of " + id
 			case strings.HasSuffix(path, ", at"):
 				if at, ok := seconds(next.Value, fps); ok && at >= 0 {
-					return "Moved clip " + id + " to " + shortTime(at)
+					if !strings.HasPrefix(id, "clip") {
+						id = "clip " + id
+					}
+					return "Moved " + id + " to " + shortTime(at)
 				}
 			case strings.HasSuffix(path, ", length"), strings.HasSuffix(path, ", in"), strings.HasSuffix(path, ", out"):
-				before, a := seconds(old.Value, fps)
+				before, a := seconds(old.Value, projectFPS(oldRoot))
 				after, b := seconds(next.Value, fps)
 				delta := before - after
 				if strings.HasSuffix(path, ", in") {
