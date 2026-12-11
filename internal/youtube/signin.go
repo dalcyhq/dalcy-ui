@@ -28,6 +28,7 @@ import (
 
 const (
 	scope     = "https://www.googleapis.com/auth/youtube.upload"
+	readScope = "https://www.googleapis.com/auth/youtube.readonly"
 	stateLife = 10 * time.Minute // how long a started sign-in waits for Google's answer
 	tokenName = "youtube-token.json"
 )
@@ -52,30 +53,35 @@ type Config struct {
 	Guard      Guard // nil when Claude is not installed
 	Pages      Pages
 	API        string // YouTube's address; "" is https://youtube.googleapis.com
+	RevokeURL  string // Google's token revocation endpoint
 }
 
 // App serves the sign-in routes and passes every other request to the next app.
 type App struct {
-	conf  *oauth2.Config
-	dir   string
-	guard Guard
-	pages Pages
-	api   string
-	next  server.App
-	work  sync.WaitGroup
-	sent  atomic.Int64 // bytes of the running upload sent
+	conf      *oauth2.Config
+	dir       string
+	guard     Guard
+	pages     Pages
+	api       string
+	revokeURL string
+	next      server.App
+	work      sync.WaitGroup
+	sent      atomic.Int64 // bytes of the running upload sent
 
-	mu      sync.Mutex
-	pending map[string]pending // by state value
-	problem string             // why the last sign-in failed
-	up      *Upload
+	mu         sync.Mutex
+	tokenMu    sync.Mutex
+	generation uint64
+	pending    map[string]pending // by state value
+	problem    string             // why the last sign-in failed
+	up         *Upload
 }
 
 // pending is a sign-in that only s may finish, once, before until.
 type pending struct {
-	s        *server.Session
-	verifier string
-	until    time.Time
+	s          *server.Session
+	verifier   string
+	until      time.Time
+	generation uint64
 }
 
 // New reads the client file. cfg.Pages and next must not be nil.
@@ -83,7 +89,7 @@ func New(cfg Config, next server.App) (*App, error) {
 	b, err := os.ReadFile(cfg.ClientFile)
 	var conf *oauth2.Config
 	if err == nil {
-		conf, err = google.ConfigFromJSON(b, scope)
+		conf, err = google.ConfigFromJSON(b, scope, readScope)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("--youtube-client: %w", err)
@@ -92,7 +98,8 @@ func New(cfg Config, next server.App) (*App, error) {
 		return nil, fmt.Errorf("--youtube-client: the first redirect URI must be https://<host>%s", server.OAuthCallback)
 	}
 	return &App{conf: conf, dir: cfg.StateDir, guard: cfg.Guard, pages: cfg.Pages, next: next,
-		api: cmp.Or(cfg.API, "https://youtube.googleapis.com"), pending: map[string]pending{}}, nil
+		api:       cmp.Or(cfg.API, "https://youtube.googleapis.com"),
+		revokeURL: cmp.Or(cfg.RevokeURL, "https://oauth2.googleapis.com/revoke"), pending: map[string]pending{}}, nil
 }
 
 // RedirectHost must reach dalcy-ui through tailscale serve.
@@ -121,9 +128,12 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/youtube":
-		_, err := a.load()
+		tok, err := a.load()
 		a.mu.Lock()
 		state := map[string]any{"signed_in": err == nil, "problem": a.problem}
+		if err == nil {
+			state["identity"] = tok.Extra("channel_identity")
+		}
 		if a.up != nil {
 			up := *a.up
 			up.Sent = a.sent.Load()
@@ -148,6 +158,8 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		} else if a.pages.Current(w, s, body.Token) {
 			writeJSON(w, map[string]string{"url": a.start(s)})
 		}
+	case "POST /api/youtube/signout":
+		a.signout(w, r, s)
 	case "GET " + server.OAuthCallback:
 		a.callback(w, r, s)
 	default:
@@ -166,7 +178,7 @@ func (a *App) start(s *server.Session) string {
 			delete(a.pending, k)
 		}
 	}
-	a.pending[state] = pending{s: s, verifier: verifier, until: now.Add(stateLife)}
+	a.pending[state] = pending{s: s, verifier: verifier, until: now.Add(stateLife), generation: a.generation}
 	a.mu.Unlock()
 	return a.conf.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(verifier),
 		oauth2.SetAuthURLParam("prompt", "consent"))
@@ -184,18 +196,23 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request, s *server.Session
 		return
 	}
 	err := errors.New("refused by Google: " + q.Get("error"))
+	var tok *oauth2.Token
 	if q.Get("error") == "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		var tok *oauth2.Token
 		if tok, err = a.conf.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(p.verifier)); err == nil {
-			err = a.save(tok)
+			tok = tok.WithExtra(map[string]any{"channel_identity": a.identity(ctx, tok)})
 		}
 		cancel()
 	}
 	a.mu.Lock()
-	a.problem = ""
-	if err != nil {
-		a.problem = "YouTube sign-in failed: " + err.Error()
+	if p.generation == a.generation {
+		if err == nil {
+			err = a.save(tok)
+		}
+		a.problem = ""
+		if err != nil {
+			a.problem = "YouTube sign-in failed: " + err.Error()
+		}
 	}
 	a.mu.Unlock()
 	// A redirect would keep the cross-site mark that the server refuses; the page's own link starts a same-origin load.
@@ -207,10 +224,19 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request, s *server.Session
 
 // save writes a new private file and renames it over the token, which replaces a symlink there instead of following it.
 func (a *App) save(tok *oauth2.Token) error {
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
+	return a.saveLocked(tok)
+}
+
+func (a *App) saveLocked(tok *oauth2.Token) error {
 	if tok.RefreshToken == "" {
 		return errors.New("no refresh token from Google")
 	}
-	b, _ := json.Marshal(tok) // a Token always marshals
+	b, _ := json.Marshal(struct {
+		*oauth2.Token
+		Identity any `json:"channel_identity,omitempty"`
+	}{tok, tok.Extra("channel_identity")})
 	if err := a.check(); err != nil {
 		return err
 	}
@@ -233,10 +259,19 @@ func (a *App) save(tok *oauth2.Token) error {
 
 // load reads the saved token; an error means dalcy-ui is not signed in.
 func (a *App) load() (*oauth2.Token, error) {
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
+	return a.loadLocked()
+}
+
+func (a *App) loadLocked() (*oauth2.Token, error) {
 	if err := a.check(); err != nil {
 		return nil, err
 	}
-	var tok oauth2.Token
+	var saved struct {
+		oauth2.Token
+		Identity string `json:"channel_identity"`
+	}
 	f, err := os.OpenFile(filepath.Join(a.dir, tokenName), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
@@ -245,11 +280,11 @@ func (a *App) load() (*oauth2.Token, error) {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 {
 		return nil, errors.New("the saved YouTube token is not a file readable only by the user")
 	}
-	err = json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&tok)
-	if err == nil && tok.RefreshToken == "" {
+	err = json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&saved)
+	if err == nil && saved.RefreshToken == "" {
 		err = errors.New("the saved YouTube token has no refresh token")
 	}
-	return &tok, err
+	return saved.WithExtra(map[string]any{"channel_identity": saved.Identity}), err
 }
 
 func (a *App) check() error {

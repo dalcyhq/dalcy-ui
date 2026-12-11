@@ -112,6 +112,8 @@ const ACTIONS = [
   { name: "close-youtube", local: true, run: () => $("youtube").close() },
   { name: "youtube-upload", run: () => youTubeUpload() },
   { name: "add-clips", local: true, run: () => $("import-files").click() },
+  { name: "youtube-signout", run: () => youTubeSignOut() },
+  { name: "youtube-render", run: () => renderFinal() },
   { name: "draft-here", run: () => draft() },
   { name: "next-preview", run: () => nextPreview() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
@@ -230,6 +232,9 @@ function controls() {
     "final-render": ask || noProject || (typeof vw === "object" && V.finalState(vw.render, null, "").busy ?
       "dalcy is rendering the video." : ""),
     "youtube-signin": ask || (typeof yt === "object" ? yt.off : "The page is still loading."),
+    "youtube-signout": ask || (typeof yt === "object" && yt.up?.state === "uploading" ? "An upload is running." : ""),
+    "youtube-render": ask || noProject || (typeof vw === "object" && V.finalState(vw.render, null, "").busy ?
+      "dalcy is rendering the video." : ""),
     "youtube-upload": ask || (typeof yt === "object" ? yt.upOff : "The page is still loading."),
     "add-clips": ask || (typeof im === "object" && im.busy ? "Files are being added." : ""),
   };
