@@ -98,6 +98,47 @@ document.getElementById("import-files").addEventListener("change", (e) => {
 
 let rev = 0;
 const sheets = new Map(); // the files of the listing shown, by name, for open-sheet
+let sourceProject = null;
+
+// Only a normalized top-level path can match the top-level listing.
+function sourcePath(path) {
+  if (path.startsWith("/")) return path;
+  const parts = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." && parts.length && parts[parts.length - 1] !== "..") parts.pop();
+    else parts.push(part);
+  }
+  return parts.join("/");
+}
+
+function showSources() {
+  const project = sourceProject, clips = project?.state === "ready" ? project.check?.clips || [] : [];
+  const items = [...new Set(clips.map((clip) => clip.media).filter(Boolean))], media = project?.media || {};
+  document.getElementById("sources-count").textContent = items.length ? "(" + items.length + ")" : "";
+  document.getElementById("sources-list").replaceChildren(...items.map((key) => {
+    const source = media[key] || {}, name = source.file || key, f = sheets.get(sourcePath(name));
+    const li = document.createElement("li"), pic = el("div", "source-pic"), info = document.createElement("div");
+    const facts = el("span", "facts-line"), update = (duration) => {
+      facts.textContent = [key !== name ? key : "", length(duration)].filter(Boolean).join(" · ");
+    };
+    update(f?.probe?.duration_s);
+    if (f?.sheet) pic.append(Object.assign(document.createElement("img"), { src: f.sheet, alt: "Sheet of " + name }));
+    else if (source.url) {
+      const video = Object.assign(document.createElement("video"), { src: source.url, controls: true, preload: "metadata" });
+      video.setAttribute("aria-label", "Preview " + name);
+      video.addEventListener("loadedmetadata", () => {
+        if (Number.isFinite(video.duration)) update(video.duration);
+      });
+      pic.append(video);
+    } else pic.append(el("span", "note", source.note || "Preview unavailable"));
+    info.append(el("strong", "", name), facts);
+    li.append(pic, info);
+    return li;
+  }));
+}
+
+document.addEventListener("project", (e) => { sourceProject = e.detail; showSources(); });
 
 function render(listing) {
   if (!listing || listing.rev <= rev) return; // an older listing arrived after a newer one
@@ -110,7 +151,7 @@ function render(listing) {
   const done = files.filter((f) => f.done).length;
   document.getElementById("status").textContent = files.length === 0 ? "No media files in this folder." :
     done === files.length ? files.length + " media files" : "Reading " + done + " of " + files.length + " files…";
-  if (typeof showSources === "function") showSources(); // viewer.js may not have loaded yet
+  showSources();
 }
 
 async function load() {
