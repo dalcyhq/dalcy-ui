@@ -2,8 +2,8 @@
 
 YouTube upload needs a Google Cloud project with the YouTube Data API v3 turned on and an OAuth client that lets
 dalcy-ui upload to your channel. You make them once, in the Google Cloud console, with the Google Account that owns
-the channel. dalcy-ui does not have the YouTube upload feature yet: the `--youtube-client` flag that reads the client
-file and the sign-in button arrive with it.
+the channel. dalcy-ui reads the client with `--youtube-client` (see [Sign in](#sign-in)); it does not upload videos
+yet.
 
 The client signs in through dalcy-ui's HTTPS name under `tailscale serve`, so the redirect URI is:
 
@@ -94,6 +94,22 @@ Downloads` in Linux. Delete the downloaded copy after the `install` above.
 When you lose the secret, open the client on the Clients page and click Add Secret. Google shows the new secret once;
 put it in the client file in place of the old one. Once dalcy-ui uses the new secret, disable the lost one on the same
 page. A client holds at most two secrets: when it already has two, disable and delete one before you add another.
+
+## Sign in
+
+Start dalcy-ui behind `tailscale serve` with the client file, the redirect URI's host and your Tailscale login:
+
+```sh
+dalcy-ui --no-open --listen 127.0.0.1:8080 --allow-host box.example.ts.net --tailscale-user alice@example.com \
+  --youtube-client ~/.config/dalcy-ui/youtube-client.json ~/videos/trip
+```
+
+dalcy-ui refuses to start when no `--tailscale-user` is given, or when the client's first redirect URI is not
+`https://<an --allow-host name>/oauth/youtube/callback`. On the phone, tap Sign in to YouTube beside Render video in
+Result. Google shows its screens, then sends the phone back to a page that says the sign-in finished; its link returns
+to dalcy-ui, where the line beside the button says "Signed in to YouTube." or why the sign-in failed. dalcy-ui keeps
+the token in `$XDG_STATE_HOME/dalcy-ui/youtube-token.json` (`~/.local/state/dalcy-ui/` by default). Sign in to YouTube
+again replaces it.
 
 ## Daily upload quota
 

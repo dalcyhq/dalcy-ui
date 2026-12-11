@@ -1,6 +1,6 @@
 // Command dalcy-ui opens a folder of media in the browser and edits it with dalcy.
 //
-//	dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... <folder>
+//	dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... [--youtube-client file] <folder>
 //
 // `dalcy-ui mcp` is the MCP bridge that Claude starts inside its sandbox; it is not for people to run.
 package main
@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
 	"github.com/dalcyhq/dalcy-ui/internal/web"
+	"github.com/dalcyhq/dalcy-ui/internal/youtube"
 )
 
 func main() {
@@ -49,8 +51,9 @@ func main() {
 		return nil
 	}
 	flag.Func("tailscale-user", "sign in this Tailscale `login` from tailscale serve without the token; repeatable", addUser)
+	youtubeClient := flag.String("youtube-client", "", "sign in to YouTube with the Web client in this JSON `file`")
 	const usage = "usage: dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
-		"<folder>"
+		"[--youtube-client file] <folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() != 1 {
@@ -63,13 +66,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, flag.Arg(0), !*noOpen, listen); err != nil {
+	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient); err != nil {
 		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, arg string, open bool, listen server.Listen) error {
+func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient string) error {
 	tools, problems, warnings := preflight.Find(ctx)
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "dalcy-ui: warning:", w)
@@ -94,6 +97,9 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen) error
 	pages := media.New(folder, launcher, web.Files)
 	defer pages.Wait() // no dalcy job outlives dalcy-ui
 	app, err := chat(folder, launcher, pages)
+	if err == nil && youtubeClient != "" {
+		app, err = signIn(youtubeClient, app, pages, listen)
+	}
 	if err != nil {
 		return err
 	}
@@ -123,13 +129,31 @@ func chat(folder string, launcher *sandbox.Launcher, next *media.App) (server.Ap
 	if err := errors.Join(herr, serr); err != nil {
 		return nil, err
 	}
+	cfg := agent.Config{Folder: folder, StateDir: stateDir(home),
+		Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}}
+	return agent.New(cfg, launcher, next), nil
+}
+
+// stateDir is $XDG_STATE_HOME/dalcy-ui, or ~/.local/state/dalcy-ui.
+func stateDir(home string) string {
 	state := os.Getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(state) {
 		state = filepath.Join(home, ".local", "state")
 	}
-	cfg := agent.Config{Folder: folder, StateDir: filepath.Join(state, "dalcy-ui"),
-		Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}}
-	return agent.New(cfg, launcher, next), nil
+	return filepath.Join(state, "dalcy-ui")
+}
+
+// signIn puts the YouTube sign-in in front of next; Google's redirect must reach dalcy-ui through tailscale serve.
+func signIn(client string, next server.App, pages *media.App, listen server.Listen) (server.App, error) {
+	home, herr := os.UserHomeDir()
+	g, _ := next.(youtube.Guard) // Claude's sandbox must not reach the token
+	yt, err := youtube.New(youtube.Config{ClientFile: client, StateDir: stateDir(home), Guard: g, Pages: pages}, next)
+	if err = errors.Join(herr, err); err == nil &&
+		(!slices.Contains(listen.AllowHosts, yt.RedirectHost()) || len(listen.TailscaleUsers) == 0) {
+		err = fmt.Errorf("--youtube-client: the redirect URI's host %s needs --allow-host %[1]s and --tailscale-user",
+			yt.RedirectHost())
+	}
+	return yt, err
 }
 
 // folderPath makes arg absolute without cleaning it, so the sandbox still sees and refuses a "." or ".." part. A bare

@@ -117,9 +117,34 @@ async function load() {
   if (r.ok) render(await r.json());
 }
 
+// yt is the YouTube sign-in: off says why the button is off before dalcy-ui answers, when it runs without
+// --youtube-client (404), or when it did not answer; the page asks again each time its event stream opens. The button
+// asks dalcy-ui for Google's consent URL and goes there; Google sends the browser back. asked numbers the requests:
+// only the newest one's answer is shown.
+const yt = { off: "The page is still loading.", asked: 0 };
+async function loadYouTube() {
+  const n = ++yt.asked;
+  const r = await fetch("/api/youtube", { cache: "no-store" }).catch(() => null);
+  let st = r && r.ok ? await r.json().catch(() => null) : null;
+  if (n !== yt.asked) return;
+  yt.off = st ? "" : r && r.status === 404 ? "dalcy-ui runs without --youtube-client." :
+    "dalcy-ui did not say whether YouTube is set up; the page asks again when it reconnects.";
+  st ??= {};
+  $("youtube-signin").textContent = st.signed_in ? "Sign in to YouTube again" : "Sign in to YouTube";
+  $("youtube-state").textContent = st.problem || (st.signed_in ? "Signed in to YouTube." : "");
+  if (typeof controls === "function") controls(); // timeline.js may not have loaded yet
+}
+async function youTubeSignIn() {
+  const r = await post("/api/youtube/signin", {}).catch(() => null);
+  const url = r && r.ok ? (await r.json()).url : "";
+  if (url) location.assign(url);
+  else if (!r || !r.ok) $("youtube-state").textContent = "dalcy-ui did not start the sign-in; try again.";
+}
+
 const events = new EventSource("/api/events?page=media");
 events.addEventListener("media", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
+events.addEventListener("open", loadYouTube);
 // sessionEnded says the session ended: dalcy-ui said so on the stream, as it does when it stops, or refused the stream.
 function sessionEnded() {
   events.close();

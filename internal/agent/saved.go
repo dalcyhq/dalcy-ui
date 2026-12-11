@@ -43,12 +43,17 @@ var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 // builds it, are the same directory or one holds the other.
 func (a *App) statePath() (string, error) {
 	sum := sha256.Sum256([]byte(a.cfg.Folder))
+	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"), a.Outside(a.cfg.StateDir)
+}
+
+// Outside refuses a dir that is, holds or is inside a mount of Claude's sandbox.
+func (a *App) Outside(dir string) error {
 	cmd, release, err := a.box.AgentCommand(context.Background(), a.cfg.Sandbox, a.cfg.Folder)
 	defer release()
 	if err == nil {
-		err = sandbox.Outside(a.cfg.StateDir, sandbox.MountSources(cmd))
+		err = sandbox.Outside(dir, sandbox.MountSources(cmd))
 	}
-	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"), err
+	return err
 }
 
 // load reads the saved conversation, if any, and continues it: the next message resumes its Claude session. A file

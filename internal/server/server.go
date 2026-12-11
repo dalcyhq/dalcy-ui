@@ -203,7 +203,8 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad origin", http.StatusForbidden)
 		return
 	}
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+	// Google's redirect back after a sign-in is a cross-site navigation; the app checks its state value instead.
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && (r.Method != http.MethodGet || r.URL.Path != OAuthCallback) {
 		http.Error(w, "cross-site", http.StatusForbidden)
 		return
 	}
@@ -280,6 +281,9 @@ func (in *instance) serveAgent(w http.ResponseWriter, r *http.Request) {
 		app.ServeAgent(w, r, ss)
 	}
 }
+
+// OAuthCallback is the redirect URI's path of the YouTube sign-in: a GET that may come from another site.
+const OAuthCallback = "/oauth/youtube/callback"
 
 // UploadPath takes a media file as the raw body, up to MaxUpload bytes; every other POST takes JSON up to 64 KiB.
 const (
