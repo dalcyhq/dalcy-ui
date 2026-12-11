@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
@@ -193,8 +194,9 @@ func compareNodes(old, next *yaml.Node, path string, changes *changeList) {
 			compareNodes(a, b, fmt.Sprintf("%s %d", path, i+1), changes)
 		}
 	default:
-		if old.Tag != next.Tag || old.Value != next.Value {
-			if frameTimeField(path) && (strings.HasSuffix(old.Value, "f") || strings.HasSuffix(next.Value, "f")) {
+		if old.Tag != next.Tag || old.Value != next.Value ||
+			(frameTimeField(path) && strings.HasSuffix(old.Value, "f") && projectFPS(changes.oldRoot) != projectFPS(changes.root)) {
+			if frameTimeField(path) {
 				before, a := seconds(old.Value, projectFPS(changes.oldRoot))
 				after, b := seconds(next.Value, projectFPS(changes.root))
 				if a && b && math.Abs(before-after) < 1e-9 {
@@ -232,7 +234,7 @@ func compareOpsWithSummary(old, next *yaml.Node, changes *changeList) {
 	}
 	previous := old.Content
 	var matches [][2]int
-	matchOps(previous, newer, 0, 0, &matches)
+	matchOps(previous, newer, 0, 0, &matches, changes)
 	oldStart, newStart := 0, 0
 	for _, match := range matches {
 		compareOpRange(previous[oldStart:match[0]], newer[newStart:match[1]], oldStart, changes)
@@ -242,13 +244,13 @@ func compareOpsWithSummary(old, next *yaml.Node, changes *changeList) {
 }
 
 // matchOps finds the longest ordered match with memory proportional to the operation lists.
-func matchOps(a, b []*yaml.Node, ai, bi int, matches *[][2]int) {
+func matchOps(a, b []*yaml.Node, ai, bi int, matches *[][2]int, changes *changeList) {
 	if len(a) == 0 || len(b) == 0 {
 		return
 	}
 	if len(a) == 1 {
 		for j, node := range b {
-			if sameNode(a[0], node) {
+			if sameTimedNode(a[0], node, "", changes) {
 				*matches = append(*matches, [2]int{ai, bi + j})
 				break
 			}
@@ -256,18 +258,18 @@ func matchOps(a, b []*yaml.Node, ai, bi int, matches *[][2]int) {
 		return
 	}
 	mid := len(a) / 2
-	left, right := opScores(a[:mid], b, false), opScores(a[mid:], b, true)
+	left, right := opScores(a[:mid], b, false, changes), opScores(a[mid:], b, true, changes)
 	split, best := 0, -1
 	for j := 0; j <= len(b); j++ {
 		if score := left[j] + right[len(b)-j]; score > best {
 			split, best = j, score
 		}
 	}
-	matchOps(a[:mid], b[:split], ai, bi, matches)
-	matchOps(a[mid:], b[split:], ai+mid, bi+split, matches)
+	matchOps(a[:mid], b[:split], ai, bi, matches, changes)
+	matchOps(a[mid:], b[split:], ai+mid, bi+split, matches, changes)
 }
 
-func opScores(a, b []*yaml.Node, reverse bool) []int {
+func opScores(a, b []*yaml.Node, reverse bool, changes *changeList) []int {
 	row := make([]int, len(b)+1)
 	for i := range a {
 		previous := 0
@@ -276,7 +278,7 @@ func opScores(a, b []*yaml.Node, reverse bool) []int {
 			if reverse {
 				x, y = len(a)-1-i, len(b)-1-j
 			}
-			if sameNode(a[x], b[y]) {
+			if sameTimedNode(a[x], b[y], "", changes) {
 				row[j+1] = previous + 1
 			} else {
 				row[j+1] = max(row[j], old)
@@ -292,10 +294,51 @@ func compareOpRange(old, next []*yaml.Node, offset int, changes *changeList) {
 		path := fmt.Sprintf("operation %d", offset+i+1)
 		if i >= len(next) {
 			changes.add(path, op, nil)
-		} else if !sameNode(op, next[i]) {
+		} else if !sameTimedNode(op, next[i], "", changes) {
 			changes.add(path, op, next[i])
 		}
 	}
+}
+
+func sameTimedNode(a, b *yaml.Node, path string, changes *changeList) bool {
+	if a.Kind != b.Kind || len(a.Content) != len(b.Content) {
+		return false
+	}
+	if a.Kind == yaml.ScalarNode {
+		if frameTimeField(path) {
+			before, ok1 := seconds(a.Value, projectFPS(changes.oldRoot))
+			after, ok2 := seconds(b.Value, projectFPS(changes.root))
+			if ok1 && ok2 {
+				return math.Abs(before-after) < 1e-9
+			}
+		}
+		return a.Tag == b.Tag && a.Value == b.Value
+	}
+	if a.Tag != b.Tag || a.Value != b.Value {
+		return false
+	}
+	if a.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(a.Content); i += 2 {
+			found := false
+			for j := 0; j+1 < len(b.Content); j += 2 {
+				if sameNode(a.Content[i], b.Content[j]) && sameTimedNode(a.Content[i+1], b.Content[j+1],
+					childPath(path, a.Content[i].Value), changes) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range a.Content {
+		if !sameTimedNode(a.Content[i], b.Content[i], path, changes) {
+			return false
+		}
+	}
+	return true
 }
 
 func sameNode(a, b *yaml.Node) bool {
@@ -359,6 +402,9 @@ func nodeValue(n *yaml.Node, key string) string {
 }
 
 func seconds(s string, fps float64) (float64, bool) {
+	if fps <= 0 || fps != math.Trunc(fps) {
+		return 0, false
+	}
 	suffix := "s"
 	if strings.HasSuffix(s, "f") {
 		if fps <= 0 {
@@ -368,11 +414,17 @@ func seconds(s string, fps float64) (float64, bool) {
 	} else if !strings.HasSuffix(s, "s") {
 		return 0, false
 	}
-	n, err := strconv.ParseFloat(strings.TrimSuffix(s, suffix), 64)
-	if suffix == "f" {
-		n /= fps
+	n, ok := new(big.Rat).SetString(strings.TrimSuffix(s, suffix))
+	if !ok || n.Sign() < 0 || (suffix == "f" && !n.IsInt()) {
+		return 0, false
 	}
-	return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
+	if suffix == "s" {
+		n.Mul(n, new(big.Rat).SetInt64(int64(fps)))
+	}
+	n.Add(n, big.NewRat(1, 2))
+	frames := new(big.Int).Quo(n.Num(), n.Denom())
+	value, _ := new(big.Rat).SetFrac(frames, big.NewInt(int64(fps))).Float64()
+	return value, !math.IsInf(value, 0)
 }
 
 func shortTime(n float64) string {
