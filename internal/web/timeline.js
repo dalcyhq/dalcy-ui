@@ -256,13 +256,13 @@ function controls() {
     "agent-claude": unavailable.Claude || switchWhy,
     "agent-codex": unavailable.Codex || switchWhy });
   const agentNote = Object.values(unavailable).join(" ");
-  $("drawer-agent-note").textContent = agentNote || switchWhy;
+  $("drawer-agent-note").textContent = agentNote || (d.st?.status === "working" && switchWhy === agent + " is answering." ? "" : switchWhy);
   const cards = typeof pl === "object" ? pl.buttons.map((b) => [b, planWhy(b, ask, send)]) : [];
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
     ...cards];
   for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason });
   $("project-delete-confirm").hidden = launch;
-  $("drawer-why").textContent = send;
+  $("drawer-why").textContent = d.st?.status === "working" && send === agent + " is answering." ? "" : send;
   $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :
     "New conversation";
   // A touch screen never shows a title, so each part of the page (.why-scope) also lists the distinct reasons of its
@@ -270,7 +270,9 @@ function controls() {
   const lines = new Map();
   for (const [b, reason] of all) {
     const box = reason && b.getClientRects().length ? b.closest(".why-scope") : null;
-    if (box && reason !== send && b.parentElement?.id !== "drawer-agent") lines.set(box, (lines.get(box) || new Set()).add(reason));
+    if (box && reason !== send && !(d.st?.status === "stopped" && reason === agent + " is not running.") &&
+        b.parentElement?.id !== "drawer-agent")
+      lines.set(box, (lines.get(box) || new Set()).add(reason));
   }
   for (const w of document.querySelectorAll(".why")) w.textContent = [...(lines.get(w.closest(".why-scope")) || [])].join(" ");
 
