@@ -82,9 +82,9 @@ func (a *App) card(s *server.Session, key int64) *Card {
 }
 
 // newCard checks a plan's shape and revision before dalcy runs and adds its card.
-func (a *App) newCard(s *server.Session, origin, name, revision string, ops []json.RawMessage, frame int) (*Card,
+func (a *App) newCard(s *server.Session, origin, name, revision string, ops []json.RawMessage, frame int, requireOps bool) (*Card,
 	int, string) {
-	if len(ops) == 0 || len(ops) > 50 || name == "" || len(name) > 200 {
+	if requireOps && len(ops) == 0 || len(ops) > 50 || name == "" || len(name) > 200 {
 		return nil, http.StatusBadRequest, "a plan takes a name and 1 to 50 ops"
 	}
 	for _, op := range ops {
@@ -123,8 +123,17 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage) ([]byt
 	if err != nil {
 		return fail("failed", err.Error())
 	}
+	return a.finishPlan(s, c, res)
+}
+
+func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result) ([]byte, error) {
+	fail := func(state, note string) ([]byte, error) {
+		a.setCards(s, func() { c.State, c.Note = state, note })
+		return nil, errors.New(note)
+	}
 	var out struct {
 		Plan      string
+		Base      string `json:"base_revision"`
 		Candidate string `json:"candidate_revision"`
 		Frames    int
 		Steps     json.RawMessage
@@ -135,7 +144,7 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage) ([]byt
 		return fail("stale", "the project changed; rebuild this plan")
 	case res.ExitCode != 0:
 		return fail("failed", diagnostic(res))
-	case !planID.MatchString(out.Plan) || out.Candidate == "":
+	case !planID.MatchString(out.Plan) || out.Candidate == "" || out.Base != c.Base:
 		return fail("failed", "dalcy edit plan printed an unexpected result")
 	}
 	texts, err := a.texts(projectFile, ".dalcy/plans/"+out.Plan+"/"+projectFile)
@@ -300,7 +309,7 @@ func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMess
 		frame = *sel.Program
 	}
 	a.mu.Unlock()
-	c, _, msg := a.newCard(s, "agent", "Suggested edit", revision, ops, frame)
+	c, _, msg := a.newCard(s, "agent", "Suggested edit", revision, ops, frame, true)
 	if c == nil {
 		return nil, errors.New(msg)
 	}
@@ -335,7 +344,7 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	case !newer: // a resend: its outcome is already on the card
 	case kind == "plan":
 		var c *Card
-		if c, code, msg = a.newCard(s, "user", req.Name, req.Revision, req.Ops, req.Frame); c != nil {
+		if c, code, msg = a.newCard(s, "user", req.Name, req.Revision, req.Ops, req.Frame, true); c != nil {
 			code = http.StatusNoContent
 			a.setCards(s, func() {})
 			a.work.Go(func() { _, _ = a.makePlan(s, c, req.Ops) })

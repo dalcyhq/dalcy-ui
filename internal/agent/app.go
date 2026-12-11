@@ -41,6 +41,10 @@ type projectEditor interface {
 	ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (changed bool, diagnostic string, err error)
 }
 
+type tightener interface {
+	Tighten(ctx context.Context, s *server.Session, revision, clip, language string) ([]byte, error)
+}
+
 // App serves the drawer's chat routes and the agent's tools, and passes every other request to the next app.
 type App struct {
 	cfg    Config
@@ -184,12 +188,43 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			c := a.convs[s]
 			a.mu.Unlock()
 			input, _ := json.Marshal(plan)
-			if !c.approveCodexPlan(r.Context(), input) {
+			if !c.approveCodexPlan(r.Context(), "propose_plan", input) {
 				http.Error(w, "The plan was declined or its request expired.", http.StatusForbidden)
 				return
 			}
 		}
 		b, err := a.next.ProposePlan(s, plan.Revision, plan.Ops)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		_, _ = w.Write(b)
+	case "/agent/tool/tighten":
+		var input struct{ Revision, Clip, Language string }
+		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Revision == "" || input.Clip == "" || input.Language == "" {
+			http.Error(w, "tighten takes revision, clip and language", http.StatusBadRequest)
+			return
+		}
+		if a.cfg.Sandbox.Codex != "" {
+			a.mu.Lock()
+			c := a.convs[s]
+			a.mu.Unlock()
+			b, _ := json.Marshal(input)
+			if !c.approveCodexPlan(r.Context(), "tighten", b) {
+				http.Error(w, "The plan was declined or its request expired.", http.StatusForbidden)
+				return
+			}
+		}
+		t, ok := a.next.(tightener)
+		if !ok {
+			http.Error(w, "tighten is unavailable", http.StatusNotImplemented)
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(s.Context(), cancel)
+		defer stop()
+		b, err := t.Tighten(ctx, s, input.Revision, input.Clip, input.Language)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return

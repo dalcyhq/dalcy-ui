@@ -77,6 +77,10 @@ dalcy-ui ~/videos/trip
 `Demo copy` and applies the change there. The copy includes the demo's files and applied-edit history,
 but leaves preview caches behind. The demo files may total at most 1 GiB.
 
+`--whisper-models <dir>` supplies models for chat's clip tightening. English uses `ggml-base.en.bin`;
+other languages select `ggml-large-v3-turbo-q5_0.bin`, `ggml-small.bin`, or `ggml-base.bin`, in that order.
+The directory is read-only in dalcy's sandbox. Without the flag, tightening finds silences only.
+
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
 every interface. The server accepts only requests whose Host is `127.0.0.1` or `localhost` (when loopback reaches the
 listener), the listen IP, or a name given with `--allow-host name` (repeatable, at most 16, without a port), each with
