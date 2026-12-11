@@ -47,7 +47,7 @@ function showChat(st) {
   // Whatever scrolls the transcript (the log on a desktop, main on a phone) follows the newest message only while it
   // is scrolled to the end, so a user who scrolled up to read keeps their place while Claude answers. An element that
   // does not scroll counts as at the end and does not move.
-  const follow = [$("drawer-log"), $("drawer"), document.querySelector("main"), document.scrollingElement]
+  const follow = [$("drawer-log"), $("drawer"), $("workspace"), document.scrollingElement]
     .filter((e) => e && e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
   dw.st = st;
   $("drawer-status").textContent = chatStatus[st.lost ? "lost" : st.status] || st.status;
