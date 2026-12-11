@@ -105,6 +105,26 @@ func projectChanges(before, after []byte) []string {
 }
 
 func compareNodes(old, next *yaml.Node, path string, changes *[]string) {
+	if strings.HasSuffix(path, ", effects") && (old == nil || next == nil) {
+		var effects []*yaml.Node
+		if old == nil && next.Kind == yaml.SequenceNode {
+			effects = next.Content
+		}
+		if next == nil && old.Kind == yaml.SequenceNode {
+			effects = old.Content
+		}
+		if effects != nil {
+			for i, effect := range effects {
+				name := fmt.Sprintf("%s %d", path, i+1)
+				if old == nil {
+					*changes = append(*changes, describeChange(name, nil, effect))
+				} else {
+					*changes = append(*changes, describeChange(name, effect, nil))
+				}
+			}
+			return
+		}
+	}
 	if old == nil || next == nil || old.Kind != next.Kind {
 		*changes = append(*changes, describeChange(path, old, next))
 		return
@@ -119,6 +139,8 @@ func compareNodes(old, next *yaml.Node, path string, changes *[]string) {
 		for i := 0; i+1 < len(old.Content); i += 2 {
 			key := old.Content[i].Value
 			if path == "" && key == "ops" {
+				compareOps(old.Content[i+1], keys[key], changes)
+				seen[key] = struct{}{}
 				continue
 			}
 			seen[key] = struct{}{}
@@ -152,6 +174,36 @@ func compareNodes(old, next *yaml.Node, path string, changes *[]string) {
 	}
 }
 
+// Existing operation changes need a history entry; checked steps already describe appended operations.
+func compareOps(old, next *yaml.Node, changes *[]string) {
+	if old == nil || old.Kind != yaml.SequenceNode {
+		return
+	}
+	var newer []*yaml.Node
+	if next != nil && next.Kind == yaml.SequenceNode {
+		newer = next.Content
+	}
+	for i, op := range old.Content {
+		if i >= len(newer) {
+			*changes = append(*changes, describeChange(fmt.Sprintf("operation %d", i+1), op, nil))
+		} else if !sameNode(op, newer[i]) {
+			*changes = append(*changes, describeChange(fmt.Sprintf("operation %d", i+1), op, newer[i]))
+		}
+	}
+}
+
+func sameNode(a, b *yaml.Node) bool {
+	if a.Kind != b.Kind || a.Tag != b.Tag || a.Value != b.Value || len(a.Content) != len(b.Content) {
+		return false
+	}
+	for i := range a.Content {
+		if !sameNode(a.Content[i], b.Content[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func childPath(path, key string) string {
 	key = strings.ReplaceAll(key, "_", " ")
 	switch key {
@@ -171,6 +223,13 @@ func describeChange(path string, old, next *yaml.Node) string {
 		path = "project"
 	}
 	if next == nil {
+		var fields []string
+		if old != nil {
+			scalarFields(old, "", &fields)
+		}
+		if len(fields) > 0 {
+			return path + ": removed " + strings.Join(fields, ", ")
+		}
 		return path + ": removed"
 	}
 	if next.Kind == yaml.ScalarNode {
@@ -183,7 +242,11 @@ func describeChange(path string, old, next *yaml.Node) string {
 		var fields []string
 		scalarFields(next, "", &fields)
 		if len(fields) > 0 {
-			return path + ": " + strings.Join(fields, ", ")
+			verb := "changed to "
+			if old == nil {
+				verb = "added "
+			}
+			return path + ": " + verb + strings.Join(fields, ", ")
 		}
 	}
 	if old == nil {
