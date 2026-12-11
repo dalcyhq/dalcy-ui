@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,13 +19,14 @@ var agentEtc = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", 
 
 // AgentConfig names what the agent profile mounts besides the folder.
 type AgentConfig struct {
-	Home       string // the user's home folder, HOME inside the sandbox; only its .claude tree is shown
-	Claude     string // the claude program as found on PATH; a link is recreated inside the sandbox
-	Bridge     string // the dalcy-ui program, shown read-only so that Claude can start `dalcy-ui mcp`
-	State      string // a file dalcy-ui owns, mounted writable as ~/.claude.json in place of the user's
-	EditDir    string // private directory holding the project copy and temporary siblings
-	Codex      string // selected instead of Claude when set
-	CodexState string
+	Home        string // the user's home folder, HOME inside the sandbox; only its .claude tree is shown
+	Claude      string // the claude program as found on PATH; a link is recreated inside the sandbox
+	Bridge      string // the dalcy-ui program, shown read-only so that Claude can start `dalcy-ui mcp`
+	State       string // a file dalcy-ui owns, mounted writable as ~/.claude.json in place of the user's
+	EditDir     string // private directory holding the project copy and temporary siblings
+	SessionRoot string // host storage for Claude's hashed project sessions
+	Codex       string // selected instead of Claude when set
+	CodexState  string
 }
 
 // AgentEditDir is the mount point for the private project copy, relative to the live folder.
@@ -168,11 +170,17 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	if err != nil {
 		return nil, release, err
 	}
-	name := SessionDir(folder)
-	sessions, err := openChild(projects, name, true, true)
+	sessions, err := agentSessions(cfg.SessionRoot, projects, folder)
 	_ = projects.Close()
-	if err := bind("--bind", filepath.Join(claudeDir, "projects", name), sessions, err); err != nil {
+	projectsPath := filepath.Join(claudeDir, "projects")
+	if cfg.SessionRoot != "" {
+		mounts = append(mounts, "--tmpfs", projectsPath)
+	}
+	if err := bind("--bind", filepath.Join(projectsPath, SessionDir(folder)), sessions, err); err != nil {
 		return nil, release, err
+	}
+	if cfg.SessionRoot != "" {
+		mounts = append(mounts, "--remount-ro", projectsPath)
 	}
 	bridge, err := filepath.EvalSymlinks(cfg.Bridge)
 	if err != nil {
@@ -224,6 +232,23 @@ func CodexProgram(program string) (string, string, error) {
 		return prog, pkg, nil
 	}
 	return prog, prog, nil
+}
+
+// agentSessions hashes the full folder path because Claude's folder encoding can give distinct projects the same name.
+func agentSessions(sessionRoot string, projects *os.File, folder string) (*os.File, error) {
+	if sessionRoot == "" {
+		return openChild(projects, SessionDir(folder), true, true)
+	}
+	if err := os.MkdirAll(sessionRoot, 0o700); err != nil {
+		return nil, fmt.Errorf("create Claude session storage: %w", err)
+	}
+	root, err := openDir(sessionRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(folder)))
+	return openChild(root, key, true, true)
 }
 
 // MountSources are the host paths that cmd, from AgentCommand, mounts in its sandbox, read from its bubblewrap
