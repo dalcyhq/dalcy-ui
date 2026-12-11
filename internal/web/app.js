@@ -124,6 +124,9 @@ function showSources() {
     };
     update(f?.probe?.duration_s);
     if (f?.sheet) pic.append(Object.assign(document.createElement("img"), { src: f.sheet, alt: "Sheet of " + name }));
+    else if (source.url && /\.(png|jpe?g)$/i.test(name)) {
+      pic.append(Object.assign(document.createElement("img"), { src: source.url, alt: "Preview " + name }));
+    }
     else if (source.url) {
       const video = Object.assign(document.createElement("video"), { src: source.url, controls: true, preload: "metadata" });
       video.setAttribute("aria-label", "Preview " + name);
