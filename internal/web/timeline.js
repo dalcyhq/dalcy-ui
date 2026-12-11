@@ -256,7 +256,7 @@ function controls() {
   Object.assign(why, { "drawer-send": send, "drawer-text": send,
     "ask-at-time": send || (!shown ? "Play a rendered preview to attach a time." : ""),
     "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? agent + " is not running." : ""),
-    "new-conversation": chat || unavailable[agent],
+    "new-conversation": chat || unavailable[agent] || "",
     "agent-claude": unavailable.Claude || switchWhy,
     "agent-codex": unavailable.Codex || switchWhy });
   const agentNote = Object.values(unavailable).join(" ");

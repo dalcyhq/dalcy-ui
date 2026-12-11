@@ -202,6 +202,7 @@ main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); g
   #viewer-box { align-self: stretch; }
   #drawer { height: auto; min-height: 0; flex: 1 0 auto; overflow: visible; padding-bottom: env(safe-area-inset-bottom); }
   #drawer-log { flex: 1 0 auto; overflow: visible; }
+  #drawer-form { bottom: env(safe-area-inset-bottom); }
   #drawer-form textarea { height: 54px; }
   dialog { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
 }
