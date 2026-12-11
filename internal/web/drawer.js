@@ -1,7 +1,7 @@
 "use strict";
 
 // Chat state is streamed by revision. The optional point is a program time from the shown preview.
-const dw = { st: null, missing: false, point: null, cards: [], confirm: false, switching: false };
+const dw = { st: null, missing: false, point: null, cards: [], confirm: false, switching: null };
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 
 const chatStatus = {
@@ -51,6 +51,7 @@ function showChat(st) {
     .filter((e) => e && e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
   dw.st = st;
   const agent = st.agent || "Claude";
+  if (dw.switching?.target === agent) dw.switching = null;
   $("drawer-heading").textContent = agent;
   $("drawer-agent").hidden = $("drawer-agent-help").hidden = !st.unavailable;
   $("agent-claude").setAttribute("aria-pressed", String(agent === "Claude"));
@@ -87,8 +88,8 @@ function showChat(st) {
   for (const e of follow) e.scrollTop = 1e9;
 }
 
-async function loadChat() {
-  const r = await fetch("/api/chat", { cache: "no-store" });
+async function loadChat(signal) {
+  const r = await fetch("/api/chat", { cache: "no-store", signal });
   dw.missing = r.status === 404;
   if (r.ok) showChat(await r.json());
   controls();
@@ -106,18 +107,24 @@ async function chatWrite(write) {
 
 async function switchChatAgent(target) {
   if (target === dw.st?.agent || dw.switching) return;
-  dw.switching = true;
+  const pending = dw.switching = { target };
   controls();
   note("");
   try {
-    await chatWrite(async () => {
-      const r = await post("/api/chat/agent", { target });
-      await loadChat();
-      return r;
+    const [ok, reason] = await timed(async (signal) => {
+      const r = await post("/api/chat/agent", { target }, signal);
+      return [r.ok, r.ok || refused(r) ? "" : await r.text()];
     });
+    if (dw.switching !== pending) return;
+    if (reason) note(reason);
+    if (ok) await timed(loadChat);
+  } catch (err) {
+    if (dw.switching === pending) note(err.message);
   } finally {
-    dw.switching = false;
-    controls();
+    if (dw.switching === pending) {
+      dw.switching = null;
+      controls();
+    }
   }
 }
 
@@ -207,7 +214,7 @@ function startDrawer() {
     }
   });
   events.addEventListener("chat", (e) => showChat(JSON.parse(e.data)));
-  events.addEventListener("open", loadChat);
+  events.addEventListener("open", () => loadChat());
   loadChat();
 }
 
