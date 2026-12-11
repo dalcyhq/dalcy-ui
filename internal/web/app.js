@@ -240,7 +240,7 @@ async function ensureDemoCopy() {
       tl.csrf = ""; tl.token = 0; tl.tokenWait = null; tl.project = null; tl.rev = 0;
       rev = 0; dw.st = null; pl.rev = -1;
       Object.assign(vw, { jobs: [], jobsRev: 0, revision: "", preview: null, shown: null, previous: null,
-        final: null, render: null, err: "", finalErr: "" });
+        agentID: null, seenAgent: null, final: null, render: null, err: "", finalErr: "" });
       await loadProjects();
       for (let i = 0; i < 100 && !tl.project; i++) {
         await loadProject();

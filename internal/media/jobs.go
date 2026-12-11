@@ -236,7 +236,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 		defer rec.close()
 	}
-	if j.Kind == "final" && !a.holds(j.Revision) {
+	if (j.Kind == "final" || j.Kind == "draft" || j.Kind == "still") && j.Revision != "" && !a.holds(j.Revision) {
 		return a.changed(s, end, "after dalcy-ui checked it")
 	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
@@ -248,7 +248,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return end("failed", err.Error())
 	case res.ExitCode != 0:
 		return end("failed", diagnostic(res))
-	case j.Kind == "final" && !a.holds(j.Revision):
+	case (j.Kind == "final" || j.Kind == "draft" || j.Kind == "still") && j.Revision != "" && !a.holds(j.Revision):
 		return a.changed(s, end, "while dalcy rendered it")
 	}
 	var out map[string]any
@@ -287,8 +287,7 @@ func (a *App) holds(revision string) bool {
 func (a *App) changed(s *server.Session, end func(string, string) ([]byte, record, bool), when string) ([]byte,
 	record, bool) {
 	a.work.Go(func() { a.load(s) })
-	return end("failed", "the project changed "+when+"; dalcy-ui is checking it again, then Render video "+
-		"renders the new one")
+	return end("failed", "the project changed "+when+"; dalcy-ui is checking it again")
 }
 
 // artifact registers a file dalcy wrote, which must be under out, the folder dalcy writes to, where the job's own
@@ -371,18 +370,45 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Preview queues a full draft for the active revision on behalf of the chat agent.
+func (a *App) Preview(s *server.Session, revision string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := a.projects[s]
+	if p.State != "ready" || p.revision != revision || p.frames < 1 {
+		return errors.New("the requested project revision is not loaded")
+	}
+	if a.views[s] == nil {
+		a.views[s] = map[string]*view{}
+	}
+	v := a.views[s]["viewer"]
+	if v == nil {
+		v = &view{dirs: map[string]string{}}
+		a.views[s]["viewer"] = v
+	}
+	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1)
+	return nil
+}
+
+// startViewLocked starts one viewer job. The caller holds a.mu.
+func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64) {
+	p := a.projects[s]
 	if v.cancel != nil {
 		v.cancel()
 	}
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
-	j := &Job{Token: req.Token, ID: req.Seq, Kind: req.Kind, From: req.Frame, To: req.Frame + 1}
-	args := []string{req.Kind, "--at", fmt.Sprintf("%df", req.Frame), "--json"}
-	if req.Kind == "draft" { // from one second before the frame to four after it
-		j.From, j.To = max(req.Frame-p.fps, 0), min(req.Frame+4*p.fps, p.frames)
-		args = []string{"render", "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--draft", "--json"}
+	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1}
+	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
+	if kind == "draft" {
+		j.From, j.To = 0, p.frames
+		args = []string{"render", "--draft", "--json"}
 	}
-	if req.Kind == "final" { // the whole program, saved as <folder>-<date>.mp4
+	if kind == "final" { // the whole program, saved as <folder>-<date>.mp4
 		j.From, j.To = 0, p.frames
 		j.Name = filepath.Base(a.folder) + "-" + time.Now().Format("2006-01-02") + ".mp4"
 		j.Revision, j.Length = p.revision, float64(p.frames)/float64(max(p.fps, 1))
@@ -396,14 +422,13 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {
 			old := j.dir
 			a.setJob(s, j, func() {
-				if v.token == j.Token && v.seq == j.ID {
+				if v.cur == j {
 					old, v.dirs[j.Kind], v.done = v.dirs[j.Kind], j.dir, j
 				}
 			})
 			_ = a.remove(old)
 		}
 	})
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // inRoot runs f on the folder's os.Root: every file the server itself writes, reads or removes goes through it.

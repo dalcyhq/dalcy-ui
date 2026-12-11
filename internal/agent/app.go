@@ -47,6 +47,10 @@ type tightener interface {
 	Tighten(ctx context.Context, s *server.Session, revision, clip, language string) ([]byte, error)
 }
 
+type previewer interface {
+	Preview(s *server.Session, revision string) error
+}
+
 // App serves the drawer's chat routes and the agent's tools, and passes every other request to the next app.
 type App struct {
 	cfg       Config
@@ -218,6 +222,22 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 	}
 	switch r.URL.Path {
+	case "/agent/tool/preview":
+		var input struct{ Revision string }
+		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Revision == "" {
+			http.Error(w, "preview takes a project revision", http.StatusBadRequest)
+			return
+		}
+		p, ok := a.next.(previewer)
+		if !ok {
+			http.Error(w, "preview is unavailable", http.StatusNotImplemented)
+			return
+		}
+		if err := p.Preview(s, input.Revision); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"queued"}`))
 	case "/agent/tool/get_selection":
 		sel := a.next.Selection(s)
 		if sel == nil {
