@@ -3,6 +3,15 @@
 // Rendered previews and the job activity. Only the latest request for the live revision can supply the picture.
 const V = {};
 V.draftFrame = (job, t, fps) => Math.min(Math.max(job.from + Math.floor(t * fps + 1e-6), job.from), job.to - 1);
+V.previewWarnings = (picture, c) => {
+  if (!picture || !c) return [];
+  const warnings = [];
+  if (picture.revision !== c.revision) warnings.push("Preview is out of date.");
+  if (picture.kind === "draft" && (picture.from > 0 || picture.to < c.frames)) {
+    warnings.push("Preview covers " + T.timecode(picture.from, c.fps) + "–" + T.timecode(picture.to, c.fps) + " only.");
+  }
+  return warnings;
+};
 
 // jobName says what a job makes, in program time.
 V.jobName = (j, fps) => {
@@ -71,7 +80,7 @@ V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
 
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
-  shown: null, previous: null, err: "", final: null, render: null, finalSend: null, finalErr: "" };
+  shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "" };
 
 function program() {
   const c = check(), job = vw.shown;
@@ -90,7 +99,8 @@ function show() {
   const active = !!c && vw.revision === c.revision && seq > 0;
   // The Jobs list holds only the session's recent jobs; vw.preview is the session's newest preview job, in any state.
   const mine = (j) => !!j && j.token === tl.token && j.id === seq && j.kind === vw.kind;
-  const job = active && ([vw.preview, ...vw.jobs].find(mine) || null);
+  const job = active && (vw.agentID !== null && vw.preview?.id === vw.agentID ? vw.preview :
+    ([vw.preview, ...vw.jobs].find(mine) || null));
   vw.shown = job?.state === "done" && (job.files?.video || job.files?.image) ? job : null;
   if (vw.shown) vw.previous = vw.shown;
   const updating = !!c && ((active && (!job || job.state === "waiting" || job.state === "running")) ||
@@ -105,7 +115,9 @@ function show() {
   $("result-picture").classList.toggle("updating-empty", updating && !out.video && !out.image);
   const status = job ? V.jobName(job, c.fps) + " · " + V.jobState(job, elapsed(job, performance.now())) :
     active ? "Preview pending…" : "Render a preview of the current project.";
-  $("viewer-label").textContent = status + (active && vw.err ? " " + vw.err : "");
+  const picture = vw.shown || (updating && vw.previous);
+  const warnings = V.previewWarnings(picture, c);
+  $("viewer-label").textContent = [status, ...warnings, active && vw.err ? vw.err : ""].filter(Boolean).join(" ");
   showTime();
   controls();
 }
@@ -142,6 +154,13 @@ function setJobs(list) {
   if (!list || list.rev <= vw.jobsRev) return;
   [vw.jobs, vw.jobsRev, vw.final, vw.render] = [list.jobs || [], list.rev, list.final || null, list.render || null];
   vw.preview = list.preview || null;
+  if (vw.preview?.token === 0 && vw.preview.id < 0 && vw.preview.revision === check()?.revision &&
+      vw.preview.id !== vw.seenAgent) {
+    vw.agentID = vw.preview.id;
+    vw.seenAgent = vw.preview.id;
+    vw.revision = vw.preview.revision;
+    vw.kind = "draft";
+  }
   vw.at = performance.now();
   showJobs();
   show();
@@ -189,6 +208,7 @@ function requestPreview(kind, frame) {
   const c = check();
   if (!c || c.frames < 1) return;
   vw.revision = c.revision;
+  vw.agentID = null;
   vw.kind = kind;
   vw.requested = frame;
   vw.err = "";
@@ -240,6 +260,12 @@ function startViewer() {
   events.addEventListener("open", previewLive); // a project may arrive before the event stream opens
   events.addEventListener("jobs", (e) => setJobs(JSON.parse(e.data)));
   events.addEventListener("open", loadJobs);
+  let checking = false;
+  setInterval(() => {
+    if (checking || !tl.online || tl.stale || tl.ended) return;
+    checking = true;
+    loadProject().catch(() => {}).finally(() => { checking = false; });
+  }, 2000);
   setInterval(() => { if (vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);
   loadJobs();
 }

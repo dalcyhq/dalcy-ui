@@ -240,6 +240,14 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	case "POST /api/plan", "POST /api/plan/preview", "POST /api/plan/apply", "POST /api/plan/discard":
 		a.planPost(w, r, s, strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/"), "plan/"))
 	case "GET /api/media", "GET /api/project", "GET /api/jobs", "GET /api/plans":
+		if r.URL.Path == "/api/project" {
+			a.mu.Lock()
+			observed := a.projects[s].observed
+			a.mu.Unlock()
+			if observed != "" && a.projectState() != observed {
+				a.load(s)
+			}
+		}
 		a.mu.Lock()
 		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s], "/api/jobs": a.jobsLocked(s),
 			"/api/plans": a.cardsLocked(s)}
