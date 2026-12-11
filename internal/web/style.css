@@ -94,6 +94,12 @@ dialog form { float: right; }
 #jobs { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--muted);
   font-variant-numeric: tabular-nums; }
 #activity summary, #applied summary { padding: 10px 0 6px; cursor: pointer; }
+#sources summary { padding: 10px 0 6px; cursor: pointer; }
+#sources-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
+#sources-list li { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px; align-items: start; }
+#sources-list span { display: block; }
+.source-pic { min-height: 63px; background: var(--bg); }
+.source-pic img { width: 100%; display: block; }
 #applied-list { margin: 4px 0 0; padding-left: 28px; display: grid; gap: 8px; }
 #applied-list span { display: block; }
 #job-status:not(:empty)::before { content: "· "; }

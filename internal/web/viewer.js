@@ -193,9 +193,30 @@ function showApplied() {
   }));
 }
 
+// V.sources lists each media key used by the project's clips, in clip order.
+V.sources = (c) => [...new Set((c?.clips || []).map((clip) => clip.media).filter(Boolean))];
+
+function showSources() {
+  const c = check(), items = V.sources(c), media = tl.project?.media || {};
+  $("sources-count").textContent = items.length ? "(" + items.length + ")" : "";
+  $("sources-list").replaceChildren(...items.map((key) => {
+    const name = media[key]?.file || key, f = sheets.get(name), li = document.createElement("li");
+    const pic = document.createElement("div");
+    pic.className = "source-pic";
+    if (f?.sheet) pic.append(Object.assign(document.createElement("img"), { src: f.sheet, alt: "Sheet of " + name }));
+    const info = document.createElement("div");
+    info.append(Object.assign(document.createElement("strong"), { textContent: name }),
+      Object.assign(document.createElement("span"), { className: "facts-line",
+        textContent: [key !== name ? key : "", length(f?.probe?.duration_s)].filter(Boolean).join(" · ") }));
+    li.append(pic, info);
+    return li;
+  }));
+}
+
 function startViewer() {
   if (globalThis.matchMedia?.("(max-width: 760px)").matches) $("applied").open = false; // a phone opens it when asked
   document.addEventListener("project", showApplied);
+  document.addEventListener("project", showSources);
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
   const video = $("viewer-video");

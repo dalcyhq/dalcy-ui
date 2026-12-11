@@ -40,6 +40,16 @@
     <p id="final" class="facts-line"><button id="final-render" type="button">Render video</button>
       <span id="final-state" role="status"></span> <a id="final-save" download hidden>Save to phone</a>
       <button type="button" data-action="open-youtube" aria-haspopup="dialog">YouTube</button></p>
+    <details id="sources" open>
+      <summary>Sources <span id="sources-count" class="facts-line"></span></summary>
+      <div id="import" class="why-scope">
+        <label>Add clips <input id="import-files" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v"
+          multiple disabled></label>
+        <p class="why note-line" role="status"></p>
+        <ul id="import-state"></ul>
+      </div>
+      <ul id="sources-list" aria-label="Sources"></ul>
+    </details>
     <details id="activity" hidden>
       <summary>Jobs <span id="job-status" class="facts-line"></span></summary>
       <ol id="jobs" aria-label="Jobs"></ol>
@@ -92,12 +102,6 @@
     <button id="new-edit" type="button">New edit</button>
     <p id="timeline-status" class="note-line" role="status"></p>
     <p class="why note-line" role="status"></p>
-    <div id="import" class="why-scope">
-      <label>Add clips <input id="import-files" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple
-        disabled></label>
-      <p class="why note-line" role="status"></p>
-      <ul id="import-state"></ul>
-    </div>
     <ul id="files"></ul>
   </dialog>
 <dialog id="youtube" class="why-scope" aria-labelledby="youtube-heading">

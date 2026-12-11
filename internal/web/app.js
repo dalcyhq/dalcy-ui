@@ -110,6 +110,7 @@ function render(listing) {
   const done = files.filter((f) => f.done).length;
   document.getElementById("status").textContent = files.length === 0 ? "No media files in this folder." :
     done === files.length ? files.length + " media files" : "Reading " + done + " of " + files.length + " files…";
+  if (typeof showSources === "function") showSources(); // viewer.js may not have loaded yet
 }
 
 async function load() {
