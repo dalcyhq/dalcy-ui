@@ -4,8 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -281,8 +279,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 func (a *App) holds(revision string) bool {
 	var b []byte
 	err := a.inRoot(func(r *os.Root) (err error) { b, err = r.ReadFile(projectFile); return err })
-	sum := sha256.Sum256(b)
-	return err == nil && hex.EncodeToString(sum[:]) == revision
+	return err == nil && projectRevision(b) == revision
 }
 
 // changed ends a final whose project changed (when says when) as failed, and checks the project again, so the page

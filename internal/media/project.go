@@ -1,8 +1,6 @@
 package media
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -16,7 +14,7 @@ import (
 )
 
 // projectFile is the project dalcy init writes and every other dalcy command reads.
-const projectFile = "edit.dalcy.yaml"
+const projectFile = sandbox.ProjectFile
 
 // Project is the edit as the page shows it. Check is `dalcy check --json` as dalcy printed it: the base timeline,
 // before cuts. Media gives each media key of the clips a file name and URL for display.
@@ -61,6 +59,10 @@ func (a *App) load(s *server.Session) {
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
 		p = a.check(s)
 	}
+	a.publishProject(s, p)
+}
+
+func (a *App) publishProject(s *server.Session, p Project) {
 	a.mu.Lock()
 	p.Rev = a.projects[s].Rev + 1
 	a.projects[s], a.sels[s] = p, nil // a new load may change the revision, so the old selection is dropped
@@ -73,16 +75,26 @@ func (a *App) check(s *server.Session) Project {
 	if err != nil {
 		return Project{State: "error", Error: err.Error()}
 	}
-	var out struct {
-		Revision string
-		Fps      float64
-		Frames   int
-		Clips    []struct{ Media string }
-	}
-	if res.ExitCode != 0 || json.Unmarshal(res.Stdout, &out) != nil || out.Revision == "" {
+	var out checkedProject
+	if !out.decode(res) {
 		return Project{State: "error", Error: diagnostic(res)}
 	}
-	p := Project{State: "ready", Check: res.Stdout, Media: map[string]Source{}, revision: out.Revision,
+	return a.project(s, out, res.Stdout)
+}
+
+type checkedProject struct {
+	Revision string
+	Fps      float64
+	Frames   int
+	Clips    []struct{ Media string }
+}
+
+func (p *checkedProject) decode(res sandbox.Result) bool {
+	return res.ExitCode == 0 && json.Unmarshal(res.Stdout, p) == nil && p.Revision != ""
+}
+
+func (a *App) project(s *server.Session, out checkedProject, check []byte) Project {
+	p := Project{State: "ready", Check: check, Media: map[string]Source{}, revision: out.Revision,
 		fps: int(math.Round(out.Fps)), frames: out.Frames}
 	files, ops := readProject(a.folder, out.Revision)
 	p.Ops = ops
@@ -120,7 +132,7 @@ func readProject(folder, revision string) (map[string]string, []map[string]any) 
 	if err != nil || yaml.Unmarshal(b, &doc) != nil {
 		return nil, nil
 	}
-	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != revision {
+	if projectRevision(b) != revision {
 		return doc.Media, nil
 	}
 	return doc.Media, doc.Ops

@@ -18,11 +18,15 @@ var agentEtc = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", 
 
 // AgentConfig names what the agent profile mounts besides the folder.
 type AgentConfig struct {
-	Home   string // the user's home folder, HOME inside the sandbox; only its .claude tree is shown
-	Claude string // the claude program as found on PATH; a link is recreated inside the sandbox
-	Bridge string // the dalcy-ui program, shown read-only so that Claude can start `dalcy-ui mcp`
-	State  string // a file dalcy-ui owns, mounted writable as ~/.claude.json in place of the user's
+	Home    string // the user's home folder, HOME inside the sandbox; only its .claude tree is shown
+	Claude  string // the claude program as found on PATH; a link is recreated inside the sandbox
+	Bridge  string // the dalcy-ui program, shown read-only so that Claude can start `dalcy-ui mcp`
+	State   string // a file dalcy-ui owns, mounted writable as ~/.claude.json in place of the user's
+	EditDir string // private directory holding the project copy and Claude's temporary sibling
 }
+
+// AgentEditDir is the mount point for each Claude run's private project copy, relative to the live folder.
+const AgentEditDir = ".dalcy/agent-edit"
 
 // SessionDir is the name of Claude's session folder for folder under ~/.claude/projects.
 func SessionDir(folder string) string {
@@ -35,8 +39,8 @@ func SessionDir(folder string) string {
 }
 
 // AgentCommand checks the agent profile's mount sources and returns the command that runs cfg.Claude with args inside
-// it, with the folder read-only as working directory. The profile shows Claude's program, ~/.claude read-only, its
-// token file and this folder's session folder writable, and has the host network. The caller sets the command's
+// it. The profile mounts the project folder and ~/.claude read-only and allows writes to the private edit directory,
+// token file and this folder's session folder. It uses the host network. The caller sets the command's
 // standard streams, starts it, and calls release once it has started or failed to. It returns a *RefusedError when a
 // mount source is a symlink, not the expected kind, or another user's.
 func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder string, args ...string) (*exec.Cmd,
@@ -60,6 +64,22 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	root, err := openDir(folder)
 	if err := bind("--ro-bind", folder, root, err); err != nil {
 		return nil, release, err
+	}
+	if cfg.EditDir != "" {
+		work, err := openChild(root, ".dalcy", true, true)
+		if err != nil {
+			return nil, release, err
+		}
+		point, err := openChild(work, filepath.Base(AgentEditDir), true, true)
+		_ = work.Close()
+		if err != nil {
+			return nil, release, err
+		}
+		_ = point.Close()
+		edit, err := openDir(cfg.EditDir)
+		if err := bind("--bind", filepath.Join(folder, AgentEditDir), edit, err); err != nil {
+			return nil, release, err
+		}
 	}
 	prog, err := filepath.EvalSymlinks(cfg.Claude)
 	if err != nil {

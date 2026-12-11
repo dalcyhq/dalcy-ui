@@ -183,6 +183,12 @@ function previewLive() {
 
 function showApplied() {
   const c = check(), items = c ? V.applied(c, tl.project.ops) : [];
+  for (const clip of c?.clips || []) {
+    if (!clip.transition) continue;
+    const name = clip.transition[0].toUpperCase() + clip.transition.slice(1);
+    items.push({ title: name + " into " + (clip.id || clip.path),
+      detail: clip.transition_frames + " frames at " + T.timecode(clip.start_frame, c.fps) });
+  }
   $("applied-count").textContent = items.length ? "(" + items.length + ")" : "";
   $("applied-empty").hidden = items.length > 0;
   $("applied-list").replaceChildren(...items.map(({ title, detail }) => {
