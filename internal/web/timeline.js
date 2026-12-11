@@ -186,6 +186,14 @@ function showProject(p) {
   const error = p.state === "error" ? "dalcy check failed: " + p.error : "";
   $("project-error").textContent = error;
   $("timeline-status").textContent = p.state === "none" ? "This folder has no project yet." : error;
+  const sources = $("sources"), importer = $("import");
+  if (sources) {
+    const target = p.state === "none" ? $("media") : sources;
+    if (importer.parentElement !== target) {
+      const before = p.state === "none" ? $("new-edit") : $("sources-list");
+      target.insertBefore(importer, before);
+    }
+  }
   document.dispatchEvent(new CustomEvent("project", { detail: p }));
   controls();
 }
