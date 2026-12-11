@@ -3,12 +3,48 @@
 // Chat state is streamed by revision. The optional point is a program time from the shown preview.
 const dw = { st: null, missing: false, point: null, cards: [], confirm: false, clearing: null, switching: null };
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
+const busy = { since: 0, output: 0, signature: "", sending: false, sendRev: 0, connected: true };
+
+function busyTime(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+function showBusy() {
+  const row = $("drawer-busy");
+  if (!row) return;
+  const working = !tl.ended && (dw.st?.status === "working" || busy.sending);
+  row.hidden = !working;
+  if (!working) return;
+  const now = Date.now(), agent = dw.st?.agent || "Claude";
+  let text = agent + " is working… " + busyTime(now - busy.since);
+  if (!busy.connected) text = "Connection lost. Reconnecting; use Restart " + agent + " if needed.";
+  else if (now - busy.output >= 15000) text = "Still working, no output for " + busyTime(now - busy.output);
+  row.textContent = text;
+}
+
+function updateBusy(st) {
+  const now = Date.now();
+  if (busy.sending && st.status !== "working" && st.rev > busy.sendRev) busy.sending = false;
+  if (st.status === "working") {
+    if (!busy.since) busy.since = busy.output = now;
+    const lastTurn = st.messages.map((m) => m.role).lastIndexOf("user");
+    const signature = JSON.stringify(st.messages.slice(lastTurn + 1).filter((m) => m.role === "assistant" || m.role === "tool"));
+    if (busy.signature && signature !== busy.signature) busy.output = now;
+    busy.signature = signature;
+    busy.sending = false;
+  } else if (!busy.sending) {
+    busy.since = busy.output = 0;
+    busy.signature = "";
+  }
+  showBusy();
+}
 
 const chatStatus = {
   idle: "Ask Claude about this folder.",
   working: "Claude is answering…",
   ready: "Claude is waiting for your next message.",
-  stopped: "Claude is stopped. The next message starts it again and resumes the conversation.",
+  stopped: "Claude stopped. Send a message to start it again.",
   lost: "The saved conversation could not be continued. Start a New conversation to go on.",
 };
 
@@ -17,6 +53,17 @@ function tag(name, cls, text) {
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+}
+
+function toolStep(text) {
+  const name = text.split(/\s/)[0];
+  if (/(^|__)preview$/.test(name)) return "Rendering preview…";
+  if (/propose_plan/.test(name)) return "Preparing a preview…";
+  if (/tighten/.test(name)) return "Finding pauses…";
+  if (/get_selection/.test(name)) return "Checking the selection…";
+  if (/^(Edit|Write)$/.test(name)) return "Editing the project…";
+  if (/^(Read|Glob|Grep)$/.test(name)) return "Reading the project…";
+  return "Using " + name + "…";
 }
 
 function selected() {
@@ -54,6 +101,7 @@ function showChat(st) {
     dw.clearing = null;
   }
   dw.st = st;
+  updateBusy(st);
   const agent = st.agent || "Claude";
   if (dw.switching?.target === agent) dw.switching = null;
   $("drawer-heading").textContent = agent;
@@ -64,12 +112,15 @@ function showChat(st) {
   $("restart").textContent = "Restart " + agent;
   $("drawer-text").setAttribute("aria-label", "Message " + agent);
   $("drawer-text").placeholder = "Tell " + agent + " what to change";
-  $("drawer-status").textContent = (chatStatus[st.lost ? "lost" : st.status] || st.status).replace("Claude", agent);
+  const stoppedNotice = st.status === "stopped" && st.messages.at(-1)?.role === "notice" ? st.messages.at(-1) : null;
+  $("drawer-status").textContent = st.status === "working" ? "" : stoppedNotice && !st.lost ?
+    stoppedNotice.text + " Send a message to start it again." :
+    (chatStatus[st.lost ? "lost" : st.status] || st.status).replace("Claude", agent);
   $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by " + agent + " but not shown here." : "";
-  $("drawer-log").replaceChildren(...st.messages.map((m) => {
+  $("drawer-log").replaceChildren(...st.messages.filter((m) => m !== stoppedNotice || st.lost).map((m) => {
     const li = tag("li", "msg " + m.role + (m.partial ? " partial" : ""));
     if (m.chips) li.append(tag("span", "turn-chips", m.chips.join(" · ")));
-    li.append(m.text);
+    li.append(m.role === "tool" ? toolStep(m.text) : m.text);
     return li;
   }));
   dw.cards = [];
@@ -143,9 +194,14 @@ async function switchChatAgent(target) {
 async function sendChat(text, field) {
   move("send");
   if (tl.link !== "sending") return; // never two sends at once
+  busy.sending = true;
+  busy.sendRev = dw.st?.rev || 0;
+  busy.since = busy.output = Date.now();
+  busy.signature = "";
+  showBusy();
   const sel = selected();
   const body = { text, revision: sel.revision, chips: sel.chips, seq: ids.next(), agent: dw.st?.agent || "Claude" };
-  let [end, sent] = ["dalcy-ui did not take the message; send it again.", false];
+  let [end, sent, accepted] = ["dalcy-ui did not take the message; send it again.", false, false];
   try {
     for (let i = 0; i < 3 && !tl.stale; i++) {
       if (i) await new Promise((wake) => setTimeout(wake, WAIT_MS / 20 * i));
@@ -156,6 +212,7 @@ async function sendChat(text, field) {
         });
         if (!r.ok && !answer) continue; // refused: the page sets itself up again
         [end, sent, field.value] = [answer, true, r.ok ? "" : field.value];
+        accepted = r.ok;
         if (r.ok) dw.point = null;
         return;
       } catch (err) {
@@ -163,6 +220,7 @@ async function sendChat(text, field) {
       }
     }
   } finally {
+    if (!accepted) { busy.sending = false; if (dw.st) updateBusy(dw.st); else showBusy(); }
     move(sent ? "sent" : "sendFailed");
     note(tl.stale ? "" : end);
     showDrawerChips();
@@ -216,6 +274,14 @@ function keyboardInset() {
 }
 
 function startDrawer() {
+  const row = tag("div", "busy");
+  row.id = "drawer-busy";
+  row.hidden = true;
+  $("drawer-log").after(row);
+  setInterval(showBusy, 1000);
+  events.addEventListener("open", () => { busy.connected = true; showBusy(); });
+  events.addEventListener("ended", showBusy);
+  events.addEventListener("error", () => { busy.connected = false; showBusy(); });
   window.visualViewport?.addEventListener("resize", keyboardInset);
   document.addEventListener("project", () => {
     if (dw.point && dw.point.revision !== check()?.revision) {
