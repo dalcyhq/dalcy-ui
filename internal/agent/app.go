@@ -176,7 +176,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	case "POST /api/chat/agent":
 		code, msg = a.switchAgent(body.Target)
 	case "POST /api/chat/new":
-		code, msg = c.clear(body.Agent, body.Confirm)
+		code, msg = c.clear(w, body.Agent, body.Confirm)
 	case "POST /api/chat/answer":
 		code, msg = c.answer(body.ID, body.Allow)
 	case "POST /api/chat/restart":

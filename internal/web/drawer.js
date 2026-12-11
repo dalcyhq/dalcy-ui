@@ -1,7 +1,7 @@
 "use strict";
 
 // Chat state is streamed by revision. The optional point is a program time from the shown preview.
-const dw = { st: null, missing: false, point: null, cards: [], confirm: false, switching: null };
+const dw = { st: null, missing: false, point: null, cards: [], confirm: false, clearing: null, switching: null };
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 
 const chatStatus = {
@@ -49,7 +49,10 @@ function showChat(st) {
   // does not scroll counts as at the end and does not move.
   const follow = [$("drawer-log"), $("drawer"), $("workspace"), document.scrollingElement]
     .filter((e) => e && e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
-  if (dw.st?.agent !== st.agent) dw.confirm = false;
+  if (dw.st?.agent !== st.agent || st.status !== "working") {
+    dw.confirm = false;
+    dw.clearing = null;
+  }
   dw.st = st;
   const agent = st.agent || "Claude";
   if (dw.switching?.target === agent) dw.switching = null;
@@ -63,7 +66,6 @@ function showChat(st) {
   $("drawer-text").placeholder = "Tell " + agent + " what to change";
   $("drawer-status").textContent = (chatStatus[st.lost ? "lost" : st.status] || st.status).replace("Claude", agent);
   $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by " + agent + " but not shown here." : "";
-  if (st.status !== "working") dw.confirm = false;
   $("drawer-log").replaceChildren(...st.messages.map((m) => {
     const li = tag("li", "msg " + m.role + (m.partial ? " partial" : ""));
     if (m.chips) li.append(tag("span", "turn-chips", m.chips.join(" · ")));
@@ -97,12 +99,15 @@ async function loadChat(signal) {
 }
 
 // chatWrite runs write, a write of the drawer, and shows dalcy-ui's refusal, if any.
-async function chatWrite(write) {
+async function chatWrite(write, current = () => true) {
   try {
     const r = await write();
-    if (!refused(r) && !r.ok) note(await r.text());
+    if (current() && !refused(r) && !r.ok) {
+      const reason = await r.text();
+      if (current()) note(reason);
+    }
   } catch (err) {
-    note(err.message);
+    if (current()) note(err.message);
   }
 }
 
@@ -169,12 +174,17 @@ async function sendChat(text, field) {
 function newConversation(confirmed) {
   dw.confirm = !confirmed && dw.st.status === "working";
   controls();
-  if (!dw.confirm) chatWrite(async () => {
-    const r = await post("/api/chat/new", { agent: dw.st?.agent || "Claude", confirm: confirmed });
-    dw.confirm = r.status === 409;
-    controls();
+  if (dw.confirm) return;
+  const agent = dw.st.agent || "Claude", pending = dw.clearing = {};
+  const current = () => dw.clearing === pending;
+  chatWrite(async () => {
+    const r = await post("/api/chat/new", { agent, confirm: confirmed });
+    if (current()) {
+      dw.confirm = r.status === 409 && r.headers.get("X-Dalcy-Confirm-Agent") === agent;
+      controls();
+    }
     return r;
-  });
+  }, current);
 }
 
 function sendFrom(field) {

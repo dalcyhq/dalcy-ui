@@ -153,7 +153,7 @@ func (c *conv) trim() {
 // clear starts a new conversation, the only way to drop the Claude session: the saved file goes first, then Claude
 // stops and the messages go. While Claude answers, it clears only when the page confirmed. It returns the HTTP status
 // for the page and, when it refused, the reason.
-func (c *conv) clear(agent string, confirmed bool) (int, string) {
+func (c *conv) clear(w http.ResponseWriter, agent string, confirmed bool) (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
@@ -162,6 +162,7 @@ func (c *conv) clear(agent string, confirmed bool) (int, string) {
 	case c.staleAgent(agent):
 		return http.StatusConflict, "The chat agent changed."
 	case c.st.Status == "working" && !confirmed:
+		w.Header().Set("X-Dalcy-Confirm-Agent", c.st.Agent)
 		return http.StatusConflict, c.st.Agent + " is answering; click New conversation again to stop the reply and clear"
 	}
 	if err := c.unsave(); err != nil {
