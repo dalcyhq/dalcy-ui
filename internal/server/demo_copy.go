@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func demoWrite(path string) bool {
@@ -27,15 +29,26 @@ func (in *instance) serveCopyDemo(w http.ResponseWriter) {
 		http.Error(w, "The active project is not the demo.", http.StatusConflict)
 		return
 	}
-	if in.project.Busy() {
-		http.Error(w, "Wait for the current job or agent turn to finish.", http.StatusConflict)
-		return
-	}
 	state, err := in.listProjects()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	stage := filepath.Join(in.projectsRoot, ".demo-copy-"+randHex(16))
+	if err := os.Mkdir(stage, 0700); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := copyDemo(filepath.Join(in.projectsRoot, in.startup), stage); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	stageRoot, err := os.OpenRoot(stage)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = stageRoot.Close() }()
 	var id, name, folder string
 	for n := 1; ; n++ {
 		id, name = "demo-copy", "Demo copy"
@@ -49,8 +62,12 @@ func (in *instance) serveCopyDemo(w http.ResponseWriter) {
 		if used {
 			continue
 		}
+		if err := writeProjectName(stageRoot, name); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		folder = filepath.Join(in.projectsRoot, id)
-		err := os.Mkdir(folder, 0700)
+		err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, folder, unix.RENAME_NOREPLACE)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -60,23 +77,16 @@ func (in *instance) serveCopyDemo(w http.ResponseWriter) {
 		}
 		break
 	}
-	if err := copyDemo(filepath.Join(in.projectsRoot, in.startup), folder); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 	root, err := in.openProject(id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err = writeProjectName(root, name); err != nil {
-		_ = root.Close()
+		_ = os.Rename(folder, stage)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	app, err := in.build(folder)
 	if err != nil {
 		_ = root.Close()
+		_ = os.Rename(folder, stage)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

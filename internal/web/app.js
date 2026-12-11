@@ -216,9 +216,19 @@ const projectSelect = document.getElementById("project-select");
 let demoCopyWait = null;
 async function ensureDemoCopy() {
   if (demoCopyWait) return demoCopyWait;
-  if (!projectPicker.demo) return;
   demoCopyWait = (async () => {
     const token = tl.csrf && tl.token ? tl.token : await renew();
+    if (!tl.projectVersion) return;
+    const catalog = await fetch("/api/projects", { cache: "no-store" });
+    if (!catalog.ok) throw new Error("dalcy-ui could not list projects.");
+    const state = await catalog.json();
+    if (state.version !== tl.projectVersion) {
+      projectVersionChanged();
+      throw new Error("The active project changed.");
+    }
+    projectPicker.active = state.active;
+    projectPicker.demo = !!state.projects.find((p) => p.id === state.active)?.demo;
+    if (!projectPicker.demo) return;
     events.close();
     let copied = false;
     try {
@@ -231,7 +241,9 @@ async function ensureDemoCopy() {
       projectPicker.version = tl.projectVersion = version;
       projectPicker.demo = false;
       tl.csrf = ""; tl.token = 0; tl.tokenWait = null; tl.project = null; tl.rev = 0;
-      rev = 0; dw.st = null; vw.jobsRev = 0; pl.rev = -1;
+      rev = 0; dw.st = null; pl.rev = -1;
+      Object.assign(vw, { jobs: [], jobsRev: 0, revision: "", preview: null, shown: null, previous: null,
+        final: null, render: null, err: "", finalErr: "" });
       await loadProjects();
       for (let i = 0; i < 100 && !tl.project; i++) {
         await loadProject();
