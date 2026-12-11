@@ -41,6 +41,7 @@ func main() {
 	noOpen := flag.Bool("no-open", false, "print the URL and do not open a browser")
 	demo := flag.Bool("demo", false, "treat the startup project as a demo")
 	provider := flag.String("agent", "claude", "chat agent: claude or codex")
+	models := flag.String("whisper-models", "", "directory containing whisper models for tightening")
 	var listen server.Listen
 	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
 	addHost := func(s string) error { listen.AllowHosts = append(listen.AllowHosts, s); return nil }
@@ -55,7 +56,7 @@ func main() {
 	flag.Func("tailscale-user", "sign in this Tailscale `login` from tailscale serve without the token; repeatable", addUser)
 	youtubeClient := flag.String("youtube-client", "", "sign in to YouTube with the Web client in this JSON `file`")
 	const usage = "usage: dalcy-ui [--demo] [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
-		"[--youtube-client file] [--agent claude|codex] <folder>"
+		"[--youtube-client file] [--agent claude|codex] [--whisper-models dir] <folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() != 1 || (*provider != "claude" && *provider != "codex") {
@@ -68,13 +69,14 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider, *demo); err != nil {
+	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider, *demo, *models); err != nil {
 		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient, provider string, demo bool) error {
+func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient, provider string, demo bool,
+	models string) error {
 	tools, problems, warnings := preflight.Find(ctx)
 	if provider == "claude" {
 		for _, w := range warnings {
@@ -91,7 +93,14 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	if err != nil {
 		return err
 	}
-	launcher, err := sandbox.New(sandbox.Config{Bwrap: tools.Bwrap, Dalcy: tools.Dalcy, FFmpeg: tools.FFmpeg})
+	if models != "" {
+		models, err = folderPath(models)
+		if err != nil {
+			return err
+		}
+	}
+	launcher, err := sandbox.New(sandbox.Config{Bwrap: tools.Bwrap, Dalcy: tools.Dalcy, FFmpeg: tools.FFmpeg,
+		WhisperModels: models})
 	if err != nil {
 		return err
 	}

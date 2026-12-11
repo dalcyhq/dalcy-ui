@@ -36,19 +36,21 @@ var etcEntries = []string{"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.con
 
 // Config names the programs the launcher uses.
 type Config struct {
-	Bwrap  string // the bubblewrap program
-	Dalcy  string // the dalcy program
-	FFmpeg string // the ffmpeg program; ffprobe beside it is mounted too when it exists
+	Bwrap         string // the bubblewrap program
+	Dalcy         string // the dalcy program
+	FFmpeg        string // the ffmpeg program; ffprobe beside it is mounted too when it exists
+	WhisperModels string // optional directory mounted read-only for transcription
 }
 
 // Launcher runs dalcy commands in a profile. It holds only resolved program paths and may be shared by goroutines.
 type Launcher struct {
-	bwrap, dalcy, ffmpeg, ffprobe string
+	bwrap, dalcy, ffmpeg, ffprobe, whisperModels string
 }
 
 // sandboxHome is HOME inside the sandbox: an empty read-only directory at a path of its own, so a folder anywhere on
 // the host (the user's home included) keeps its own mount.
 const sandboxHome = "/run/dalcy-ui-home"
+const whisperModelsPath = "/run/dalcy-ui-models"
 
 // ProjectFile is the default project filename used by dalcy.
 const ProjectFile = "edit.dalcy.yaml"
@@ -76,7 +78,32 @@ func New(cfg Config) (*Launcher, error) {
 	if probe := filepath.Join(filepath.Dir(l.ffmpeg), "ffprobe"); fileExists(probe) {
 		l.ffprobe = probe
 	}
+	if cfg.WhisperModels != "" {
+		dir, err := openDir(cfg.WhisperModels)
+		if err != nil {
+			return nil, fmt.Errorf("whisper models: %w", err)
+		}
+		_ = dir.Close()
+		l.whisperModels = cfg.WhisperModels
+	}
 	return l, nil
+}
+
+// WhisperModel returns the model visible inside the dalcy sandbox for a language.
+func (l *Launcher) WhisperModel(language string) (string, error) {
+	if l.whisperModels == "" {
+		return "", nil
+	}
+	names := []string{"ggml-large-v3-turbo-q5_0.bin", "ggml-small.bin", "ggml-base.bin"}
+	if language == "en" {
+		names = []string{"ggml-base.en.bin"}
+	}
+	for _, name := range names {
+		if st, err := os.Lstat(filepath.Join(l.whisperModels, name)); err == nil && st.Mode().IsRegular() {
+			return filepath.Join(whisperModelsPath, name), nil
+		}
+	}
+	return "", fmt.Errorf("no whisper model for language %q in %s", language, l.whisperModels)
 }
 
 func fileExists(p string) bool {
@@ -107,6 +134,7 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 	}
 	defer func() { _ = root.Close() }()
 	files := []*os.File{root}
+	points := []string{folder}
 	mounts := []string{}
 	switch p {
 	case DalcyRead:
@@ -116,9 +144,11 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 		}
 		defer func() { _ = work.Close() }()
 		files = append(files, work)
+		points = append(points, filepath.Join(folder, ".dalcy"))
 		mounts = append(mounts, "--ro-bind", fdPath(0), folder, "--bind", fdPath(1), filepath.Join(folder, ".dalcy"))
 		if into != nil {
 			files = append(files, into)
+			points = append(points, filepath.Join(folder, out))
 			kind := "--bind"
 			if out == ProjectFile {
 				kind = "--ro-bind"
@@ -130,7 +160,20 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 	default:
 		return Result{}, errors.New("sandbox: unknown profile")
 	}
-	checks, err := identities(files, folder, filepath.Join(folder, ".dalcy"), filepath.Join(folder, out))
+	if l.whisperModels != "" {
+		if err := Outside(l.whisperModels, []string{folder}); err != nil {
+			return Result{}, err
+		}
+		models, err := openDir(l.whisperModels)
+		if err != nil {
+			return Result{}, err
+		}
+		defer func() { _ = models.Close() }()
+		files = append(files, models)
+		points = append(points, whisperModelsPath)
+		mounts = append(mounts, "--ro-bind", fdPath(len(files)-1), whisperModelsPath)
+	}
+	checks, err := identities(files, points...)
 	if err != nil {
 		return Result{}, err
 	}

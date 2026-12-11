@@ -24,13 +24,14 @@ import (
 
 // allowedTools is exactly the tool list the launch must give Claude. Any other list means the installed Claude changed,
 // and the session stops.
-var allowedTools = []string{"Edit", "Glob", "Grep", "Read", "Write", "mcp__dalcy__get_selection", "mcp__dalcy__propose_plan"}
+var allowedTools = []string{"Edit", "Glob", "Grep", "Read", "Write", "mcp__dalcy__get_selection", "mcp__dalcy__propose_plan", "mcp__dalcy__tighten"}
 
 const instruction = "You run inside dalcy-ui, a video editor, in the user's read-only project folder. " +
 	"Call get_selection for the active project revision. Use any program time attached to the user's message. " +
 	"To edit the project directly, read and edit %s using the project guide. " +
 	"dalcy-ui checks and publishes that file at the end of your turn. " +
-	"Use propose_plan with dalcy ops at the active revision when the user wants to preview and apply a plan."
+	"Use propose_plan with dalcy ops at the active revision when the user wants to preview and apply a plan. " +
+	"Use tighten for filler words or long pauses in a clip; report when it only removes silence."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
@@ -269,7 +270,8 @@ func (c *conv) start() error {
 func (c *conv) prompt(edit bool) string {
 	text := "You run inside dalcy-ui, a video editor, in the user's read-only project folder. " +
 		"Call get_selection for the active project revision. Use any program time attached to the user's message. " +
-		"Use propose_plan with dalcy ops at the active revision to prepare an edit for the user to review."
+		"Use propose_plan with dalcy ops at the active revision to prepare an edit for the user to review. " +
+		"Use tighten for filler words or long pauses in a clip; report when it only removes silence."
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
 	}
@@ -502,7 +504,7 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 		}
 		r.edited = true
 		r.respond(id, true, input, "")
-	case "mcp__dalcy__propose_plan":
+	case "mcp__dalcy__propose_plan", "mcp__dalcy__tighten":
 		c.st.Requests = append(c.st.Requests, &Request{ID: rand.Text(), Tool: tool, Input: input, State: "pending",
 			run: r, ctrl: id})
 	default:

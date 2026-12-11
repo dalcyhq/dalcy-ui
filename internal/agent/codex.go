@@ -9,13 +9,13 @@ import (
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 )
 
-func (c *conv) approveCodexPlan(ctx context.Context, input json.RawMessage) bool {
+func (c *conv) approveCodexPlan(ctx context.Context, tool string, input json.RawMessage) bool {
 	c.mu.Lock()
 	if c.ended || c.run == nil || c.st.Status != "working" {
 		c.mu.Unlock()
 		return false
 	}
-	q := &Request{ID: rand.Text(), Tool: "mcp__dalcy__propose_plan", Input: input, State: "pending",
+	q := &Request{ID: rand.Text(), Tool: "mcp__dalcy__" + tool, Input: input, State: "pending",
 		run: c.run, decision: make(chan bool, 1)}
 	c.st.Requests = append(c.st.Requests, q)
 	c.publish()

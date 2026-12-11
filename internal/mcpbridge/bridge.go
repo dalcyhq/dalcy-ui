@@ -18,7 +18,11 @@ var tools = json.RawMessage(`[{"name": "get_selection", "description": "Return w
 	`"description": "Propose any dalcy ops at the selection's revision; see the dalcy project guide for ops and ` +
 	`effects. Times like 84f or 3.5s are program times at each step. dalcy-ui runs dalcy edit plan and shows the plan as a card; only the user ` +
 	`applies it.", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
-	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}}}}]`)
+	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}}}}, ` +
+	`{"name":"tighten", "description":"Find filler words and long silences in one clip and propose cuts for review. ` +
+	`Use the clip ID and project revision from get_selection. Tell the user if the result says silence-only.", ` +
+	`"inputSchema":{"type":"object", "required":["revision","clip","language"], "properties":{` +
+	`"revision":{"type":"string"},"clip":{"type":"string"},"language":{"type":"string"}}}}]`)
 
 // request is a JSON-RPC request; encoding/json matches the lower-case keys to these names.
 type request struct {
