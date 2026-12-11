@@ -45,6 +45,10 @@ func (c *conv) agentEndpoint() (string, string) {
 	return c.s.AgentEndpointFor(c.st.Agent)
 }
 
+func (c *conv) staleAgent(name string) bool {
+	return name != c.st.Agent && (name != "" || c.app.cfg.Unavailable != nil)
+}
+
 func (a *App) savedAgent() string {
 	if a.cfg.StateDir == "" || a.Outside(a.cfg.StateDir) != nil {
 		return ""

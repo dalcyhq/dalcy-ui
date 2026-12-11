@@ -49,6 +49,7 @@ function showChat(st) {
   // does not scroll counts as at the end and does not move.
   const follow = [$("drawer-log"), $("drawer"), $("workspace"), document.scrollingElement]
     .filter((e) => e && e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
+  if (dw.st?.agent !== st.agent) dw.confirm = false;
   dw.st = st;
   const agent = st.agent || "Claude";
   if (dw.switching?.target === agent) dw.switching = null;
@@ -169,7 +170,7 @@ function newConversation(confirmed) {
   dw.confirm = !confirmed && dw.st.status === "working";
   controls();
   if (!dw.confirm) chatWrite(async () => {
-    const r = await post("/api/chat/new", { confirm: confirmed });
+    const r = await post("/api/chat/new", { agent: dw.st?.agent || "Claude", confirm: confirmed });
     dw.confirm = r.status === 409;
     controls();
     return r;

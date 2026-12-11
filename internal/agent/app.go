@@ -176,13 +176,17 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	case "POST /api/chat/agent":
 		code, msg = a.switchAgent(body.Target)
 	case "POST /api/chat/new":
-		code, msg = c.clear(body.Confirm)
+		code, msg = c.clear(body.Agent, body.Confirm)
 	case "POST /api/chat/answer":
 		code, msg = c.answer(body.ID, body.Allow)
 	case "POST /api/chat/restart":
 		c.mu.Lock()
-		c.stop(c.st.Agent + " was restarted; the next message resumes the conversation")
-		c.publish()
+		if c.staleAgent(body.Agent) {
+			code, msg = http.StatusConflict, "The chat agent changed."
+		} else {
+			c.stop(c.st.Agent + " was restarted; the next message resumes the conversation")
+			c.publish()
+		}
 		c.mu.Unlock()
 	default:
 		a.next.ServeSession(w, r, s)

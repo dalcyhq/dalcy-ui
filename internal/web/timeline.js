@@ -132,7 +132,7 @@ const ACTIONS = [
   { name: "bar slash", keys: ["/"], run: () => focusComposer() },
   { name: "agent-claude", run: () => switchChatAgent("Claude") },
   { name: "agent-codex", run: () => switchChatAgent("Codex") },
-  { name: "restart", run: () => chatWrite(() => post("/api/chat/restart", {})) },
+  { name: "restart", run: () => chatWrite(() => post("/api/chat/restart", { agent: dw.st?.agent || "Claude" })) },
   { name: "new-conversation", run: () => newConversation(dw.confirm) },
   { name: "answer", run: (b) =>
     chatWrite(() => post("/api/chat/answer", { id: b.dataset.id, allow: b.dataset.allow === "true" })) },
