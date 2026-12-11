@@ -183,11 +183,48 @@ func compareOps(old, next *yaml.Node, changes *[]string) {
 	if next != nil && next.Kind == yaml.SequenceNode {
 		newer = next.Content
 	}
-	for i, op := range old.Content {
-		if i >= len(newer) {
-			*changes = append(*changes, describeChange(fmt.Sprintf("operation %d", i+1), op, nil))
-		} else if !sameNode(op, newer[i]) {
-			*changes = append(*changes, describeChange(fmt.Sprintf("operation %d", i+1), op, newer[i]))
+	previous := old.Content
+	// A bounded table avoids quadratic memory for unusually large operation lists.
+	if len(previous) > 0 && len(newer) > 1000000/len(previous) {
+		compareOpRange(previous, newer, 0, changes)
+		return
+	}
+	dp := make([][]int, len(previous)+1)
+	for i := range dp {
+		dp[i] = make([]int, len(newer)+1)
+	}
+	for i := len(previous) - 1; i >= 0; i-- {
+		for j := len(newer) - 1; j >= 0; j-- {
+			if sameNode(previous[i], newer[j]) {
+				dp[i][j] = 1 + dp[i+1][j+1]
+			} else {
+				dp[i][j] = max(dp[i+1][j], dp[i][j+1])
+			}
+		}
+	}
+	oldStart, newStart, i, j := 0, 0, 0, 0
+	for i < len(previous) && j < len(newer) {
+		if sameNode(previous[i], newer[j]) {
+			compareOpRange(previous[oldStart:i], newer[newStart:j], oldStart, changes)
+			i++
+			j++
+			oldStart, newStart = i, j
+		} else if dp[i+1][j] >= dp[i][j+1] {
+			i++
+		} else {
+			j++
+		}
+	}
+	compareOpRange(previous[oldStart:], newer[newStart:], oldStart, changes)
+}
+
+func compareOpRange(old, next []*yaml.Node, offset int, changes *[]string) {
+	for i, op := range old {
+		path := fmt.Sprintf("operation %d", offset+i+1)
+		if i >= len(next) {
+			*changes = append(*changes, describeChange(path, op, nil))
+		} else if !sameNode(op, next[i]) {
+			*changes = append(*changes, describeChange(path, op, next[i]))
 		}
 	}
 }
