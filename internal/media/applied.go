@@ -255,6 +255,21 @@ func sameNode(a, b *yaml.Node) bool {
 	if a.Kind != b.Kind || a.Tag != b.Tag || a.Value != b.Value || len(a.Content) != len(b.Content) {
 		return false
 	}
+	if a.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(a.Content); i += 2 {
+			found := false
+			for j := 0; j+1 < len(b.Content); j += 2 {
+				if sameNode(a.Content[i], b.Content[j]) && sameNode(a.Content[i+1], b.Content[j+1]) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
 	for i := range a.Content {
 		if !sameNode(a.Content[i], b.Content[i]) {
 			return false
