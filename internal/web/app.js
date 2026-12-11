@@ -209,7 +209,90 @@ async function youTubeSignIn() {
   else if (!r || !r.ok) $("youtube-state").textContent = "dalcy-ui did not start the sign-in; try again.";
 }
 
+const picker = { version: "", active: "", asked: 0, busy: false, navigating: false };
+const projectSelect = document.getElementById("project-select");
+
+function reloadProject(created = false) {
+  if (picker.navigating) return;
+  picker.navigating = true;
+  events.close();
+  location.replace(created ? "/?new-project=1" : "/");
+}
+
+function currentProject(version) {
+  if (picker.navigating) return false;
+  if (version && picker.version && version !== picker.version) {
+    reloadProject();
+    return false;
+  }
+  picker.version ||= version || "";
+  return true;
+}
+
+async function loadProjects() {
+  const asked = ++picker.asked;
+  try {
+    const r = await fetch("/api/projects", { cache: "no-store" });
+    if (!r.ok) throw new Error("dalcy-ui could not list projects.");
+    const state = await r.json();
+    if (asked !== picker.asked || !currentProject(state.version)) return;
+    picker.active = state.active;
+    projectSelect.replaceChildren(...state.projects.map(({ id, name }) =>
+      Object.assign(el("option", "", name), { value: id })));
+    projectSelect.value = picker.active;
+    document.getElementById("project-picker").hidden = false;
+    if (typeof controls === "function") controls();
+  } catch (err) {
+    if (asked === picker.asked) document.getElementById("project-status").textContent = err.message;
+  }
+}
+
+async function changeProject(send, action) {
+  picker.busy = true;
+  controls();
+  const status = document.getElementById("project-status");
+  status.textContent = "";
+  try {
+    const r = await send();
+    if (!currentProject(r.headers.get("X-Dalcy-Project"))) return;
+    if (!r.ok) throw new Error((await r.text()).trim());
+    if (action === "rename") await loadProjects();
+    else reloadProject(action === "create");
+  } catch (err) {
+    status.textContent = err.message;
+  } finally {
+    picker.busy = false;
+    projectSelect.value = picker.active;
+    controls();
+  }
+}
+
+projectSelect.addEventListener("change", () => {
+  const id = projectSelect.value;
+  if (id !== picker.active) changeProject(() => post("/api/projects/switch", { id }), "switch");
+});
+
+function createProject() {
+  const now = new Date();
+  const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const name = prompt("New project name", today);
+  if (name !== null) changeProject(() => post("/api/projects/create", { name }), "create");
+}
+
+function renameProject() {
+  const id = picker.active;
+  const name = prompt("Rename project", projectSelect.selectedOptions[0]?.textContent || "");
+  if (name !== null) changeProject(() => post("/api/projects/rename", { id, name }), "rename");
+}
+
 const events = new EventSource("/api/events?page=media");
+events.addEventListener("project-open", (e) => { if (currentProject(JSON.parse(e.data))) loadProjects(); });
+events.addEventListener("project-changed", (e) => reloadProject(JSON.parse(e.data)));
+events.addEventListener("projects", loadProjects);
+if (new URLSearchParams(globalThis.location?.search).get("new-project") === "1") {
+  history.replaceState(null, "", "/");
+  document.getElementById("media").showModal();
+}
 events.addEventListener("media", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
 events.addEventListener("open", loadYouTube);
