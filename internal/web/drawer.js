@@ -13,7 +13,7 @@ function busyTime(ms) {
 function showBusy() {
   const row = $("drawer-busy");
   if (!row) return;
-  const working = dw.st?.status === "working" || busy.sending;
+  const working = !tl.ended && (dw.st?.status === "working" || busy.sending);
   row.hidden = !working;
   if (!working) return;
   const now = Date.now(), agent = dw.st?.agent || "Claude";
@@ -57,6 +57,7 @@ function tag(name, cls, text) {
 
 function toolStep(text) {
   const name = text.split(/\s/)[0];
+  if (/(^|__)preview$/.test(name)) return "Rendering preview…";
   if (/propose_plan/.test(name)) return "Preparing a preview…";
   if (/tighten/.test(name)) return "Finding pauses…";
   if (/get_selection/.test(name)) return "Checking the selection…";
@@ -111,10 +112,12 @@ function showChat(st) {
   $("restart").textContent = "Restart " + agent;
   $("drawer-text").setAttribute("aria-label", "Message " + agent);
   $("drawer-text").placeholder = "Tell " + agent + " what to change";
-  $("drawer-status").textContent = st.status === "working" ? "" :
+  const stoppedNotice = st.status === "stopped" && st.messages.at(-1)?.role === "notice" ? st.messages.at(-1) : null;
+  $("drawer-status").textContent = st.status === "working" ? "" : stoppedNotice && !st.lost ?
+    stoppedNotice.text + " Send a message to start it again." :
     (chatStatus[st.lost ? "lost" : st.status] || st.status).replace("Claude", agent);
   $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by " + agent + " but not shown here." : "";
-  $("drawer-log").replaceChildren(...st.messages.map((m) => {
+  $("drawer-log").replaceChildren(...st.messages.filter((m) => m !== stoppedNotice || st.lost).map((m) => {
     const li = tag("li", "msg " + m.role + (m.partial ? " partial" : ""));
     if (m.chips) li.append(tag("span", "turn-chips", m.chips.join(" · ")));
     li.append(m.role === "tool" ? toolStep(m.text) : m.text);
@@ -277,6 +280,7 @@ function startDrawer() {
   $("drawer-log").after(row);
   setInterval(showBusy, 1000);
   events.addEventListener("open", () => { busy.connected = true; showBusy(); });
+  events.addEventListener("ended", showBusy);
   events.addEventListener("error", () => { busy.connected = false; showBusy(); });
   window.visualViewport?.addEventListener("resize", keyboardInset);
   document.addEventListener("project", () => {
