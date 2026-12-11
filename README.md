@@ -15,7 +15,8 @@ its name when it is whole, so a cut upload leaves no media file. dalcy-ui refuse
 folder, a name with a path or a leading dot, and a second upload while one runs. It then lists, probes and sheets the
 new file. New edit waits until every picked file is in.
 
-Render preview plays a short draft of the project at its current revision. The first draft starts at frame zero.
+Result opens on a draft from frame zero when the project loads, and again after each change to the project.
+Render preview plays a short draft of the project at its current revision.
 The preview button renders around the currently displayed program position, and Next preview starts near the end
 of the current draft. If the browser cannot play the video, Result requests a still from dalcy. The label says what
 job produced the picture. Open Jobs to see dalcy's recent sheets, drafts and stills with their state and running

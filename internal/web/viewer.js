@@ -28,8 +28,9 @@ V.jobState = (j, elapsed) => ({
   superseded: "superseded by a newer request", stopped: "stopped: " + j.error,
 }[j.state] || j.state);
 
-const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, shown: null, err: "",
-  final: null, render: null, finalSend: null, finalErr: "" };
+// vw.job is the job of the latest preview request, as last seen in a job list.
+const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, job: null, shown: null,
+  err: "", final: null, render: null, finalSend: null, finalErr: "" };
 
 function program() {
   const c = check(), job = vw.shown;
@@ -46,7 +47,10 @@ function show() {
   const c = check(), video = $("viewer-video"), image = $("viewer-still");
   const seq = vw.send.latest();
   const active = !!c && vw.revision === c.revision && seq > 0;
-  const job = active && vw.jobs.find((j) => j.token === tl.token && j.id === seq && j.kind === vw.kind);
+  // The Jobs list holds only the session's recent jobs, so the page keeps the latest request's job once seen.
+  const mine = (j) => !!j && j.token === tl.token && j.id === seq && j.kind === vw.kind;
+  vw.job = active && (vw.jobs.find(mine) || (mine(vw.job) ? vw.job : null));
+  const job = vw.job;
   vw.shown = job?.state === "done" && (job.files?.video || job.files?.image) ? job : null;
   const out = vw.shown?.files || {};
   if (out.video && video.getAttribute("src") !== out.video) video.src = out.video;
@@ -153,9 +157,10 @@ function startViewer() {
     if (vw.shown?.kind === "draft") requestPreview("still", vw.requested);
   });
   video.addEventListener("timeupdate", showTime);
+  // A project shows once the page has its token. Result opens on a preview of each new revision, the first included.
   document.addEventListener("project", () => {
-    const refresh = vw.revision && check() && vw.revision !== check().revision;
-    if (refresh && !tl.stale && tl.online && tl.link !== "failed") draft();
+    const c = check();
+    if (c && vw.revision !== c.revision && !tl.stale && tl.online && tl.link !== "failed") draft();
     else show();
     showFinal();
   });
