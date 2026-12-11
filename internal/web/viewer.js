@@ -44,7 +44,6 @@ V.applied = (c, ops) => (c.steps || []).map((s) => {
     detail: "Applied to " + range };
 });
 
-// vw.job is the job of the latest preview request, as last seen in a job list.
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
   shown: null, err: "", final: null, render: null, finalSend: null, finalErr: "" };
