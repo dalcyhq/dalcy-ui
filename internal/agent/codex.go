@@ -131,7 +131,12 @@ func (c *conv) readCodex(r *run, b []byte) {
 			c.st.Status = "ready"
 			c.notice("Codex could not start the turn: " + m.Error.Message)
 		} else {
-			c.stop("Codex could not open the conversation: " + m.Error.Message)
+			why := "Codex could not open the conversation: " + m.Error.Message
+			if string(m.ID) == "2" && r.resumed {
+				c.st.Lost = true
+				why += " Start a New conversation to go on."
+			}
+			c.stop(why)
 		}
 	case string(m.ID) == "1":
 		r.write(map[string]string{"method": "initialized"})

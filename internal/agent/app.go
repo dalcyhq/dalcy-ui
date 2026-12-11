@@ -119,7 +119,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if !a.next.Current(w, s, body.Token) {
+		if r.URL.Path != "/api/chat/send" && !a.next.Current(w, s, body.Token) {
 			return
 		}
 	}
@@ -135,7 +135,10 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		_, _ = w.Write(b)
 		return
 	case "POST /api/chat/send":
-		code, msg = c.send(body.Token, body.Seq, body.Text, body.Revision, body.Chips)
+		code, msg = c.send(w, body.Token, body.Seq, body.Text, body.Revision, body.Chips)
+		if code == 0 { // Current already wrote the refusal
+			return
+		}
 	case "POST /api/chat/new":
 		code, msg = c.clear(body.Confirm)
 	case "POST /api/chat/answer":

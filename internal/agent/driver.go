@@ -139,7 +139,7 @@ func (r *run) respond(id string, allow bool, input json.RawMessage, why string) 
 // send starts a turn with the page's message (token, seq), the selection chips the drawer showed and the revision they
 // were made at. A message already taken is answered with no change, so the page can send it again. It returns the
 // HTTP status for the page and, when it refused, the reason.
-func (c *conv) send(token, seq int64, text, revision string, chips []string) (int, string) {
+func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision string, chips []string) (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for c.stopping != nil {
@@ -150,6 +150,9 @@ func (c *conv) send(token, seq int64, text, revision string, chips []string) (in
 		if c.stopping == done {
 			c.stopping = nil
 		}
+	}
+	if !c.app.next.Current(w, c.s, token) {
+		return 0, ""
 	}
 	loaded := c.app.next.Revision(c.s)
 	switch {

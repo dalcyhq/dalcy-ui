@@ -71,8 +71,7 @@ function makeCard(key) {
 function updateCard(parts, c) {
   const { li, title, status, steps, diff, preview, draft, rebuild, card } = parts;
   li.className = "card plan why-scope " + c.state;
-  const agent = typeof dw === "object" && dw.st?.agent || "Claude";
-  title.textContent = c.name + (c.origin === "agent" ? " · from " + agent : "");
+  title.textContent = c.name + (c.origin === "agent" ? " · from chat" : "");
   const text = planStates[c.state] + (c.note ? " " + c.note : "");
   if (status.textContent !== text) status.textContent = text;
   if (JSON.stringify(card.steps) !== JSON.stringify(c.steps)) {
