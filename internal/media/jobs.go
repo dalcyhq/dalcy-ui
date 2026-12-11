@@ -42,7 +42,6 @@ type Job struct {
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
-	projectState   string // file state when the checked revision was loaded
 }
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
@@ -277,10 +276,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 }
 
 func (a *App) jobProjectChanged(j *Job) bool {
-	if j.Kind == "final" {
-		return !a.holds(j.Revision)
-	}
-	return (j.Kind == "draft" || j.Kind == "still") && j.projectState != "" && a.projectState() != j.projectState
+	return (j.Kind == "final" || j.Kind == "draft" || j.Kind == "still") && j.Revision != "" && !a.holds(j.Revision)
 }
 
 // holds reports whether the project file's bytes are those of revision.
@@ -410,7 +406,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	}
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
-	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, projectState: p.observed}
+	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames

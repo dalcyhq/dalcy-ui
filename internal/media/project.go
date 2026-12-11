@@ -31,7 +31,7 @@ type Project struct {
 	AppliedOps []int            `json:"applied_ops,omitempty"`
 
 	revision    string // the revision in Check
-	observed    string // project file state at the start of the most recent check
+	observed    string // checked revision, or file state before a failed check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
@@ -63,7 +63,11 @@ func (a *App) load(s *server.Session) {
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
 		p = a.check(s)
 	}
-	p.observed = observed
+	if p.State == "ready" {
+		p.observed = p.revision
+	} else {
+		p.observed = observed
+	}
 	a.publishProject(s, p)
 }
 
@@ -109,7 +113,7 @@ func (p *checkedProject) decode(res sandbox.Result) bool {
 }
 
 func (a *App) project(s *server.Session, out checkedProject, check []byte) Project {
-	p := Project{State: "ready", Check: check, Media: map[string]Source{}, revision: out.Revision,
+	p := Project{State: "ready", Check: check, Media: map[string]Source{}, revision: out.Revision, observed: out.Revision,
 		fps: int(math.Round(out.Fps)), frames: out.Frames}
 	files, ops := readProject(a.folder, out.Revision)
 	p.Ops = ops
