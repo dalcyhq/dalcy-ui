@@ -1,8 +1,8 @@
 # dalcy-ui
 
-dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy). Open a folder, ask Claude to edit
+dalcy-ui is a local browser editor for [dalcy](https://github.com/dalcyhq/dalcy). Open a folder, use chat to edit
 the project, and review the rendered candidate in the browser. On a phone, Result sits above the conversation.
-On a desktop, Result and Claude sit beside each other.
+On a desktop, Result and the conversation sit beside each other.
 
 Open Media to see the folder's top-level media files, their size, codecs, duration and frame rate, and the labelled
 contact sheets from `dalcy sheet`. In a folder without a project, New edit runs `dalcy init`, which writes
@@ -31,33 +31,34 @@ last change is marked older. The browser saves the file to Downloads (Android) o
 Applied edits lists the ops of the checked project, oldest first, followed by its clip transitions. A cut
 reads as its program time range, measured after the earlier ops, and how many picture frames it removed, when it removed any. A layer reads as
 its ID and range, with its effects when dalcy-ui read the project file at the same revision it checked. The list is
-read-only. To change or undo an edit, ask Claude. The list is open beside the conversation on a desktop and closed
+read-only. To change or undo an edit, use the chat. The list is open beside the conversation on a desktop and closed
 under Result on a phone.
 
-The Claude panel talks to the user's installed `claude` and streams its replies. Ask about the preview time attaches
+The chat panel streams replies from the selected agent. Claude is the default. Use `--agent codex` to start with
+the installed Codex CLI instead. Ask about the preview time attaches
 the program position and project revision to the next message. Use × to remove that position before sending.
 Ctrl-K or / focuses the composer. The page clears an attached position when the project revision changes. Each
-message keeps the context it had when sent. Notices show when a tool is refused or Claude cannot start.
+message keeps the context it had when sent. Notices show when a tool is refused or the agent cannot start.
 
 Claude can edit the project YAML using the dalcy project guide. At the end of its turn, dalcy-ui checks the edit
 and sends errors back to Claude for correction. If the check passes and the live revision still matches, dalcy-ui
 publishes the edit and refreshes the preview and Applied edits.
 
-Claude can also propose a plan of dalcy ops. The user allows or declines the tool call. Allowing it prepares the
-checked candidate and its preview. Review plans opens the proposal
+Either agent can read the folder, ask for the current revision, and propose a plan of dalcy ops. Allowing the
+tool call prepares the checked candidate and its preview. Review plans opens the proposal
 named beside the conversation. Each plan shows its steps in program frames after earlier ops, its frame count
 changes, the project file diff, and the before/after stills. Draft prepares a playable comparison around that
 position. Preview again refreshes the stills and drops the earlier draft.
 
 Apply commits the candidate only at its base project revision and while its preview's input files and links still
 match their recorded digests. When the files changed, Preview again produces a new comparison. When the project
-changed, Rebuild asks Claude for a new proposal. Discard removes the card and its preview files, and removes the
+changed, Rebuild asks the agent for a new proposal. Discard removes the card and its preview files, and removes the
 plan folder unless another card uses it. Discard is disabled while dalcy works for the card.
 
 After each answer, dalcy-ui saves the conversation under `$XDG_STATE_HOME/dalcy-ui/` or
-`~/.local/state/dalcy-ui/`, one file per folder, readable only by the user. The next session continues the
-conversation. The drawer reports when the state directory overlaps paths visible to Claude or when a saved
-conversation cannot be resumed. Use New conversation to start again.
+`~/.local/state/dalcy-ui/`, one file per folder and agent, readable only by the user. The next session with the same
+agent continues the conversation. The drawer reports when the state directory overlaps paths visible to the agent
+or when a saved conversation cannot be resumed. Use New conversation to start again.
 
 The page retries failed sends with the same request number. It renews refused page credentials before retrying.
 When retries run out, the next click, submit or shortcut starts a fresh renewal and runs the requested action once.
@@ -140,14 +141,21 @@ tool list, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
 
+Codex runs through its app server inside bubblewrap and uses the same read-only folder and dalcy tools. Its
+commands can read the project and have no network access. Codex keeps thread state in the
+private `dalcy-ui-codex` directory beside `dalcy-ui` in the state directory. It borrows `~/.codex/auth.json`
+read-only when available. If Codex needs to refresh that login, sign in with `codex login` on the host and restart
+dalcy-ui. To let Codex refresh its own credentials, set `CODEX_HOME` to the private `dalcy-ui-codex` state
+directory when running `codex login`.
+
 Uploading to YouTube needs a Google Cloud project and OAuth client, made once.
 [docs/youtube-setup.md](docs/youtube-setup.md) gives the steps.
 
 ## Requirements
 
 Linux or WSL, Go 1.26, `dalcy`, FFmpeg 9.1 or newer with `ffprobe` beside `ffmpeg`, and bubblewrap (`bwrap`) with
-unprivileged user namespaces. At start-up dalcy-ui names each missing program and exits 1. It warns when `claude` is
-not installed; the drawer needs it. A Chromium-based browser (Edge, Chrome) is the one tested.
+unprivileged user namespaces. At start-up dalcy-ui names each missing required program and exits 1. The default
+drawer needs `claude`. With `--agent codex`, put `codex` on PATH. A Chromium-based browser (Edge, Chrome) is the one tested.
 
 ## License
 

@@ -237,10 +237,11 @@ function controls() {
   const chat = ask || (d.missing ? "Claude is not installed; install Claude Code and sign in to it to use the drawer." :
     !d.st ? "The drawer is still loading." : "");
   const talk = chat || (d.st.lost ? "The saved conversation could not be continued; start a New conversation." : "");
-  const send = talk || (d.st.status === "working" ? "Claude is answering." : tl.link === "sending" ? "Sending…" : "");
+  const agent = d.st?.agent || "Claude";
+  const send = talk || (d.st.status === "working" ? agent + " is answering." : tl.link === "sending" ? "Sending…" : "");
   Object.assign(why, { "drawer-send": send, "drawer-text": send,
     "ask-at-time": send || (!shown ? "Play a rendered preview to attach a time." : ""),
-    "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? "Claude is not running." : ""),
+    "restart": talk || (d.st.status === "idle" || d.st.status === "stopped" ? agent + " is not running." : ""),
     "new-conversation": chat });
   const cards = typeof pl === "object" ? pl.buttons.map((b) => [b, planWhy(b, ask, send)]) : [];
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),

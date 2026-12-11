@@ -39,6 +39,7 @@ func main() {
 		return
 	}
 	noOpen := flag.Bool("no-open", false, "print the URL and do not open a browser")
+	provider := flag.String("agent", "claude", "chat agent: claude or codex")
 	var listen server.Listen
 	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
 	addHost := func(s string) error { listen.AllowHosts = append(listen.AllowHosts, s); return nil }
@@ -53,10 +54,10 @@ func main() {
 	flag.Func("tailscale-user", "sign in this Tailscale `login` from tailscale serve without the token; repeatable", addUser)
 	youtubeClient := flag.String("youtube-client", "", "sign in to YouTube with the Web client in this JSON `file`")
 	const usage = "usage: dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
-		"[--youtube-client file] <folder>"
+		"[--youtube-client file] [--agent claude|codex] <folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
-	if flag.NArg() != 1 {
+	if flag.NArg() != 1 || (*provider != "claude" && *provider != "codex") {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -66,16 +67,18 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient); err != nil {
+	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider); err != nil {
 		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient string) error {
+func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient, provider string) error {
 	tools, problems, warnings := preflight.Find(ctx)
-	for _, w := range warnings {
-		fmt.Fprintln(os.Stderr, "dalcy-ui: warning:", w)
+	if provider == "claude" {
+		for _, w := range warnings {
+			fmt.Fprintln(os.Stderr, "dalcy-ui: warning:", w)
+		}
 	}
 	if len(problems) > 0 {
 		for _, p := range problems {
@@ -92,7 +95,7 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 		return err
 	}
 	build := func(folder string) (server.ProjectApp, error) {
-		return projectApp(ctx, folder, launcher, listen, youtubeClient)
+		return projectApp(ctx, folder, launcher, listen, youtubeClient, provider)
 	}
 	ctrl, err := server.NewProjects(folder, build).WithListen(listen).Run(ctx)
 	if err != nil {
@@ -109,12 +112,12 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 }
 
 func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, listen server.Listen,
-	youtubeClient string) (server.ProjectApp, error) {
+	youtubeClient, provider string) (server.ProjectApp, error) {
 	if err := sandbox.CheckFolder(folder); err != nil {
 		return server.ProjectApp{}, err
 	}
 	pages := media.New(folder, launcher, web.Files)
-	app, err := chat(ctx, folder, launcher, pages)
+	app, err := chat(ctx, folder, launcher, pages, provider)
 	if err != nil {
 		return server.ProjectApp{}, err
 	}
@@ -144,11 +147,14 @@ func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, 
 	return server.ProjectApp{App: app, Busy: busy, Wait: wait, Current: pages.Current}, nil
 }
 
-// chat puts the drawer's chat routes and Claude in front of next when claude is installed. The conversation is saved
+// chat puts the drawer's chat routes and selected agent in front of next. The conversation is saved
 // under $XDG_STATE_HOME/dalcy-ui (~/.local/state/dalcy-ui by default), outside the folder.
-func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *media.App) (server.App, error) {
-	claude, err := exec.LookPath("claude")
+func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *media.App, provider string) (server.App, error) {
+	program, err := exec.LookPath(provider)
 	if err != nil {
+		if provider == "codex" {
+			return nil, fmt.Errorf("--agent codex: %w", err)
+		}
 		return next, nil // the drawer says Claude is not installed
 	}
 	home, herr := os.UserHomeDir()
@@ -164,7 +170,18 @@ func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *
 		return nil, fmt.Errorf("read dalcy project guide: %s", strings.TrimSpace(string(guide.Stderr)))
 	}
 	cfg := agent.Config{Folder: folder, StateDir: stateDir(home),
-		Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}, Guide: string(guide.Stdout)}
+		Sandbox: sandbox.AgentConfig{Home: home, Bridge: self}, Guide: string(guide.Stdout)}
+	if provider == "codex" {
+		cfg.Sandbox.Codex, cfg.Sandbox.CodexState = program, stateDir(home)+"-codex"
+		if err := sandbox.Outside(cfg.Sandbox.CodexState, []string{folder}); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(cfg.Sandbox.CodexState, 0o700); err != nil {
+			return nil, err
+		}
+	} else {
+		cfg.Sandbox.Claude = program
+	}
 	return agent.New(cfg, launcher, next), nil
 }
 
