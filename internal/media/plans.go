@@ -292,8 +292,7 @@ func stale(res sandbox.Result) bool {
 	return false
 }
 
-// ProposePlan is the agent's propose_plan: the same plan as a user action, named as Claude's. It returns dalcy's
-// plan JSON, or the reason there is none.
+// ProposePlan runs the agent's propose_plan and returns dalcy's plan JSON or the reason there is none.
 func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error) {
 	a.mu.Lock()
 	frame := -1
@@ -301,7 +300,7 @@ func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMess
 		frame = *sel.Program
 	}
 	a.mu.Unlock()
-	c, _, msg := a.newCard(s, "agent", "Claude's plan", revision, ops, frame)
+	c, _, msg := a.newCard(s, "agent", "Suggested edit", revision, ops, frame)
 	if c == nil {
 		return nil, errors.New(msg)
 	}

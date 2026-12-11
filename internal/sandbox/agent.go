@@ -18,15 +18,19 @@ var agentEtc = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", 
 
 // AgentConfig names what the agent profile mounts besides the folder.
 type AgentConfig struct {
-	Home    string // the user's home folder, HOME inside the sandbox; only its .claude tree is shown
-	Claude  string // the claude program as found on PATH; a link is recreated inside the sandbox
-	Bridge  string // the dalcy-ui program, shown read-only so that Claude can start `dalcy-ui mcp`
-	State   string // a file dalcy-ui owns, mounted writable as ~/.claude.json in place of the user's
-	EditDir string // private directory holding the project copy and Claude's temporary sibling
+	Home       string // the user's home folder, HOME inside the sandbox; only its .claude tree is shown
+	Claude     string // the claude program as found on PATH; a link is recreated inside the sandbox
+	Bridge     string // the dalcy-ui program, shown read-only so that Claude can start `dalcy-ui mcp`
+	State      string // a file dalcy-ui owns, mounted writable as ~/.claude.json in place of the user's
+	EditDir    string // private directory holding the project copy and temporary siblings
+	Codex      string // selected instead of Claude when set
+	CodexState string
 }
 
-// AgentEditDir is the mount point for each Claude run's private project copy, relative to the live folder.
+// AgentEditDir is the mount point for the private project copy, relative to the live folder.
 const AgentEditDir = ".dalcy/agent-edit"
+
+const codexHome = "/run/dalcy-ui-codex"
 
 // SessionDir is the name of Claude's session folder for folder under ~/.claude/projects.
 func SessionDir(folder string) string {
@@ -38,11 +42,8 @@ func SessionDir(folder string) string {
 	}, folder)
 }
 
-// AgentCommand checks the agent profile's mount sources and returns the command that runs cfg.Claude with args inside
-// it. The profile mounts the project folder and ~/.claude read-only and allows writes to the private edit directory,
-// token file and this folder's session folder. It uses the host network. The caller sets the command's
-// standard streams, starts it, and calls release once it has started or failed to. It returns a *RefusedError when a
-// mount source is a symlink, not the expected kind, or another user's.
+// AgentCommand checks the selected agent's mounts and builds a command with a read-only project folder. The caller
+// sets the standard streams, starts the command, and calls release after the start attempt.
 func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder string, args ...string) (*exec.Cmd,
 	func(), error) {
 	var files []*os.File
@@ -80,6 +81,59 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 		if err := bind("--bind", filepath.Join(folder, AgentEditDir), edit, err); err != nil {
 			return nil, release, err
 		}
+	}
+	if cfg.Codex != "" {
+		run, runtime, err := CodexProgram(cfg.Codex)
+		if err != nil {
+			return nil, release, err
+		}
+		path := "/usr/bin"
+		mounts = append(mounts, "--ro-bind", runtime, runtime)
+		if run != runtime {
+			node, err := exec.LookPath("node")
+			if err != nil {
+				return nil, release, err
+			}
+			native, err := filepath.EvalSymlinks(node)
+			if err != nil {
+				return nil, release, err
+			}
+			path = filepath.Dir(node) + ":" + path
+			mounts = append(mounts, "--ro-bind", native, node)
+		}
+		if err := Outside(cfg.CodexState, []string{folder}); err != nil {
+			return nil, release, err
+		}
+		dir, err := openDir(cfg.CodexState)
+		if err := bind("--bind", codexHome, dir, err); err != nil {
+			return nil, release, err
+		}
+		info, err := dir.Stat()
+		if err != nil {
+			return nil, release, err
+		}
+		if info.Mode().Perm() != 0o700 {
+			return nil, release, refuse(cfg.CodexState, "Codex state must have mode 0700")
+		}
+		auth := filepath.Join(cfg.Home, ".codex", "auth.json")
+		if private, err := os.Stat(filepath.Join(cfg.CodexState, "auth.json")); err != nil || private.Size() == 0 {
+			if _, err := os.Lstat(auth); !errors.Is(err, fs.ErrNotExist) {
+				if err := Outside(filepath.Dir(auth), []string{folder}); err != nil {
+					return nil, release, err
+				}
+				parent, err := openDir(filepath.Dir(auth))
+				if err != nil {
+					return nil, release, err
+				}
+				f, err := openChild(parent, filepath.Base(auth), false, false)
+				_ = parent.Close()
+				if err := bind("--ro-bind", filepath.Join(codexHome, "auth.json"), f, err); err != nil {
+					return nil, release, err
+				}
+			}
+		}
+		cmd, err := l.agentCmd(ctx, cfg, folder, run, path, mounts, points, files, args)
+		return cmd, release, err
 	}
 	prog, err := filepath.EvalSymlinks(cfg.Claude)
 	if err != nil {
@@ -126,17 +180,50 @@ func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder str
 	}
 	mounts = append(mounts, "--bind", cfg.State, filepath.Join(cfg.Home, ".claude.json"),
 		"--ro-bind", bridge, bridge)
+	cmd, err := l.agentCmd(ctx, cfg, folder, run, filepath.Join(cfg.Home, ".local", "bin")+":/usr/bin",
+		mounts, points, files, args)
+	return cmd, release, err
+}
+
+func (l *Launcher) agentCmd(ctx context.Context, cfg AgentConfig, folder, run, path string, mounts, points []string,
+	files []*os.File, args []string) (*exec.Cmd, error) {
+	if cfg.Codex != "" {
+		bridge, err := filepath.EvalSymlinks(cfg.Bridge)
+		if err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, "--ro-bind", bridge, bridge)
+	}
 	checks, err := identities(files, points...)
 	if err != nil {
-		return nil, release, err
+		return nil, err
 	}
 	b := box{home: cfg.Home, etc: agentEtc, mounts: mounts, net: true, checks: checks, env: [][2]string{{"HOME", cfg.Home},
-		{"PATH", filepath.Join(cfg.Home, ".local", "bin") + ":/usr/bin"}, {"TMPDIR", "/tmp"}, {"LANG", "C.UTF-8"},
+		{"PATH", path}, {"TMPDIR", "/tmp"}, {"LANG", "C.UTF-8"},
 		{"XDG_CACHE_HOME", "/tmp/cache"}}}
+	if cfg.Codex != "" {
+		b.env = append(b.env, [2]string{"CODEX_HOME", codexHome})
+	}
 	cmd := exec.CommandContext(ctx, l.bwrap, b.args(folder, append([]string{run}, args...))...)
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
-	return cmd, release, nil
+	return cmd, nil
+}
+
+// CodexProgram returns the entry point and the read-only path containing its native executable.
+func CodexProgram(program string) (string, string, error) {
+	prog, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		return "", "", err
+	}
+	if filepath.Ext(prog) == ".js" {
+		pkg := filepath.Dir(filepath.Dir(prog))
+		if !strings.HasSuffix(prog, "/node_modules/@openai/codex/bin/codex.js") {
+			return "", "", refuse(prog, "expected the Codex npm launcher or a native Codex binary")
+		}
+		return prog, pkg, nil
+	}
+	return prog, prog, nil
 }
 
 // MountSources are the host paths that cmd, from AgentCommand, mounts in its sandbox, read from its bubblewrap

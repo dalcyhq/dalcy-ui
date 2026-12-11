@@ -29,7 +29,8 @@ const cutLine = "[The start of this message is kept by Claude but not shown here
 
 // saved is the file that keeps the conversation for a later dalcy-ui on the same folder.
 type saved struct {
-	ClaudeID string    `json:"claude_id"`
+	ClaudeID string    `json:"claude_id,omitempty"`
+	CodexID  string    `json:"codex_id,omitempty"`
 	Time     string    `json:"time"`
 	Hidden   int       `json:"hidden"`
 	Messages []Message `json:"messages"`
@@ -43,7 +44,11 @@ var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 // builds it, are the same directory or one holds the other.
 func (a *App) statePath() (string, error) {
 	sum := sha256.Sum256([]byte(a.cfg.Folder))
-	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+".json"), a.Outside(a.cfg.StateDir)
+	name := hex.EncodeToString(sum[:])
+	if a.cfg.Sandbox.Codex != "" {
+		name += "-codex"
+	}
+	return filepath.Join(a.cfg.StateDir, name+".json"), a.Outside(a.cfg.StateDir)
 }
 
 // Outside refuses a dir that is, holds or is inside a mount of Claude's sandbox.
@@ -79,8 +84,12 @@ func (c *conv) load() {
 		err = json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&sv)
 		_ = f.Close()
 	}
-	if err == nil && !claudeIDs.MatchString(sv.ClaudeID) {
-		err = fmt.Errorf("the Claude session ID %q is not one", sv.ClaudeID)
+	id := sv.ClaudeID
+	if c.app.cfg.Sandbox.Codex != "" {
+		id = sv.CodexID
+	}
+	if err == nil && !claudeIDs.MatchString(id) {
+		err = fmt.Errorf("the %s session ID %q is not one", c.st.Agent, id)
 	}
 	if err != nil {
 		c.notice(fmt.Sprintf("The saved conversation in %s could not be read, so it was not continued: %v. Start a New "+
@@ -88,7 +97,7 @@ func (c *conv) load() {
 		c.st.Lost = true
 		return
 	}
-	c.claudeID, c.st.Hidden, c.st.Messages = sv.ClaudeID, sv.Hidden, sv.Messages
+	c.claudeID, c.st.Hidden, c.st.Messages = id, sv.Hidden, sv.Messages
 	if c.st.Messages == nil {
 		c.st.Messages = []Message{}
 	}
@@ -128,16 +137,16 @@ func (c *conv) clear(confirmed bool) (int, string) {
 	case c.ended:
 		return http.StatusGone, "the session ended"
 	case c.st.Status == "working" && !confirmed:
-		return http.StatusConflict, "Claude is answering; click New conversation again to stop the reply and clear"
+		return http.StatusConflict, c.st.Agent + " is answering; click New conversation again to stop the reply and clear"
 	}
 	if err := c.unsave(); err != nil {
 		return http.StatusInternalServerError, "dalcy-ui could not remove the saved conversation, so it kept the " +
 			"conversation: " + err.Error()
 	}
 	c.stop("the user started a new conversation")
-	c.st = State{Rev: c.st.Rev, Status: "idle", Messages: []Message{}, Requests: []*Request{}}
+	c.st = State{Agent: c.st.Agent, Rev: c.st.Rev, Status: "idle", Messages: []Message{}, Requests: []*Request{}}
 	c.claudeID = ""
-	c.notice("New conversation: Claude starts without the earlier messages.")
+	c.notice("New conversation: " + c.st.Agent + " starts without the earlier messages.")
 	c.publish()
 	return http.StatusNoContent, ""
 }
@@ -167,8 +176,13 @@ func (c *conv) save() {
 		return
 	}
 	c.trim()
-	b, _ := json.Marshal(saved{ClaudeID: c.claudeID, Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden,
-		Messages: c.st.Messages}) // saved always marshals
+	sv := saved{Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden, Messages: c.st.Messages}
+	if c.app.cfg.Sandbox.Codex != "" {
+		sv.CodexID = c.claudeID
+	} else {
+		sv.ClaudeID = c.claudeID
+	}
+	b, _ := json.Marshal(sv)       // saved always marshals
 	path, err := c.app.statePath() // checked again once the directory exists
 	if err == nil {
 		err = os.MkdirAll(c.app.cfg.StateDir, 0o700)

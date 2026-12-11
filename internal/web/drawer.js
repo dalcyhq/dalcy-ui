@@ -50,8 +50,14 @@ function showChat(st) {
   const follow = [$("drawer-log"), $("drawer"), $("workspace"), document.scrollingElement]
     .filter((e) => e && e.scrollHeight - e.scrollTop - e.clientHeight < FOLLOW_PX);
   dw.st = st;
-  $("drawer-status").textContent = chatStatus[st.lost ? "lost" : st.status] || st.status;
-  $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by Claude but not shown here." : "";
+  const agent = st.agent || "Claude";
+  $("drawer-heading").textContent = agent;
+  $("drawer").setAttribute("aria-label", agent);
+  $("restart").textContent = "Restart " + agent;
+  $("drawer-text").setAttribute("aria-label", "Message " + agent);
+  $("drawer-text").placeholder = "Tell " + agent + " what to change";
+  $("drawer-status").textContent = (chatStatus[st.lost ? "lost" : st.status] || st.status).replace("Claude", agent);
+  $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by " + agent + " but not shown here." : "";
   if (st.status !== "working") dw.confirm = false;
   $("drawer-log").replaceChildren(...st.messages.map((m) => {
     const li = tag("li", "msg " + m.role + (m.partial ? " partial" : ""));
@@ -62,7 +68,7 @@ function showChat(st) {
   dw.cards = [];
   $("drawer-requests").replaceChildren(...st.requests.map((q) => {
     const li = tag("li", "card why-scope " + q.state);
-    li.append(tag("h2", "", "Claude proposes a plan"), tag("pre", "", JSON.stringify(q.input, null, 2)),
+    li.append(tag("h2", "", agent + " proposes a plan"), tag("pre", "", JSON.stringify(q.input, null, 2)),
       tag("p", "why note-line"));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {

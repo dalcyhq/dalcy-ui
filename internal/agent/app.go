@@ -59,9 +59,16 @@ func New(cfg Config, box Sandbox, next Pages) *App {
 	return &App{cfg: cfg, box: box, next: next, editor: editor, convs: map[*server.Session]*conv{}}
 }
 
+func (a *App) name() string {
+	if a.cfg.Sandbox.Codex != "" {
+		return "Codex"
+	}
+	return "Claude"
+}
+
 // StartSession makes the session's conversation and stops its Claude when the session ends.
 func (a *App) StartSession(s *server.Session) {
-	c := &conv{app: a, s: s, st: State{Status: "idle", Messages: []Message{}, Requests: []*Request{}}}
+	c := &conv{app: a, s: s, st: State{Agent: a.name(), Status: "idle", Messages: []Message{}, Requests: []*Request{}}}
 	c.load()
 	a.mu.Lock()
 	a.convs[s] = c
@@ -112,7 +119,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if !a.next.Current(w, s, body.Token) {
+		if r.URL.Path != "/api/chat/send" && !a.next.Current(w, s, body.Token) {
 			return
 		}
 	}
@@ -128,14 +135,17 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		_, _ = w.Write(b)
 		return
 	case "POST /api/chat/send":
-		code, msg = c.send(body.Token, body.Seq, body.Text, body.Revision, body.Chips, a.next.Revision(s))
+		code, msg = c.send(w, body.Token, body.Seq, body.Text, body.Revision, body.Chips)
+		if code == 0 { // Current already wrote the refusal
+			return
+		}
 	case "POST /api/chat/new":
 		code, msg = c.clear(body.Confirm)
 	case "POST /api/chat/answer":
 		code, msg = c.answer(body.ID, body.Allow)
 	case "POST /api/chat/restart":
 		c.mu.Lock()
-		c.stop("Claude was restarted; the next message resumes the conversation")
+		c.stop(c.st.Agent + " was restarted; the next message resumes the conversation")
 		c.publish()
 		c.mu.Unlock()
 	default:
@@ -168,6 +178,16 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
 			return
+		}
+		if a.cfg.Sandbox.Codex != "" {
+			a.mu.Lock()
+			c := a.convs[s]
+			a.mu.Unlock()
+			input, _ := json.Marshal(plan)
+			if !c.approveCodexPlan(r.Context(), input) {
+				http.Error(w, "The plan was declined or its request expired.", http.StatusForbidden)
+				return
+			}
 		}
 		b, err := a.next.ProposePlan(s, plan.Revision, plan.Ops)
 		if err != nil {
