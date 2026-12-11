@@ -1,6 +1,6 @@
 // Command dalcy-ui opens a folder of media in the browser and edits it with dalcy.
 //
-//	dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... [--youtube-client file] <folder>
+//	dalcy-ui [--demo] [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... [--youtube-client file] <folder>
 //
 // `dalcy-ui mcp` is the MCP bridge that Claude starts inside its sandbox; it is not for people to run.
 package main
@@ -39,6 +39,7 @@ func main() {
 		return
 	}
 	noOpen := flag.Bool("no-open", false, "print the URL and do not open a browser")
+	demo := flag.Bool("demo", false, "treat the startup project as a demo")
 	provider := flag.String("agent", "claude", "chat agent: claude or codex")
 	var listen server.Listen
 	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
@@ -53,7 +54,7 @@ func main() {
 	}
 	flag.Func("tailscale-user", "sign in this Tailscale `login` from tailscale serve without the token; repeatable", addUser)
 	youtubeClient := flag.String("youtube-client", "", "sign in to YouTube with the Web client in this JSON `file`")
-	const usage = "usage: dalcy-ui [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
+	const usage = "usage: dalcy-ui [--demo] [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
 		"[--youtube-client file] [--agent claude|codex] <folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
@@ -67,13 +68,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider); err != nil {
+	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider, *demo); err != nil {
 		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient, provider string) error {
+func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient, provider string, demo bool) error {
 	tools, problems, warnings := preflight.Find(ctx)
 	if provider == "claude" {
 		for _, w := range warnings {
@@ -97,7 +98,7 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	build := func(folder string) (server.ProjectApp, error) {
 		return projectApp(ctx, folder, launcher, listen, youtubeClient, provider)
 	}
-	ctrl, err := server.NewProjects(folder, build).WithListen(listen).Run(ctx)
+	ctrl, err := server.NewProjects(folder, build).WithListen(listen).WithDemo(demo).Run(ctx)
 	if err != nil {
 		return err
 	}

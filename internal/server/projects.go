@@ -38,6 +38,7 @@ var slugSeparator = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 type projectEntry struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	Demo bool   `json:"demo,omitempty"`
 }
 
 type projectState struct {
@@ -48,7 +49,7 @@ type projectState struct {
 
 func projectsPath(r *http.Request) bool {
 	switch r.URL.Path {
-	case "/api/projects", "/api/projects/create", "/api/projects/switch", "/api/projects/rename":
+	case "/api/projects", "/api/projects/create", "/api/projects/switch", "/api/projects/rename", "/api/projects/copy-demo":
 		return true
 	}
 	return false
@@ -86,7 +87,7 @@ func (in *instance) listProjects() (projectState, error) {
 			name = id
 		}
 		if name != "" {
-			state.Projects = append(state.Projects, projectEntry{ID: id, Name: name})
+			state.Projects = append(state.Projects, projectEntry{ID: id, Name: name, Demo: in.demo && id == in.startup})
 		}
 	}
 	return state, nil
@@ -171,6 +172,14 @@ func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Se
 		return
 	}
 	if !in.project.Current(w, ss, req.Token) {
+		return
+	}
+	if path == "/api/projects/copy-demo" {
+		in.serveCopyDemo(w)
+		return
+	}
+	if path == "/api/projects/rename" && in.demo && req.ID == in.startup {
+		http.Error(w, "Make a demo copy first.", http.StatusConflict)
 		return
 	}
 	found := false

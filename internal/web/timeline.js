@@ -263,6 +263,7 @@ function controls() {
 
 function projectResponse(r) {
   const version = r.headers.get("X-Dalcy-Project");
+  if (version && version === projectPicker.previousDemoVersion) return false;
   if (version && tl.projectVersion && version !== tl.projectVersion) {
     tl.stale = true;
     document.dispatchEvent(new Event("project-version-changed"));
@@ -400,6 +401,7 @@ function outOfDate() {
 // at most twice (the CSRF value, then the token), so a click of any kind reaches dalcy-ui once the page has what it
 // needs. Every POST of the page but the token request itself goes through it.
 async function post(path, body, signal) {
+  if (["/api/chat/send", "/api/edit/new", "/api/plan", "/api/plan/apply"].includes(path)) await ensureDemoCopy();
   for (let n = 0; ; n++) {
     const token = tl.csrf && tl.token ? tl.token : await renew();
     const r = await fetch(path, {
@@ -413,6 +415,7 @@ async function post(path, body, signal) {
 // upload is post for a file: it sends the file itself as the body, with the token in the query, and reports the
 // share sent so far to shown. It renews and resends as post does. The answer has ok, status, text and headers.
 async function upload(file, shown) {
+  await ensureDemoCopy();
   for (let n = 0; ; n++) {
     const token = tl.csrf && tl.token ? tl.token : await renew();
     const r = await new Promise((done, fail) => {
