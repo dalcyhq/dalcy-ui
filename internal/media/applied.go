@@ -194,9 +194,25 @@ func compareNodes(old, next *yaml.Node, path string, changes *changeList) {
 		}
 	default:
 		if old.Tag != next.Tag || old.Value != next.Value {
+			if frameTimeField(path) && strings.HasSuffix(old.Value, "f") && strings.HasSuffix(next.Value, "f") {
+				before, a := seconds(old.Value, projectFPS(changes.oldRoot))
+				after, b := seconds(next.Value, projectFPS(changes.root))
+				if a && b && math.Abs(before-after) < 1e-9 {
+					return
+				}
+			}
 			changes.add(path, old, next)
 		}
 	}
+}
+
+func frameTimeField(path string) bool {
+	for _, name := range []string{"at", "in", "out", "length", "from", "to"} {
+		if path == name || strings.HasSuffix(path, ", "+name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Existing operation changes need a history entry; checked steps already describe appended operations.
