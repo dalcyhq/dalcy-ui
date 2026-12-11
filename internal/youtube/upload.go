@@ -72,6 +72,7 @@ func (a *App) uploadPost(w http.ResponseWriter, r *http.Request, s *server.Sessi
 	f, name, ferr := a.pages.OpenFinal(s)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// dalcy-ui has one owner and one YouTube channel.
 	tok, terr := a.load()
 	switch {
 	case terr != nil:

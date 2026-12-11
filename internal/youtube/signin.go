@@ -68,18 +68,20 @@ type App struct {
 	work      sync.WaitGroup
 	sent      atomic.Int64 // bytes of the running upload sent
 
-	mu      sync.Mutex
-	tokenMu sync.Mutex
-	pending map[string]pending // by state value
-	problem string             // why the last sign-in failed
-	up      *Upload
+	mu         sync.Mutex
+	tokenMu    sync.Mutex
+	generation uint64
+	pending    map[string]pending // by state value
+	problem    string             // why the last sign-in failed
+	up         *Upload
 }
 
 // pending is a sign-in that only s may finish, once, before until.
 type pending struct {
-	s        *server.Session
-	verifier string
-	until    time.Time
+	s          *server.Session
+	verifier   string
+	until      time.Time
+	generation uint64
 }
 
 // New reads the client file. cfg.Pages and next must not be nil.
@@ -176,7 +178,7 @@ func (a *App) start(s *server.Session) string {
 			delete(a.pending, k)
 		}
 	}
-	a.pending[state] = pending{s: s, verifier: verifier, until: now.Add(stateLife)}
+	a.pending[state] = pending{s: s, verifier: verifier, until: now.Add(stateLife), generation: a.generation}
 	a.mu.Unlock()
 	return a.conf.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(verifier),
 		oauth2.SetAuthURLParam("prompt", "consent"))
@@ -199,7 +201,13 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request, s *server.Session
 		var tok *oauth2.Token
 		if tok, err = a.conf.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(p.verifier)); err == nil {
 			tok = tok.WithExtra(map[string]any{"channel_identity": a.identity(ctx, tok)})
-			err = a.save(tok)
+			a.mu.Lock()
+			if p.generation != a.generation {
+				err = errors.New("sign-in was cancelled by sign-out")
+			} else {
+				err = a.save(tok)
+			}
+			a.mu.Unlock()
 		}
 		cancel()
 	}

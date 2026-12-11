@@ -57,6 +57,8 @@ func (a *App) signout(w http.ResponseWriter, r *http.Request, s *server.Session)
 		http.Error(w, "an upload is running", http.StatusConflict)
 		return
 	}
+	a.generation++
+	clear(a.pending)
 	a.tokenMu.Lock()
 	defer a.tokenMu.Unlock()
 	tok, err := a.loadLocked()
@@ -83,6 +85,7 @@ func (a *App) signout(w http.ResponseWriter, r *http.Request, s *server.Session)
 		http.Error(w, "could not remove the saved token", http.StatusInternalServerError)
 		return
 	}
+	a.up = nil
 	a.problem = ""
 	if err != nil {
 		a.problem = "Signed out locally; Google could not revoke the token."
