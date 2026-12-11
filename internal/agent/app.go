@@ -36,11 +36,17 @@ type Pages interface {
 	ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error)
 }
 
+type projectEditor interface {
+	StageAgentEdit(s *server.Session, revision, path string) error
+	ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (changed bool, diagnostic string, err error)
+}
+
 // App serves the drawer's chat routes and the agent's tools, and passes every other request to the next app.
 type App struct {
-	cfg  Config
-	box  Sandbox
-	next Pages
+	cfg    Config
+	box    Sandbox
+	next   Pages
+	editor projectEditor
 
 	mu    sync.Mutex
 	convs map[*server.Session]*conv
@@ -48,7 +54,8 @@ type App struct {
 
 // New returns the chat app. box and next must not be nil.
 func New(cfg Config, box Sandbox, next Pages) *App {
-	return &App{cfg: cfg, box: box, next: next, convs: map[*server.Session]*conv{}}
+	editor, _ := next.(projectEditor)
+	return &App{cfg: cfg, box: box, next: next, editor: editor, convs: map[*server.Session]*conv{}}
 }
 
 // StartSession makes the session's conversation and stops its Claude when the session ends.

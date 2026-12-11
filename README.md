@@ -28,7 +28,7 @@ is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer rend
 done. The button stays disabled while any page of the session renders, and a render made before the project's
 last change is marked older. The browser saves the file to Downloads (Android) or Files (iOS).
 
-Applied edits lists the ops of the checked project, oldest first, from the steps of `dalcy check --json`. A cut
+Applied edits lists the ops of the checked project, oldest first, followed by its clip transitions. A cut
 reads as its program time range, measured after the earlier ops, and how many picture frames it removed, when it removed any. A layer reads as
 its ID and range, with its effects when dalcy-ui read the project file at the same revision it checked. The list is
 read-only. To change or undo an edit, ask Claude. The list is open beside the conversation on a desktop and closed
@@ -39,8 +39,12 @@ the program position and project revision to the next message. Use × to remove 
 Ctrl-K or / focuses the composer. The page clears an attached position when the project revision changes. Each
 message keeps the context it had when sent. Notices show when a tool is refused or Claude cannot start.
 
-Claude can read the folder, ask for the current revision, and propose a plan of dalcy ops. The user allows or
-declines the tool call. Allowing it prepares the checked candidate and its preview. Review plans opens the proposal
+Claude can edit the project YAML using the dalcy project guide. At the end of its turn, dalcy-ui checks the edit
+and sends errors back to Claude for correction. If the check passes and the live revision still matches, dalcy-ui
+publishes the edit and refreshes the preview and Applied edits.
+
+Claude can also propose a plan of dalcy ops. The user allows or declines the tool call. Allowing it prepares the
+checked candidate and its preview. Review plans opens the proposal
 named beside the conversation. Each plan shows its steps in program frames after earlier ops, its frame count
 changes, the project file diff, and the before/after stills. Draft prepares a playable comparison around that
 position. Preview again refreshes the stills and drops the earlier draft.
@@ -126,14 +130,13 @@ sheets, drafts, stills, scope images and renders that dalcy wrote in its own ses
 files the project names, inside the folder. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
 that is a symlink or a file.
 
-Claude runs inside bubblewrap too, launched with `--restricted --tools Read,Glob,Grep --strict-mcp-config`. It sees
-the folder read-only, its own program under `~/.local/share/claude` and `~/.claude` read-only, and writes only its
-token file, its session folder for this folder under `~/.claude/projects/` and a `~/.claude.json` that dalcy-ui makes
-for each run. It has the host network. Its only other tools are dalcy-ui's `get_selection` and `propose_plan`, reached
-through `dalcy-ui mcp`, a bridge that calls the server with a token of the browser session. dalcy-ui answers
-`get_selection` at once, shows `propose_plan` to the user, makes an allowed one into a plan card, and refuses any
-other tool. When Claude reports another
-tool list than that, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about ten seconds; a plan
+Claude runs inside bubblewrap with `--restricted --tools Read,Glob,Grep,Edit,Write --strict-mcp-config`. It sees the
+project folder, its own program under `~/.local/share/claude` and `~/.claude` read-only. It can write to its token
+file, its session folder, a temporary `~/.claude.json`, and a private project copy mounted under `.dalcy/agent-edit/`.
+dalcy-ui grants Edit and Write only for the private project copy. Claude reaches `get_selection` and `propose_plan`
+over the host network through `dalcy-ui mcp`, which calls the server with the browser session's agent token. dalcy-ui
+answers `get_selection` at once and asks the user before making a proposed plan card. If Claude reports a different
+tool list, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about ten seconds. A plan
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
 

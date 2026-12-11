@@ -50,6 +50,9 @@ type Launcher struct {
 // the host (the user's home included) keeps its own mount.
 const sandboxHome = "/run/dalcy-ui-home"
 
+// ProjectFile is the default project filename used by dalcy.
+const ProjectFile = "edit.dalcy.yaml"
+
 // Result is what a finished command printed and its exit status. A non-zero exit is not an error: dalcy reports its
 // diagnostics as JSON on stderr.
 type Result struct {
@@ -94,7 +97,8 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 
 // RunInto is Run with the open directory into, which the caller opened inside .dalcy, mounted at out (for DalcyRead):
 // dalcy writes the files it would write in out, a fixed folder of .dalcy such as .dalcy/preview, in into instead, so
-// each run can have a folder of its own. mountCheck compares what is mounted at out with into.
+// each run can have a folder of its own. For out == ProjectFile, into is a project file mounted read-only,
+// so check can resolve paths relative to the live folder. mountCheck compares what is mounted at out with into.
 func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, into *os.File, args ...string) (Result,
 	error) {
 	root, err := openDir(folder)
@@ -115,7 +119,11 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 		mounts = append(mounts, "--ro-bind", fdPath(0), folder, "--bind", fdPath(1), filepath.Join(folder, ".dalcy"))
 		if into != nil {
 			files = append(files, into)
-			mounts = append(mounts, "--bind", fdPath(2), filepath.Join(folder, out))
+			kind := "--bind"
+			if out == ProjectFile {
+				kind = "--ro-bind"
+			}
+			mounts = append(mounts, kind, fdPath(2), filepath.Join(folder, out))
 		}
 	case DalcyInit, DalcyWrite:
 		mounts = append(mounts, "--bind", fdPath(0), folder)
