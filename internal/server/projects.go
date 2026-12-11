@@ -14,7 +14,7 @@ import (
 )
 
 // ProjectApp is a fresh app for one folder. Busy reports pending work. After cancelling every session, the server
-// calls Wait to drain the app before starting sessions in another folder.
+// calls Wait to drain the app before starting sessions in another folder. Current checks the page token on writes.
 type ProjectApp struct {
 	App
 	Busy    func() bool
@@ -209,9 +209,7 @@ func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Se
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		for _, session := range in.sessions {
-			_ = session.Publish("projects", nil)
-		}
+		in.publishProjects()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -239,10 +237,16 @@ func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Se
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	app, err := in.build(folder)
-	if err == nil && created {
-		err = writeProjectName(root, name)
+	if created {
+		if err := writeProjectName(root, name); err != nil {
+			_ = root.Close()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// Keep the folder in the catalog even if opening it fails.
+		in.publishProjects()
 	}
+	app, err := in.build(folder)
 	if err != nil {
 		_ = root.Close()
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -250,6 +254,12 @@ func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Se
 	}
 	in.activate(root, app, id, created)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (in *instance) publishProjects() {
+	for _, session := range in.sessions {
+		_ = session.Publish("projects", nil)
+	}
 }
 
 type projectChange bool
