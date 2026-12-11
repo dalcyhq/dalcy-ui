@@ -102,6 +102,15 @@ dalcy-ui restarts. Requests that are not from serve (another address, another lo
 tagged device) still need the launch URL. Any program on this machine can send the header too, so use it only on a
 machine whose local users you trust.
 
+Sign in to YouTube, beside Render video in Result, works when dalcy-ui runs with `--youtube-client file`; without it
+the button stays off and says so. The file is the JSON of a Google Web application client whose first redirect URI is
+`https://<name>/oauth/youtube/callback`, where `<name>` is an `--allow-host` name that `tailscale serve` answers on;
+dalcy-ui refuses to start with another redirect URI or without `--tailscale-user`. The sign-in asks Google for the
+`youtube.upload` scope with PKCE, and dalcy-ui takes Google's answer only once, within 10 minutes, in the dalcy-ui
+session that started the sign-in. It keeps the token in `$XDG_STATE_HOME/dalcy-ui/youtube-token.json`, readable only
+by the user, and never sends it to the browser. When Claude's sandbox can reach that directory, dalcy-ui keeps no
+token and the line beside the button says why. Uploading is not built yet.
+
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
 programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
