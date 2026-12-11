@@ -42,11 +42,8 @@ func SessionDir(folder string) string {
 	}, folder)
 }
 
-// AgentCommand checks the agent profile's mount sources and returns the command that runs cfg.Claude with args inside
-// it. The profile mounts the project folder and ~/.claude read-only and allows writes to the private edit directory,
-// token file and this folder's session folder. It uses the host network. The caller sets the command's
-// standard streams, starts it, and calls release once it has started or failed to. It returns a *RefusedError when a
-// mount source is a symlink, not the expected kind, or another user's.
+// AgentCommand checks the selected agent's mounts and builds a command with a read-only project folder. The caller
+// sets the standard streams, starts the command, and calls release after the start attempt.
 func (l *Launcher) AgentCommand(ctx context.Context, cfg AgentConfig, folder string, args ...string) (*exec.Cmd,
 	func(), error) {
 	var files []*os.File
@@ -220,7 +217,11 @@ func CodexProgram(program string) (string, string, error) {
 		return "", "", err
 	}
 	if filepath.Ext(prog) == ".js" {
-		return prog, filepath.Dir(filepath.Dir(prog)), nil
+		pkg := filepath.Dir(filepath.Dir(prog))
+		if !strings.HasSuffix(prog, "/node_modules/@openai/codex/bin/codex.js") {
+			return "", "", refuse(prog, "expected the Codex npm launcher or a native Codex binary")
+		}
+		return prog, pkg, nil
 	}
 	return prog, prog, nil
 }
