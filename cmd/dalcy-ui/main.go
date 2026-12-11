@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/dalcyhq/dalcy-ui/internal/agent"
@@ -104,8 +105,14 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	if err != nil {
 		return err
 	}
+	var preferences sync.Map
 	build := func(folder string) (server.ProjectApp, error) {
-		return projectApp(ctx, folder, launcher, listen, youtubeClient, provider)
+		preferred, ok := preferences.Load(folder)
+		if !ok {
+			preferred = map[string]string{"claude": "Claude", "codex": "Codex"}[provider]
+		}
+		return projectApp(ctx, folder, launcher, listen, youtubeClient, preferred.(string),
+			func(name string) { preferences.Store(folder, name) })
 	}
 	ctrl, err := server.NewProjects(folder, build).WithListen(listen).WithDemo(demo).Run(ctx)
 	if err != nil {
@@ -122,12 +129,12 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 }
 
 func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, listen server.Listen,
-	youtubeClient, provider string) (server.ProjectApp, error) {
+	youtubeClient, provider string, remember func(string)) (server.ProjectApp, error) {
 	if err := sandbox.CheckFolder(folder); err != nil {
 		return server.ProjectApp{}, err
 	}
 	pages := media.New(folder, launcher, web.Files)
-	app, err := chat(ctx, folder, launcher, pages, provider)
+	drawer, err := chat(ctx, folder, launcher, pages, provider, remember)
 	if err != nil {
 		return server.ProjectApp{}, err
 	}
@@ -135,10 +142,8 @@ func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, 
 		Busy() bool
 		Wait()
 	}
-	workers := []work{pages}
-	if drawer, ok := app.(*agent.App); ok {
-		workers = append(workers, drawer)
-	}
+	workers := []work{pages, drawer}
+	var app server.App = drawer
 	if youtubeClient != "" {
 		yt, err := signIn(youtubeClient, app, pages, listen)
 		if err != nil {
@@ -159,38 +164,38 @@ func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, 
 
 // chat puts the drawer's chat routes and selected agent in front of next. The conversation is saved
 // under $XDG_STATE_HOME/dalcy-ui (~/.local/state/dalcy-ui by default), outside the folder.
-func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *media.App, provider string) (server.App, error) {
-	program, err := exec.LookPath(provider)
-	if err != nil {
-		if provider == "codex" {
-			return nil, fmt.Errorf("--agent codex: %w", err)
-		}
-		return next, nil // the drawer says Claude is not installed
-	}
+func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *media.App, provider string,
+	remember func(string)) (*agent.App, error) {
 	home, herr := os.UserHomeDir()
 	self, serr := os.Executable()
 	if err := errors.Join(herr, serr); err != nil {
 		return nil, err
 	}
-	guide, err := launcher.Run(ctx, sandbox.DalcyRead, folder, "guide", "project")
-	if err != nil {
-		return nil, fmt.Errorf("read dalcy project guide: %w", err)
-	}
-	if guide.ExitCode != 0 {
-		return nil, fmt.Errorf("read dalcy project guide: %s", strings.TrimSpace(string(guide.Stderr)))
-	}
-	cfg := agent.Config{Folder: folder, StateDir: stateDir(home),
-		Sandbox: sandbox.AgentConfig{Home: home, Bridge: self}, Guide: string(guide.Stdout)}
-	if provider == "codex" {
-		cfg.Sandbox.Codex, cfg.Sandbox.CodexState = program, stateDir(home)+"-codex"
-		if err := sandbox.Outside(cfg.Sandbox.CodexState, []string{folder}); err != nil {
-			return nil, err
+	state := stateDir(home)
+	cfg := agent.Config{Folder: folder, StateDir: state, Default: provider, OnSwitch: remember,
+		Unavailable: make(map[string]string), Sandbox: sandbox.AgentConfig{Home: home, Bridge: self,
+			SessionRoot: state + "-claude", CodexState: state + "-codex"}}
+	cfg.Sandbox.Claude, _ = exec.LookPath("claude")
+	cfg.Sandbox.Codex, _ = exec.LookPath("codex")
+	claude, codex := cfg.Sandbox, cfg.Sandbox
+	claude.Codex = ""
+	for _, candidate := range []struct {
+		name string
+		cfg  sandbox.AgentConfig
+	}{{"Claude", claude}, {"Codex", codex}} {
+		if why := agentAvailability(ctx, launcher, folder, candidate.name, candidate.cfg); why != "" {
+			cfg.Unavailable[candidate.name] = why
 		}
-		if err := os.MkdirAll(cfg.Sandbox.CodexState, 0o700); err != nil {
-			return nil, err
+	}
+	if len(cfg.Unavailable) < 2 {
+		guide, err := launcher.Run(ctx, sandbox.DalcyRead, folder, "guide", "project")
+		if err != nil {
+			return nil, fmt.Errorf("read dalcy project guide: %w", err)
 		}
-	} else {
-		cfg.Sandbox.Claude, cfg.Sandbox.SessionRoot = program, cfg.StateDir+"-claude"
+		if guide.ExitCode != 0 {
+			return nil, fmt.Errorf("read dalcy project guide: %s", strings.TrimSpace(string(guide.Stderr)))
+		}
+		cfg.Guide = string(guide.Stdout)
 	}
 	return agent.New(cfg, launcher, next), nil
 }

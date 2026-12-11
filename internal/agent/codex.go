@@ -9,9 +9,9 @@ import (
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 )
 
-func (c *conv) approveCodexPlan(ctx context.Context, tool string, input json.RawMessage) bool {
+func (c *conv) approveCodexPlan(ctx context.Context, active *run, tool string, input json.RawMessage) bool {
 	c.mu.Lock()
-	if c.ended || c.run == nil || c.st.Status != "working" {
+	if c.ended || active == nil || c.run != active || c.st.Status != "working" {
 		c.mu.Unlock()
 		return false
 	}
@@ -54,7 +54,7 @@ func (c *conv) codexSend(r *run, text string) {
 }
 
 func (c *conv) codexThread(r *run) {
-	addr, token := c.s.AgentEndpoint()
+	addr, token := c.agentEndpoint()
 	bridge, err := filepath.EvalSymlinks(c.app.cfg.Sandbox.Bridge)
 	if err != nil {
 		c.stop("Codex could not find the dalcy bridge: " + err.Error())

@@ -42,11 +42,12 @@ var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 // statePath is the folder's file in the state directory: the SHA-256 of the folder path in hex, so no folder name
 // can name another file. It is an error when the state directory and a mount of Claude's sandbox, as AgentCommand
 // builds it, are the same directory or one holds the other.
-func (a *App) statePath() (string, error) {
+func (c *conv) statePath() (string, error) {
+	a := c.app
 	sum := sha256.Sum256([]byte(a.cfg.Folder))
 	name := hex.EncodeToString(sum[:])
 	switch {
-	case a.cfg.Sandbox.Codex != "":
+	case c.st.Agent == "Codex":
 		name += "-codex"
 	case a.cfg.Sandbox.SessionRoot != "":
 		// These conversations use the hashed Claude directories. Old resume IDs point to the legacy mount.
@@ -57,12 +58,24 @@ func (a *App) statePath() (string, error) {
 
 // Outside refuses a dir that is, holds or is inside a mount of Claude's sandbox.
 func (a *App) Outside(dir string) error {
-	cmd, release, err := a.box.AgentCommand(context.Background(), a.cfg.Sandbox, a.cfg.Folder)
-	defer release()
-	if err == nil {
-		err = sandbox.Outside(dir, sandbox.MountSources(cmd))
+	names := []string{"Claude", "Codex"}
+	if a.cfg.Unavailable == nil {
+		names = []string{a.selected}
 	}
-	return err
+	for _, name := range names {
+		if a.cfg.Unavailable[name] != "" {
+			continue
+		}
+		cmd, release, err := a.box.AgentCommand(context.Background(), a.profile(name), a.cfg.Folder)
+		if err == nil {
+			err = sandbox.Outside(dir, sandbox.MountSources(cmd))
+		}
+		release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // load reads the saved conversation, if any, and continues it: the next message resumes its Claude session. A file
@@ -73,7 +86,7 @@ func (c *conv) load() {
 	if c.app.cfg.StateDir == "" {
 		return
 	}
-	path, err := c.app.statePath()
+	path, err := c.statePath()
 	if err != nil {
 		c.saveFailed, c.noSave = true, true
 		c.notice("dalcy-ui does not save or resume conversations: " + err.Error())
@@ -89,7 +102,7 @@ func (c *conv) load() {
 		_ = f.Close()
 	}
 	id := sv.ClaudeID
-	if c.app.cfg.Sandbox.Codex != "" {
+	if c.st.Agent == "Codex" {
 		id = sv.CodexID
 	}
 	if err == nil && !claudeIDs.MatchString(id) {
@@ -148,7 +161,7 @@ func (c *conv) clear(confirmed bool) (int, string) {
 			"conversation: " + err.Error()
 	}
 	c.stop("the user started a new conversation")
-	c.st = State{Agent: c.st.Agent, Rev: c.st.Rev, Status: "idle", Messages: []Message{}, Requests: []*Request{}}
+	c.st = c.newState(c.st.Agent)
 	c.claudeID = ""
 	c.notice("New conversation: " + c.st.Agent + " starts without the earlier messages.")
 	c.publish()
@@ -161,7 +174,7 @@ func (c *conv) unsave() error {
 	if c.app.cfg.StateDir == "" {
 		return nil
 	}
-	path, err := c.app.statePath()
+	path, err := c.statePath()
 	if err == nil {
 		err = os.Remove(path)
 	} else if _, lerr := os.Lstat(path); errors.Is(lerr, os.ErrNotExist) {
@@ -181,16 +194,16 @@ func (c *conv) save() {
 	}
 	c.trim()
 	sv := saved{Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden, Messages: c.st.Messages}
-	if c.app.cfg.Sandbox.Codex != "" {
+	if c.st.Agent == "Codex" {
 		sv.CodexID = c.claudeID
 	} else {
 		sv.ClaudeID = c.claudeID
 	}
-	b, _ := json.Marshal(sv)       // saved always marshals
-	path, err := c.app.statePath() // checked again once the directory exists
+	b, _ := json.Marshal(sv)   // saved always marshals
+	path, err := c.statePath() // checked again once the directory exists
 	if err == nil {
 		err = os.MkdirAll(c.app.cfg.StateDir, 0o700)
-		_, err2 := c.app.statePath()
+		_, err2 := c.statePath()
 		err = errors.Join(err, err2)
 	}
 	var f *os.File

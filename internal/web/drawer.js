@@ -110,7 +110,8 @@ async function chatWrite(write) {
 async function sendChat(text, field) {
   move("send");
   if (tl.link !== "sending") return; // never two sends at once
-  const sel = selected(), body = { text, revision: sel.revision, chips: sel.chips, seq: ids.next() };
+  const sel = selected();
+  const body = { text, revision: sel.revision, chips: sel.chips, seq: ids.next(), agent: dw.st?.agent || "Claude" };
   let [end, sent] = ["dalcy-ui did not take the message; send it again.", false];
   try {
     for (let i = 0; i < 3 && !tl.stale; i++) {
