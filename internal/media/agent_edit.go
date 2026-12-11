@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 
@@ -28,7 +29,17 @@ func (a *App) StageAgentEdit(s *server.Session, revision, path string) error {
 		if projectRevision(data) != revision {
 			return errProjectChanged
 		}
-		return os.WriteFile(path, data, 0o600)
+		// Replace any entry Claude left at path without opening it.
+		staged, err := os.CreateTemp(filepath.Dir(path), ".seed-")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.Remove(staged.Name()) }()
+		_, err = staged.Write(data)
+		if err = errors.Join(err, staged.Close()); err != nil {
+			return err
+		}
+		return os.Rename(staged.Name(), path)
 	})
 	if errors.Is(err, errProjectChanged) {
 		a.load(s)
