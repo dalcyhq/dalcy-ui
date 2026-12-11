@@ -67,13 +67,14 @@ func (q *Request) respond(allow bool, why string) {
 // messages trimmed off Messages. Lost is set when the saved conversation could not be read or Claude could not resume
 // it; only New conversation goes on from there.
 type State struct {
-	Agent    string     `json:"agent"`
-	Rev      int        `json:"rev"`
-	Status   string     `json:"status"`
-	Messages []Message  `json:"messages"`
-	Requests []*Request `json:"requests"`
-	Hidden   int        `json:"hidden"`
-	Lost     bool       `json:"lost,omitempty"`
+	Unavailable map[string]string `json:"unavailable"`
+	Agent       string            `json:"agent"`
+	Rev         int               `json:"rev"`
+	Status      string            `json:"status"`
+	Messages    []Message         `json:"messages"`
+	Requests    []*Request        `json:"requests"`
+	Hidden      int               `json:"hidden"`
+	Lost        bool              `json:"lost,omitempty"`
 }
 
 // run is one Claude process. in carries the lines for its stdin to the one goroutine that writes them, so a Claude
@@ -101,7 +102,8 @@ type conv struct {
 	mu         sync.Mutex
 	st         State
 	run        *run
-	stopping   <-chan struct{} // Codex holds the thread's writer lock until exit
+	stopping   <-chan struct{} // the previous agent has not exited
+	history    map[string]conversation
 	claudeID   string
 	ended      bool
 	sent       [2]int64 // the page token and number of the last message taken
@@ -140,7 +142,7 @@ func (r *run) respond(id string, allow bool, input json.RawMessage, why string) 
 // send starts a turn with the page's message (token, seq), the selection chips the drawer showed and the revision they
 // were made at. A message already taken is answered with no change, so the page can send it again. It returns the
 // HTTP status for the page and, when it refused, the reason.
-func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision string, chips []string) (int, string) {
+func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, agent string, chips []string) (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for c.stopping != nil {
@@ -161,6 +163,10 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision stri
 		return http.StatusNoContent, ""
 	case c.ended:
 		return http.StatusGone, "the session ended"
+	case agent != "" && agent != c.st.Agent:
+		return http.StatusConflict, "The chat agent changed. Send the message again."
+	case c.st.Unavailable[c.st.Agent] != "":
+		return http.StatusConflict, c.st.Unavailable[c.st.Agent]
 	case c.st.Lost:
 		return http.StatusConflict, "the saved conversation could not be continued; start a New conversation"
 	case revision != loaded:
@@ -229,7 +235,7 @@ func madeAt(chips []string, revision string) bool {
 
 // start launches Claude as design section 3.2 gives it, resuming the conversation when there was one.
 func (c *conv) start() error {
-	if c.app.cfg.Sandbox.Codex != "" {
+	if c.st.Agent == "Codex" {
 		if err := c.launch([]string{"app-server", "--listen", "stdio://"}, "", &codexRun{}); err != nil {
 			return err
 		}
@@ -245,7 +251,7 @@ func (c *conv) start() error {
 		_ = os.Remove(f.Name())
 		return err
 	}
-	addr, token := c.s.AgentEndpoint()
+	addr, token := c.agentEndpoint()
 	mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"dalcy": map[string]any{
 		"command": c.app.cfg.Sandbox.Bridge, "args": []string{"mcp"},
 		"env": map[string]string{"DALCY_UI_ADDR": addr, "DALCY_UI_TOKEN": token}}}})
@@ -279,7 +285,7 @@ func (c *conv) prompt(edit bool) string {
 }
 
 func (c *conv) launch(args []string, state string, codex *codexRun) error {
-	cfg := c.app.cfg.Sandbox
+	cfg := c.app.profile(c.st.Agent)
 	cfg.State = state
 	cfg.EditDir = ""
 	var temp string
@@ -551,9 +557,7 @@ func (c *conv) stop(why string) {
 	c.expireRequests(r, why)
 	close(r.in)
 	time.AfterFunc(2*time.Second, r.cancel)
-	if r.codex != nil {
-		c.stopping = r.done
-	}
+	c.stopping = r.done
 	c.run, c.st.Status = nil, "stopped"
 	c.settle()
 	c.notice(why)

@@ -20,11 +20,14 @@ type Sandbox interface {
 
 // Config is what the driver launches.
 type Config struct {
-	Folder   string              // the opened folder, absolute
-	StateDir string              // where the conversation is saved for a later dalcy-ui; "" saves nothing
-	Sandbox  sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
-	Model    string              // passed as --model when set
-	Guide    string              // installed dalcy's project guide
+	Folder      string              // the opened folder, absolute
+	StateDir    string              // where the conversation is saved for a later dalcy-ui; "" saves nothing
+	Sandbox     sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
+	Model       string              // passed as --model when set
+	Guide       string              // installed dalcy's project guide
+	Default     string
+	Unavailable map[string]string // nil keeps the configured single agent
+	OnSwitch    func(string)
 }
 
 // Pages is the media app as the chat needs it: the page token check, the loaded revision, the selection and plans.
@@ -52,29 +55,48 @@ type App struct {
 	next   Pages
 	editor projectEditor
 
-	mu    sync.Mutex
-	convs map[*server.Session]*conv
-	work  sync.WaitGroup
+	mu       sync.Mutex
+	convs    map[*server.Session]*conv
+	selected string
+	work     sync.WaitGroup
 }
 
 // New returns the chat app. box and next must not be nil.
 func New(cfg Config, box Sandbox, next Pages) *App {
 	editor, _ := next.(projectEditor)
-	return &App{cfg: cfg, box: box, next: next, editor: editor, convs: map[*server.Session]*conv{}}
+	name := cfg.Default
+	if name == "" {
+		name = "Claude"
+		if cfg.Sandbox.Codex != "" {
+			name = "Codex"
+		}
+	}
+	if cfg.Unavailable[name] != "" && cfg.Unavailable[otherAgent(name)] == "" {
+		name = otherAgent(name)
+	}
+	return &App{cfg: cfg, box: box, next: next, editor: editor, convs: map[*server.Session]*conv{}, selected: name}
 }
 
-func (a *App) name() string {
-	if a.cfg.Sandbox.Codex != "" {
+func otherAgent(name string) string {
+	if name == "Claude" {
 		return "Codex"
 	}
 	return "Claude"
 }
 
+func (a *App) profile(name string) sandbox.AgentConfig {
+	cfg := a.cfg.Sandbox
+	if name == "Claude" {
+		cfg.Codex = ""
+	}
+	return cfg
+}
+
 // StartSession makes the session's conversation and stops its Claude when the session ends.
 func (a *App) StartSession(s *server.Session) {
-	c := &conv{app: a, s: s, st: State{Agent: a.name(), Status: "idle", Messages: []Message{}, Requests: []*Request{}}}
-	c.load()
 	a.mu.Lock()
+	c := &conv{app: a, s: s}
+	c.selectAgent(a.selected)
 	a.convs[s] = c
 	a.mu.Unlock()
 	a.work.Go(func() {
@@ -113,6 +135,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	a.mu.Unlock()
 	var body struct {
 		Text, ID, Revision string
+		Agent, Target      string
 		Allow, Confirm     bool
 		Token, Seq         int64
 		Chips              []string
@@ -139,10 +162,12 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		_, _ = w.Write(b)
 		return
 	case "POST /api/chat/send":
-		code, msg = c.send(w, body.Token, body.Seq, body.Text, body.Revision, body.Chips)
+		code, msg = c.send(w, body.Token, body.Seq, body.Text, body.Revision, body.Agent, body.Chips)
 		if code == 0 { // Current already wrote the refusal
 			return
 		}
+	case "POST /api/chat/agent":
+		code, msg = a.switchAgent(body.Target)
 	case "POST /api/chat/new":
 		code, msg = c.clear(body.Confirm)
 	case "POST /api/chat/answer":
@@ -166,6 +191,21 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 // ServeAgent answers the MCP bridge's tool calls. get_selection returns the selection or the live revision; propose_plan makes
 // a plan card, which only the user's Apply can apply.
 func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Session) {
+	a.mu.Lock()
+	c := a.convs[s]
+	a.mu.Unlock()
+	codex := a.cfg.Sandbox.Codex != ""
+	var active *run
+	if c != nil {
+		c.mu.Lock()
+		codex, active = c.st.Agent == "Codex", c.run
+		_, token := s.AgentEndpointFor(c.st.Agent)
+		c.mu.Unlock()
+		if a.cfg.Unavailable != nil && (active == nil || !s.AgentTokenMatches(r, token)) {
+			http.Error(w, "The agent has stopped.", http.StatusForbidden)
+			return
+		}
+	}
 	switch r.URL.Path {
 	case "/agent/tool/get_selection":
 		sel := a.next.Selection(s)
@@ -183,12 +223,9 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
 			return
 		}
-		if a.cfg.Sandbox.Codex != "" {
-			a.mu.Lock()
-			c := a.convs[s]
-			a.mu.Unlock()
+		if codex {
 			input, _ := json.Marshal(plan)
-			if !c.approveCodexPlan(r.Context(), "propose_plan", input) {
+			if c == nil || !c.approveCodexPlan(r.Context(), active, "propose_plan", input) {
 				http.Error(w, "The plan was declined or its request expired.", http.StatusForbidden)
 				return
 			}
@@ -205,12 +242,9 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			http.Error(w, "tighten takes revision, clip and language", http.StatusBadRequest)
 			return
 		}
-		if a.cfg.Sandbox.Codex != "" {
-			a.mu.Lock()
-			c := a.convs[s]
-			a.mu.Unlock()
+		if codex {
 			b, _ := json.Marshal(input)
-			if !c.approveCodexPlan(r.Context(), "tighten", b) {
+			if c == nil || !c.approveCodexPlan(r.Context(), active, "tighten", b) {
 				http.Error(w, "The plan was declined or its request expired.", http.StatusForbidden)
 				return
 			}

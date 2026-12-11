@@ -330,11 +330,12 @@ func (in *instance) serveAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not for browsers", http.StatusForbidden)
 		return
 	}
-	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var ss *Session
 	in.mu.Lock()
 	for _, s := range in.sessions {
-		if subtle.ConstantTimeCompare([]byte(token), []byte(s.agentToken)) == 1 {
+		_, claude := s.AgentEndpointFor("Claude")
+		_, codex := s.AgentEndpointFor("Codex")
+		if s.AgentTokenMatches(r, s.agentToken) || s.AgentTokenMatches(r, claude) || s.AgentTokenMatches(r, codex) {
 			ss = s
 		}
 	}

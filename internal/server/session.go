@@ -2,6 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"mime"
 	"net/http"
@@ -51,6 +55,18 @@ func (s *Session) Context() context.Context { return s.ctx }
 // AgentEndpoint returns the server address and the bearer token that the agent's MCP bridge sends to this
 // session's /agent/ routes.
 func (s *Session) AgentEndpoint() (string, string) { return s.addr, s.agentToken }
+
+// AgentEndpointFor returns a bearer token usable only by the named agent.
+func (s *Session) AgentEndpointFor(name string) (string, string) {
+	mac := hmac.New(sha256.New, []byte(s.agentToken))
+	_, _ = mac.Write([]byte(name))
+	return s.addr, hex.EncodeToString(mac.Sum(nil))
+}
+
+// AgentTokenMatches verifies the authorization for a bridge request.
+func (s *Session) AgentTokenMatches(r *http.Request, token string) bool {
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) == 1
+}
 
 // CSRF is the token the page sends in the X-Dalcy-CSRF header on writes.
 func (s *Session) CSRF() string { return s.csrf }
