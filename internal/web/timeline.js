@@ -81,7 +81,7 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
 const ids = T.counter();
 const tl = {
   project: null, rev: 0, csrf: "", token: 0, tokenAsk: 0, tokenWait: null, stale: false,
-  online: false, busy: false, link: "idle", renewal: null,
+  online: false, busy: false, link: "idle", renewal: null, projectVersion: "", projectChanging: false,
 };
 
 // LINK is the page's one state machine for what it waits on from dalcy-ui, held in tl.link and changed only by move:
@@ -189,7 +189,7 @@ function showProject(p) {
   const sources = $("sources"), importer = $("import");
   if (sources) {
     const target = p.state === "none" ? $("media") : sources;
-    if (importer.parentElement !== target) {
+    if (importer.parentElement && importer.parentElement !== target) {
       const before = p.state === "none" ? $("new-edit") : $("sources-list");
       target.insertBefore(importer, before);
     }
@@ -214,7 +214,8 @@ function controls() {
   const noProject = ready ? "" : !p ? loading : p.state === "none" ? "To start a project, choose New edit in Media." :
     "The folder has no project dalcy check accepts.";
   const shown = typeof vw === "object" && vw.shown;
-  const projectAction = ask || (picker.busy ? "Updating projects…" : im.busy ? "Files are being added." : "");
+  const projectAction = ask || (tl.projectChanging ? "Updating projects…" :
+    typeof im === "object" && im.busy ? "Files are being added." : "");
   const why = {
     "project-select": projectAction,
     "project-create": projectAction,
@@ -259,14 +260,22 @@ function controls() {
 
 }
 
+function projectResponse(r) {
+  const version = r.headers.get("X-Dalcy-Project");
+  if (version && tl.projectVersion && version !== tl.projectVersion) {
+    tl.stale = true;
+    document.dispatchEvent(new CustomEvent("project-version-changed", { detail: version }));
+    return false;
+  }
+  tl.projectVersion ||= version || "";
+  return true;
+}
+
 // refused handles dalcy-ui refusing the page itself, and reports whether r was such a refusal: a later page took
 // over (the page is out of date), the token is unknown, or the CSRF value was refused. The page drops what was refused
 // and renews it.
 function refused(r) {
-  if (!currentProject(r.headers.get("X-Dalcy-Project"))) {
-    tl.stale = true;
-    return true;
-  }
+  if (!projectResponse(r)) return true;
   const page = r.headers.get("X-Dalcy-Page");
   if (page && r.headers.get("X-Dalcy-Token") !== String(tl.token)) return true; // about a token the page dropped
   if (page === "stale") outOfDate();
@@ -323,7 +332,7 @@ async function loadProject() {
     const r = await fetch("/api/project", { cache: "no-store", signal });
     return [r, r.ok ? await r.json() : null];
   });
-  if (!currentProject(r.headers.get("X-Dalcy-Project")) || !r.ok) return;
+  if (!projectResponse(r) || !r.ok) return;
   tl.csrf = r.headers.get("X-Dalcy-CSRF") || tl.csrf;
   try { await pageToken(); } catch { return; } finally { controls(); } // the project shows once the page has its token
   showProject(p);
@@ -343,10 +352,10 @@ function pageToken() {
     try {
       const [r, token] = await timed(async (signal) => {
         const r = await fetch("/api/page", { method: "POST", cache: "no-store", body: "{}", signal,
-          headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": picker.version } });
+          headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": tl.projectVersion } });
         return [r, r.ok ? (await r.json()).token : 0];
       });
-      if (!currentProject(r.headers.get("X-Dalcy-Project"))) throw new Error("The active project changed.");
+      if (!projectResponse(r)) throw new Error("The active project changed.");
       if (r.status === 403) tl.csrf = "";
       if (!r.ok) throw new Error("dalcy-ui answered " + r.status + " to the page token request");
       if (ask !== tl.tokenAsk) return pageToken();
@@ -394,7 +403,7 @@ async function post(path, body, signal) {
     const token = tl.csrf && tl.token ? tl.token : await renew();
     const r = await fetch(path, {
       method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
-      headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": picker.version },
+      headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": tl.projectVersion },
     });
     if (n === 2 || !refused(r) || tl.stale) return r; // a later page took over: never sent again
   }
@@ -410,7 +419,7 @@ async function upload(file, shown) {
       x.open("POST", "/api/upload?name=" + encodeURIComponent(file.name) + "&token=" + token);
       x.setRequestHeader("Content-Type", "application/octet-stream");
       x.setRequestHeader("X-Dalcy-CSRF", tl.csrf);
-      x.setRequestHeader("X-Dalcy-Project", picker.version);
+      x.setRequestHeader("X-Dalcy-Project", tl.projectVersion);
       x.upload.onprogress = (e) => { if (e.lengthComputable) shown(Math.floor(100 * e.loaded / e.total) + "%"); };
       x.onload = () => done({ ok: x.status === 200, status: x.status, text: x.responseText,
         headers: { get: (h) => x.getResponseHeader(h) } });
