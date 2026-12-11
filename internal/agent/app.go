@@ -24,6 +24,7 @@ type Config struct {
 	StateDir string              // where the conversation is saved for a later dalcy-ui; "" saves nothing
 	Sandbox  sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
 	Model    string              // passed as --model when set
+	Guide    string              // installed dalcy's project guide
 }
 
 // Pages is the media app as the chat needs it: the page token check, the loaded revision, the selection and plans.

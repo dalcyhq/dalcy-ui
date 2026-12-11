@@ -49,11 +49,8 @@ type cardList struct {
 	Cards []Card `json:"cards"`
 }
 
-// opFields are the fields dalcy's ops take; planID is the form of dalcy's plan IDs.
-var (
-	opFields = map[string]struct{}{"op": {}, "id": {}, "from": {}, "to": {}, "effects": {}, "rect": {}}
-	planID   = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
-)
+// planID is the form of dalcy's plan IDs.
+var planID = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
 // setCards changes the session's cards under the lock and sends them.
 func (a *App) setCards(s *server.Session, change func()) {
@@ -84,8 +81,7 @@ func (a *App) card(s *server.Session, key int64) *Card {
 	return nil
 }
 
-// newCard checks a plan before dalcy runs and adds its card: the ops take only dalcy's op fields, and the revision
-// must be the live one. It returns the card, or the HTTP status and reason it refused.
+// newCard checks a plan's shape and revision before dalcy runs and adds its card.
 func (a *App) newCard(s *server.Session, origin, name, revision string, ops []json.RawMessage, frame int) (*Card,
 	int, string) {
 	if len(ops) == 0 || len(ops) > 50 || name == "" || len(name) > 200 {
@@ -93,15 +89,8 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 	}
 	for _, op := range ops {
 		var m map[string]json.RawMessage
-		var kind string
-		if json.Unmarshal(op, &m) != nil || json.Unmarshal(m["op"], &kind) != nil ||
-			kind != "range.cut" && kind != "layer.add" {
-			return nil, http.StatusBadRequest, "each op is a range.cut or a layer.add"
-		}
-		for k := range m {
-			if _, ok := opFields[k]; !ok {
-				return nil, http.StatusBadRequest, "an op takes only op, id, from, to, effects and rect, not " + k
-			}
+		if json.Unmarshal(op, &m) != nil || m == nil {
+			return nil, http.StatusBadRequest, "each op must be an object"
 		}
 	}
 	a.mu.Lock()

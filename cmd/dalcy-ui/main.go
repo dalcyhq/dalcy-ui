@@ -96,7 +96,7 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	}
 	pages := media.New(folder, launcher, web.Files)
 	defer pages.Wait() // no dalcy job outlives dalcy-ui
-	app, err := chat(folder, launcher, pages)
+	app, err := chat(ctx, folder, launcher, pages)
 	if err == nil && youtubeClient != "" {
 		app, err = signIn(youtubeClient, app, pages, listen)
 	}
@@ -119,7 +119,7 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 
 // chat puts the drawer's chat routes and Claude in front of next when claude is installed. The conversation is saved
 // under $XDG_STATE_HOME/dalcy-ui (~/.local/state/dalcy-ui by default), outside the folder.
-func chat(folder string, launcher *sandbox.Launcher, next *media.App) (server.App, error) {
+func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *media.App) (server.App, error) {
 	claude, err := exec.LookPath("claude")
 	if err != nil {
 		return next, nil // the drawer says Claude is not installed
@@ -129,8 +129,15 @@ func chat(folder string, launcher *sandbox.Launcher, next *media.App) (server.Ap
 	if err := errors.Join(herr, serr); err != nil {
 		return nil, err
 	}
+	guide, err := launcher.Run(ctx, sandbox.DalcyRead, folder, "guide", "project")
+	if err != nil {
+		return nil, fmt.Errorf("read dalcy project guide: %w", err)
+	}
+	if guide.ExitCode != 0 {
+		return nil, fmt.Errorf("read dalcy project guide: %s", strings.TrimSpace(string(guide.Stderr)))
+	}
 	cfg := agent.Config{Folder: folder, StateDir: stateDir(home),
-		Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}}
+		Sandbox: sandbox.AgentConfig{Home: home, Claude: claude, Bridge: self}, Guide: string(guide.Stdout)}
 	return agent.New(cfg, launcher, next), nil
 }
 

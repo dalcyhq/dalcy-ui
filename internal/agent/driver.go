@@ -179,7 +179,7 @@ func (c *conv) start() error {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages",
 		"--restricted", "--tools", "Read,Glob,Grep", "--strict-mcp-config", "--mcp-config", string(mcp),
-		"--permission-prompt-tool", "stdio", "--append-system-prompt", instruction}
+		"--permission-prompt-tool", "stdio", "--append-system-prompt", instruction + "\n\nDalcy project guide:\n" + c.app.cfg.Guide}
 	if c.app.cfg.Model != "" {
 		args = append(args, "--model", c.app.cfg.Model)
 	}
