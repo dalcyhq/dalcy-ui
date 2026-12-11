@@ -53,8 +53,9 @@ cannot switch to External. Use the new project's client file for dalcy-ui. [Goog
    can require ownership proof at the **Publish app** step itself.
    [Google's brand verification steps][brand-verification] · [Google's personal-use exception][personal-use]
 5. In Google Auth platform, open **Data Access** and click **Add or Remove Scopes**. Select
-   `https://www.googleapis.com/auth/youtube.upload`. If the scope is missing from the list, paste it into **Manually
-   add scopes** and click **Add to Table**. Click **Update**, then **Save** on the Data Access page.
+   `https://www.googleapis.com/auth/youtube.upload` and `https://www.googleapis.com/auth/youtube.readonly`. If a scope
+   is missing from the list, paste it into **Manually add scopes** and click **Add to Table**. Click **Update**, then
+   **Save** on the Data Access page. Sign in again after adding the scopes.
    [Google's scope settings][data-access]
 6. In Google Auth platform, open **Clients**, click **Create Client**, and choose **Web application**. Add the HTTPS
    callback above as the first entry under **Authorized redirect URIs** and click **Create**.
@@ -100,7 +101,7 @@ dalcy-ui refuses to start when no `--tailscale-user` is given, or when the clien
 Sign in to YouTube. Use the Google Account that owns the channel. If Google shows "Google hasn’t verified this app",
 check that the client is the one you just created, choose **Advanced**, follow the link to continue to your app, and
 allow the upload permission. Google sends the phone back to a page that says the sign-in finished. Its link returns
-to dalcy-ui, where the YouTube dialog says "Signed in to YouTube." or why the sign-in failed. dalcy-ui
+to dalcy-ui, where the YouTube dialog shows the channel or why the sign-in failed. dalcy-ui
 keeps the token in `$XDG_STATE_HOME/dalcy-ui/youtube-token.json` (`~/.local/state/dalcy-ui/` by default). Sign in to
 YouTube again replaces it.
 

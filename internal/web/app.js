@@ -168,8 +168,13 @@ async function loadYouTube() {
   const line = $("youtube-upload-state");
   yt.upOff = yt.off || (!st.signed_in ? "Sign in to YouTube first." : !st.final ? "Render the video first." :
     up && up.state === "uploading" ? "An upload is running." : "");
-  $("youtube-signin").textContent = st.signed_in ? "Sign in to YouTube again" : "Sign in to YouTube";
-  $("youtube-state").textContent = st.problem || (st.signed_in ? "Signed in to YouTube." : "");
+  const busy = up && up.state === "uploading";
+  $("youtube-signed-out").hidden = !!st.signed_in;
+  $("youtube-signed-in").hidden = !st.signed_in;
+  $("youtube-needs-render").hidden = !st.signed_in || !!st.final || !!busy;
+  $("youtube-form").hidden = !st.signed_in || !st.final || !!busy;
+  $("youtube-state").textContent = st.problem || (st.signed_in ?
+    (st.identity ? "Signed in as " + st.identity : "Signed in (name unavailable)") : "");
   line.textContent = !up ? (yt.starting ? "Waiting for upload status." : st.final ? "Uploads " + st.final + "." : "") : up.state === "uploading" ?
     "Uploading " + up.name + ": " + size(up.sent) + " of " + size(up.total) + "." :
     up.state === "failed" ? "Upload of " + up.name + " failed: " + up.error : "Uploaded " + up.name + ": ";
@@ -185,6 +190,11 @@ async function youTubeUpload() {
   if (r && !r.ok) $("youtube-upload-state").textContent = "Upload refused: " + (await r.text()).trim();
   else if (!r) $("youtube-upload-state").textContent = "dalcy-ui did not answer; try again.";
   if (r && r.ok) { yt.starting = true; yt.up = null; loadYouTube(); }
+}
+async function youTubeSignOut() {
+  const r = await post("/api/youtube/signout", {}).catch(() => null);
+  if (!r || !r.ok) $("youtube-state").textContent = r ? (await r.text()).trim() : "Sign out failed; try again.";
+  else loadYouTube();
 }
 document.getElementById("youtube-title").addEventListener("input", (e) => {
   document.getElementById("youtube-count").textContent = String(e.target.value.length);

@@ -69,10 +69,10 @@ func (a *App) uploadPost(w http.ResponseWriter, r *http.Request, s *server.Sessi
 	if !a.pages.Current(w, s, m.Token) {
 		return
 	}
-	tok, terr := a.load()
 	f, name, ferr := a.pages.OpenFinal(s)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	tok, terr := a.load()
 	switch {
 	case terr != nil:
 		http.Error(w, "sign in to YouTube first", http.StatusConflict)
@@ -107,7 +107,13 @@ func (a *App) upload(ctx context.Context, f *os.File, m meta, tok *oauth2.Token)
 	}
 	var re *oauth2.RetrieveError
 	if errors.As(err, &re) {
+		if re.ErrorCode == "invalid_grant" {
+			a.forgetRefused(tok)
+		}
 		err = fmt.Errorf("sign in to YouTube again (%s)", re.ErrorCode)
+	} else if errors.Is(err, errTokenRefused) {
+		a.forgetRefused(tok)
+		err = errors.New("sign in to YouTube again (token refused)")
 	}
 	a.mu.Lock()
 	a.up.State, a.up.URL = "done", "https://www.youtube.com/watch?v="+id
@@ -203,11 +209,16 @@ func (a *App) send(ctx context.Context, c *http.Client, f *os.File, size int64, 
 	}
 }
 
+var errTokenRefused = errors.New("YouTube refused the token")
+
 // refused closes resp and, unless it is a success, returns YouTube's reason.
 func refused(resp *http.Response) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 == 2 {
 		return nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errTokenRefused
 	}
 	var e struct {
 		Error struct {
