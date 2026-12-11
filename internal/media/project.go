@@ -26,7 +26,9 @@ type Project struct {
 	Media map[string]Source `json:"media,omitempty"`
 	// Ops are the project file's ops as written, sent only when the file read has the checked revision, so each one
 	// pairs with the Check step of its index.
-	Ops []map[string]any `json:"ops,omitempty"`
+	Ops        []map[string]any `json:"ops,omitempty"`
+	Applied    []string         `json:"applied,omitempty"`
+	AppliedOps []int            `json:"applied_ops,omitempty"`
 
 	revision    string // the revision in Check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
@@ -98,6 +100,7 @@ func (a *App) project(s *server.Session, out checkedProject, check []byte) Proje
 		fps: int(math.Round(out.Fps)), frames: out.Frames}
 	files, ops := readProject(a.folder, out.Revision)
 	p.Ops = ops
+	_ = a.inRoot(func(root *os.Root) error { p.Applied, p.AppliedOps = appliedAt(root, out.Revision); return nil })
 	for _, c := range out.Clips {
 		if c.Media == "" {
 			continue // a color or text clip

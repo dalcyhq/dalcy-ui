@@ -46,9 +46,32 @@ V.applied = (c, ops) => (c.steps || []).map((s) => {
     detail: "Applied to " + range };
 });
 
+V.mergeApplied = (steps, edits, positions) => {
+  const result = [], slots = [];
+  let last = 0;
+  edits.forEach((_, i) => { last = Math.max(last, Math.min(Math.max(positions[i] ?? steps.length, 0), steps.length));
+    slots.push(last); });
+  let j = 0;
+  for (let i = 0; i <= steps.length; i++) {
+    while (j < edits.length && slots[j] === i) result.push({ title: edits[j++], detail: "" });
+    if (i < steps.length) result.push(steps[i]);
+  }
+  return result;
+};
+
+V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
+  if (!clip.transition) return [];
+  const match = /^tracks\[(\d+)\]\.clips\[(\d+)\]$/.exec(clip.path || "");
+  const prefix = match && `track ${Number(match[1]) + 1}, clip ${Number(match[2]) + 1}, transition`;
+  if (prefix && edits.some((entry) => entry.startsWith(prefix + ":") || entry.startsWith(prefix + ","))) return [];
+  const name = clip.transition[0].toUpperCase() + clip.transition.slice(1);
+  return [{ title: name + " into " + (clip.id || clip.path),
+    detail: clip.transition_frames + " frames at " + T.timecode(clip.start_frame, c.fps) }];
+});
+
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
-  shown: null, err: "", final: null, render: null, finalSend: null, finalErr: "" };
+  shown: null, previous: null, err: "", final: null, render: null, finalSend: null, finalErr: "" };
 
 function program() {
   const c = check(), job = vw.shown;
@@ -69,12 +92,17 @@ function show() {
   const mine = (j) => !!j && j.token === tl.token && j.id === seq && j.kind === vw.kind;
   const job = active && ([vw.preview, ...vw.jobs].find(mine) || null);
   vw.shown = job?.state === "done" && (job.files?.video || job.files?.image) ? job : null;
-  const out = vw.shown?.files || {};
+  if (vw.shown) vw.previous = vw.shown;
+  const updating = !!c && ((active && (!job || job.state === "waiting" || job.state === "running")) ||
+    V.finalState(vw.render, null, c.revision).busy);
+  const out = (vw.shown || (updating && vw.previous))?.files || {};
   if (out.video && video.getAttribute("src") !== out.video) video.src = out.video;
   if (out.image && image.getAttribute("src") !== out.image) image.src = out.image;
   video.hidden = !out.video;
   image.hidden = !out.image;
-  if (video.hidden && !video.paused) video.pause();
+  if ((video.hidden || updating) && !video.paused) video.pause();
+  $("viewer-updating").hidden = !updating;
+  $("result-picture").classList.toggle("updating-empty", updating && !out.video && !out.image);
   const status = job ? V.jobName(job, c.fps) + " · " + V.jobState(job, elapsed(job, performance.now())) :
     active ? "Preview pending…" : "Render a preview of the current edit.";
   $("viewer-label").textContent = status + (active && vw.err ? " " + vw.err : "");
@@ -182,13 +210,9 @@ function previewLive() {
 }
 
 function showApplied() {
-  const c = check(), items = c ? V.applied(c, tl.project.ops) : [];
-  for (const clip of c?.clips || []) {
-    if (!clip.transition) continue;
-    const name = clip.transition[0].toUpperCase() + clip.transition.slice(1);
-    items.push({ title: name + " into " + (clip.id || clip.path),
-      detail: clip.transition_frames + " frames at " + T.timecode(clip.start_frame, c.fps) });
-  }
+  const c = check(), items = c ? V.mergeApplied(V.applied(c, tl.project.ops), tl.project.applied || [],
+    tl.project.applied_ops || []) : [];
+  items.push(...V.transitions(c, tl.project.applied || []));
   $("applied-count").textContent = items.length ? "(" + items.length + ")" : "";
   $("applied-empty").hidden = items.length > 0;
   $("applied-list").replaceChildren(...items.map(({ title, detail }) => {

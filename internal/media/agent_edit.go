@@ -112,7 +112,15 @@ func (a *App) ApplyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return root.Rename(temp, projectFile)
+		if err := saveApplied(root, live, data); err != nil {
+			return err
+		}
+		if err := root.Rename(temp, projectFile); err != nil {
+			return err
+		}
+		// The checked revision still makes a pending record visible if this second write fails.
+		_ = commitApplied(root, candidate)
+		return nil
 	})
 	if errors.Is(err, errProjectChanged) {
 		a.load(s)
