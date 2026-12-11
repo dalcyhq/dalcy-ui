@@ -26,7 +26,7 @@ type Session struct {
 	addr       string // the address that reaches the server from this machine
 	root       *os.Root
 	ctx        context.Context
-	cancel     context.CancelFunc
+	cancel     context.CancelCauseFunc
 
 	mu        sync.Mutex
 	artifacts map[string]artifact
@@ -39,7 +39,7 @@ type Session struct {
 type artifact struct{ rel, ctype, name string } // name is a download's file name, "" for others
 
 func newSession(base context.Context, root *os.Root) *Session {
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := context.WithCancelCause(base)
 	return &Session{id: randHex(32), csrf: randHex(32), agentToken: randHex(32), root: root, ctx: ctx, cancel: cancel,
 		artifacts: map[string]artifact{}, subs: map[chan struct{}]string{}, latest: map[string][]byte{},
 		vers: map[string]int{}}

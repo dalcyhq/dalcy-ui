@@ -85,7 +85,7 @@ func (a *App) uploadPost(w http.ResponseWriter, r *http.Request, s *server.Sessi
 	default:
 		a.up = &Upload{State: "uploading", Name: name}
 		a.sent.Store(0)
-		go a.upload(s.Context(), f, m, tok)
+		a.work.Go(func() { a.upload(s.Context(), f, m, tok) })
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

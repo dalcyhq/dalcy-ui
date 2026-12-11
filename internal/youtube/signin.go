@@ -62,6 +62,7 @@ type App struct {
 	pages Pages
 	api   string
 	next  server.App
+	work  sync.WaitGroup
 	sent  atomic.Int64 // bytes of the running upload sent
 
 	mu      sync.Mutex
@@ -96,6 +97,16 @@ func New(cfg Config, next server.App) (*App, error) {
 
 // RedirectHost must reach dalcy-ui through tailscale serve.
 func (a *App) RedirectHost() string { u, _ := url.Parse(a.conf.RedirectURL); return u.Host }
+
+// Busy reports whether an upload is in progress.
+func (a *App) Busy() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.up != nil && a.up.State == "uploading"
+}
+
+// Wait drains the upload after its session is cancelled.
+func (a *App) Wait() { a.work.Wait() }
 
 func (a *App) StartSession(s *server.Session) { a.next.StartSession(s) }
 

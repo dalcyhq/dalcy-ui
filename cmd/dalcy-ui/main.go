@@ -87,23 +87,14 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	if err != nil {
 		return err
 	}
-	if err := sandbox.CheckFolder(folder); err != nil {
-		return err
-	}
 	launcher, err := sandbox.New(sandbox.Config{Bwrap: tools.Bwrap, Dalcy: tools.Dalcy, FFmpeg: tools.FFmpeg})
 	if err != nil {
 		return err
 	}
-	pages := media.New(folder, launcher, web.Files)
-	defer pages.Wait() // no dalcy job outlives dalcy-ui
-	app, err := chat(ctx, folder, launcher, pages)
-	if err == nil && youtubeClient != "" {
-		app, err = signIn(youtubeClient, app, pages, listen)
+	build := func(folder string) (server.ProjectApp, error) {
+		return projectApp(ctx, folder, launcher, listen, youtubeClient)
 	}
-	if err != nil {
-		return err
-	}
-	ctrl, err := server.New(folder, app).WithListen(listen).Run(ctx)
+	ctrl, err := server.NewProjects(folder, build).WithListen(listen).Run(ctx)
 	if err != nil {
 		return err
 	}
@@ -115,6 +106,42 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 		return err
 	}
 	return nil
+}
+
+func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, listen server.Listen,
+	youtubeClient string) (server.ProjectApp, error) {
+	if err := sandbox.CheckFolder(folder); err != nil {
+		return server.ProjectApp{}, err
+	}
+	pages := media.New(folder, launcher, web.Files)
+	app, err := chat(ctx, folder, launcher, pages)
+	if err != nil {
+		return server.ProjectApp{}, err
+	}
+	type work interface {
+		Busy() bool
+		Wait()
+	}
+	workers := []work{pages}
+	if drawer, ok := app.(*agent.App); ok {
+		workers = append(workers, drawer)
+	}
+	if youtubeClient != "" {
+		yt, err := signIn(youtubeClient, app, pages, listen)
+		if err != nil {
+			return server.ProjectApp{}, err
+		}
+		app, workers = yt, append(workers, yt)
+	}
+	busy := func() bool {
+		return slices.ContainsFunc(workers, work.Busy)
+	}
+	wait := func() {
+		for _, worker := range workers {
+			worker.Wait()
+		}
+	}
+	return server.ProjectApp{App: app, Busy: busy, Wait: wait, Current: pages.Current}, nil
 }
 
 // chat puts the drawer's chat routes and Claude in front of next when claude is installed. The conversation is saved
@@ -151,7 +178,7 @@ func stateDir(home string) string {
 }
 
 // signIn puts the YouTube sign-in in front of next; Google's redirect must reach dalcy-ui through tailscale serve.
-func signIn(client string, next server.App, pages *media.App, listen server.Listen) (server.App, error) {
+func signIn(client string, next server.App, pages *media.App, listen server.Listen) (*youtube.App, error) {
 	home, herr := os.UserHomeDir()
 	g, _ := next.(youtube.Guard) // Claude's sandbox must not reach the token
 	yt, err := youtube.New(youtube.Config{ClientFile: client, StateDir: stateDir(home), Guard: g, Pages: pages}, next)

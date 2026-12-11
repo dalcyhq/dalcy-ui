@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -45,7 +46,7 @@ func (s *Session) Streams(page string) int {
 }
 
 // serveEvents streams the session's events as Server-Sent Events until the request, the session or the server ends.
-// When the session or the server ends, the last event is "ended", so the page says so instead of reconnecting.
+// The last event tells the page whether its session ended or the active project changed.
 func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -82,7 +83,11 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if s.ctx.Err() != nil { // the server's requests end with it too
-			_, _ = w.Write([]byte("event: ended\ndata: {}\n\n"))
+			if created, ok := context.Cause(s.ctx).(projectChange); ok {
+				_, _ = fmt.Fprintf(w, "event: project-changed\ndata: %t\n\n", created)
+			} else {
+				_, _ = w.Write([]byte("event: ended\ndata: {}\n\n"))
+			}
 			flusher.Flush()
 		}
 		return
