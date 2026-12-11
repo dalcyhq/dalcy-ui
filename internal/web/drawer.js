@@ -193,7 +193,7 @@ function sendFrom(field) {
 }
 
 function focusComposer() {
-  for (const id of ["viewer", "media", "plan-review"]) $(id).close();
+  for (const id of ["viewer", "plan-review"]) $(id).close();
   $("drawer-text").focus();
 }
 

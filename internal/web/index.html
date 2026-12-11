@@ -13,8 +13,7 @@
 </head>
 <body>
 <header>
-  <div class="workspace-heading"><h1><span class="brand">dalcy-ui</span> <span id="folder"></span></h1>
-    <button type="button" data-action="open-media" aria-haspopup="dialog">Media</button></div>
+  <div class="workspace-heading"><h1><span class="brand">dalcy-ui</span> <span id="folder"></span></h1></div>
   <div id="project-picker" hidden>
     <label for="project-select">Project</label>
     <select id="project-select"></select>
@@ -32,15 +31,17 @@
   <section id="viewer-box" class="why-scope" aria-labelledby="preview-title">
     <div class="workspace-heading">
       <h2 id="preview-title">Result</h2>
-      <div class="tools">
+      <div id="render-tools" class="tools" hidden>
         <button id="draft-here" type="button">Render preview</button>
         <button id="next-preview" type="button">Next preview</button>
       </div>
     </div>
     <p id="project-error" class="note-line" role="alert"></p>
+    <p id="empty-project" class="note-line">Add clips to start.</p>
+    <div id="result-controls" hidden>
     <div id="result-picture">
       <video id="viewer-video" controls playsinline preload="metadata" hidden></video>
-      <img id="viewer-still" alt="Still from the current edit" hidden>
+      <img id="viewer-still" alt="Still from the current project" hidden>
       <div id="viewer-updating" role="status" hidden>Updating the video…</div>
     </div>
     <div class="workspace-heading">
@@ -51,25 +52,27 @@
     <p id="final" class="facts-line"><button id="final-render" type="button">Render video</button>
       <span id="final-state" role="status"></span> <a id="final-save" download hidden>Save to phone</a>
       <button type="button" data-action="open-youtube" aria-haspopup="dialog">YouTube</button></p>
-    <details id="sources" open>
-      <summary>Sources <span id="sources-count" class="facts-line"></span></summary>
+    </div>
+    <section id="sources" aria-labelledby="sources-title">
+      <h2 id="sources-title">Sources <span id="sources-count" class="facts-line"></span></h2>
+      <p id="timeline-status" class="note-line" role="status"></p>
       <div id="import" class="why-scope">
-        <label>Add clips <input id="import-files" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v"
-          multiple disabled></label>
+        <button id="add-clips" type="button" disabled>Add clips</button>
+        <input id="import-files" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple hidden>
         <p class="why note-line" role="status"></p>
         <ul id="import-state"></ul>
       </div>
       <ul id="sources-list" aria-label="Sources"></ul>
-    </details>
+    </section>
     <details id="activity" hidden>
       <summary>Jobs <span id="job-status" class="facts-line"></span></summary>
       <ol id="jobs" aria-label="Jobs"></ol>
     </details>
     <details id="applied" open>
-      <summary>Applied edits <span id="applied-count" class="facts-line"></span></summary>
+      <summary>Applied changes <span id="applied-count" class="facts-line"></span></summary>
       <p class="facts-line">Oldest first. To change or undo one, use the chat.</p>
-      <ol id="applied-list" aria-label="Applied edits"></ol>
-      <p id="applied-empty" class="note-line">No edits are applied yet.</p>
+      <ol id="applied-list" aria-label="Applied changes"></ol>
+      <p id="applied-empty" class="note-line">No changes are applied yet.</p>
     </details>
     <p id="plans-note" class="note-line" role="status"></p>
   </section>
@@ -113,7 +116,7 @@
 </dialog>
 <dialog id="plan-review" aria-labelledby="plan-review-title">
   <div class="review-heading">
-    <h2 id="plan-review-title">Review edit</h2>
+    <h2 id="plan-review-title">Review changes</h2>
     <button type="button" data-action="review-plans-close" aria-label="Close plan review">×</button>
   </div>
   <label id="review-picker" hidden>Plan <select id="review-card"></select></label>
@@ -121,16 +124,6 @@
   <p id="review-note" class="note-line" role="status"></p>
   <ul id="plans" aria-label="Plans"></ul>
 </dialog>
-<dialog id="media" class="why-scope" aria-labelledby="media-title">
-    <div class="media-heading">
-      <h2 id="media-title">Media</h2>
-      <button type="button" data-action="close-media" aria-label="Close Media">×</button>
-    </div>
-    <button id="new-edit" type="button">New edit</button>
-    <p id="timeline-status" class="note-line" role="status"></p>
-    <p class="why note-line" role="status"></p>
-    <ul id="files"></ul>
-  </dialog>
 <dialog id="youtube" class="why-scope" aria-labelledby="youtube-heading">
     <div class="media-heading">
       <h2 id="youtube-heading">YouTube</h2>

@@ -1,7 +1,6 @@
 "use strict";
 
-// The media page: one card per file with dalcy probe's facts and the file's dalcy sheet. The server sends the whole
-// listing as a "media" event each time something changes; the page also loads it once on start and on reconnect.
+// The server sends the media listing whenever it changes, and the page loads it on start and reconnect.
 
 function size(n) {
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -16,49 +15,11 @@ function length(s) {
   return m + ":" + sec.toFixed(2).padStart(5, "0");
 }
 
-function rate(v) {
-  const fps = v.rate_num / v.rate_den;
-  return (Number.isInteger(fps) ? fps : fps.toFixed(3)) + " fps";
-}
-
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
-}
-
-function facts(f) {
-  const out = [size(f.size)];
-  const p = f.probe;
-  if (!p) return out;
-  out.push(length(p.duration_s));
-  if (p.video) out.push(p.video.width + "×" + p.video.height, rate(p.video), p.video.codec);
-  if (p.audio) out.push(p.audio.codec + " " + p.audio.sample_rate / 1000 + " kHz " + p.audio.channels + " ch");
-  return out;
-}
-
-function card(f) {
-  const li = el("li", "file");
-  const thumb = el("div", "thumb");
-  if (f.sheet) {
-    const img = el("img");
-    img.src = f.sheet;
-    img.alt = "Sheet of " + f.name;
-    Object.assign(img.dataset, { action: "open-sheet", file: f.name });
-    thumb.append(img);
-  } else {
-    const wait = f.probe ? "making sheet…" : "reading…";
-    thumb.append(el("span", "note", f.error || f.sheet_error || (f.done ? "no picture" : wait)));
-  }
-  const info = el("div", "info");
-  info.append(el("h2", "", f.name));
-  const ul = el("ul", "facts");
-  for (const x of facts(f)) ul.append(el("li", "", x));
-  info.append(ul);
-  if (f.error) info.append(el("p", "error", f.error));
-  li.append(thumb, info);
-  return li;
 }
 
 function openSheet(f) {
@@ -77,11 +38,16 @@ async function importFiles(files) {
   controls();
   const rows = files.map((f) => el("li", "", f.name + " · waiting"));
   document.getElementById("import-state").replaceChildren(...rows);
+  let attemptedStart = false;
   for (const [i, file] of files.entries()) {
     const shown = (s) => { rows[i].textContent = file.name + " · " + s; };
     try {
       const r = await upload(file, shown);
       shown(r.ok ? "added" : "not added: " + (refused(r) ? "the page was setting itself up; try again" : r.text.trim()));
+      if (r.ok && !attemptedStart && tl.project?.state === "none") {
+        attemptedStart = true;
+        await startProject();
+      }
     } catch (err) {
       shown("not added: " + err.message);
     }
@@ -115,15 +81,27 @@ function sourcePath(path) {
 function showSources() {
   const project = sourceProject, clips = project?.state === "ready" ? project.check?.clips || [] : [];
   const items = [...new Set(clips.map((clip) => clip.media).filter(Boolean))], media = project?.media || {};
-  document.getElementById("sources-count").textContent = items.length ? "(" + items.length + ")" : "";
-  document.getElementById("sources-list").replaceChildren(...items.map((key) => {
-    const source = media[key] || {}, name = source.file || key, f = sheets.get(sourcePath(name));
+  const entries = items.map((key) => ({ key, source: media[key] || {} }));
+  for (const name of sheets.keys()) {
+    if (!entries.some(({ key, source }) => sourcePath(source.file || key) === name)) {
+      entries.push({ key: name, source: { file: name } });
+    }
+  }
+  document.getElementById("sources-count").textContent = entries.length ? "(" + entries.length + ")" : "";
+  document.getElementById("sources-list").replaceChildren(...entries.map(({ key, source }) => {
+    const name = source.file || key, f = sheets.get(sourcePath(name));
     const li = document.createElement("li"), pic = el("div", "source-pic"), info = document.createElement("div");
     const facts = el("span", "facts-line"), update = (duration) => {
       facts.textContent = [key !== name ? key : "", length(duration)].filter(Boolean).join(" · ");
     };
     update(f?.probe?.duration_s);
-    if (f?.sheet) pic.append(Object.assign(document.createElement("img"), { src: f.sheet, alt: "Sheet of " + name }));
+    if (f?.sheet) {
+      const button = el("button");
+      button.type = "button";
+      Object.assign(button.dataset, { action: "open-sheet", file: f.name });
+      button.append(Object.assign(document.createElement("img"), { src: f.sheet, alt: "Sheet of " + name }));
+      pic.append(button);
+    }
     else if (source.url && /\.(png|jpe?g)$/i.test(name)) {
       pic.append(Object.assign(document.createElement("img"), { src: source.url, alt: "Preview " + name }));
     }
@@ -150,10 +128,10 @@ function render(listing) {
   const files = listing.files;
   sheets.clear();
   for (const f of files) sheets.set(f.name, f);
-  document.getElementById("files").replaceChildren(...files.map(card));
   const done = files.filter((f) => f.done).length;
   document.getElementById("status").textContent = files.length === 0 ? "No media files in this folder." :
-    done === files.length ? files.length + " media files" : "Reading " + done + " of " + files.length + " files…";
+    done === files.length ? files.length + (files.length === 1 ? " media file" : " media files") :
+      "Reading " + done + " of " + files.length + " files…";
   showSources();
 }
 
@@ -260,16 +238,16 @@ async function ensureDemoCopy() {
   try { return await demoCopyWait; } finally { demoCopyWait = null; }
 }
 
-function reloadProject(created = false) {
+function reloadProject() {
   if (projectPicker.navigating) return;
   projectPicker.navigating = true;
   events.close();
-  location.replace(created ? "/?new-project=1" : "/");
+  location.replace("/");
 }
 
 function projectVersionChanged() {
   projectPicker.changed = true;
-  // The catalog can reach this page before Create answers. Its answer decides whether to open Media.
+  // The catalog can reach this page before Create answers.
   if (!projectPicker.creating) reloadProject();
 }
 
@@ -322,7 +300,7 @@ async function changeProject(send, action) {
     const r = await send();
     if (!r.ok) throw new Error((await r.text()).trim());
     if (action === "rename") await loadProjects();
-    else reloadProject(action === "create");
+    else reloadProject();
   } catch (err) {
     status.textContent = err.message;
   } finally {
@@ -391,10 +369,6 @@ events.addEventListener("project-open", (e) => { if (observeProject(JSON.parse(e
 events.addEventListener("project-changed", (e) => reloadProject(JSON.parse(e.data)));
 events.addEventListener("projects", loadProjects);
 document.addEventListener("project-version-changed", projectVersionChanged);
-if (new URLSearchParams(globalThis.location?.search).get("new-project") === "1") {
-  history.replaceState(null, "", "/");
-  document.getElementById("media").showModal();
-}
 events.addEventListener("media", (e) => render(JSON.parse(e.data)));
 events.addEventListener("open", load);
 events.addEventListener("open", loadYouTube);
