@@ -184,38 +184,60 @@ func compareOps(old, next *yaml.Node, changes *[]string) {
 		newer = next.Content
 	}
 	previous := old.Content
-	// A bounded table avoids quadratic memory for unusually large operation lists.
-	if len(previous) > 0 && len(newer) > 1000000/len(previous) {
-		compareOpRange(previous, newer, 0, changes)
-		return
-	}
-	dp := make([][]int, len(previous)+1)
-	for i := range dp {
-		dp[i] = make([]int, len(newer)+1)
-	}
-	for i := len(previous) - 1; i >= 0; i-- {
-		for j := len(newer) - 1; j >= 0; j-- {
-			if sameNode(previous[i], newer[j]) {
-				dp[i][j] = 1 + dp[i+1][j+1]
-			} else {
-				dp[i][j] = max(dp[i+1][j], dp[i][j+1])
-			}
-		}
-	}
-	oldStart, newStart, i, j := 0, 0, 0, 0
-	for i < len(previous) && j < len(newer) {
-		if sameNode(previous[i], newer[j]) {
-			compareOpRange(previous[oldStart:i], newer[newStart:j], oldStart, changes)
-			i++
-			j++
-			oldStart, newStart = i, j
-		} else if dp[i+1][j] >= dp[i][j+1] {
-			i++
-		} else {
-			j++
-		}
+	var matches [][2]int
+	matchOps(previous, newer, 0, 0, &matches)
+	oldStart, newStart := 0, 0
+	for _, match := range matches {
+		compareOpRange(previous[oldStart:match[0]], newer[newStart:match[1]], oldStart, changes)
+		oldStart, newStart = match[0]+1, match[1]+1
 	}
 	compareOpRange(previous[oldStart:], newer[newStart:], oldStart, changes)
+}
+
+// matchOps finds the longest ordered match with memory proportional to the operation lists.
+func matchOps(a, b []*yaml.Node, ai, bi int, matches *[][2]int) {
+	if len(a) == 0 || len(b) == 0 {
+		return
+	}
+	if len(a) == 1 {
+		for j, node := range b {
+			if sameNode(a[0], node) {
+				*matches = append(*matches, [2]int{ai, bi + j})
+				break
+			}
+		}
+		return
+	}
+	mid := len(a) / 2
+	left, right := opScores(a[:mid], b, false), opScores(a[mid:], b, true)
+	split, best := 0, -1
+	for j := 0; j <= len(b); j++ {
+		if score := left[j] + right[len(b)-j]; score > best {
+			split, best = j, score
+		}
+	}
+	matchOps(a[:mid], b[:split], ai, bi, matches)
+	matchOps(a[mid:], b[split:], ai+mid, bi+split, matches)
+}
+
+func opScores(a, b []*yaml.Node, reverse bool) []int {
+	row := make([]int, len(b)+1)
+	for i := range a {
+		previous := 0
+		for j := range b {
+			old, x, y := row[j+1], i, j
+			if reverse {
+				x, y = len(a)-1-i, len(b)-1-j
+			}
+			if sameNode(a[x], b[y]) {
+				row[j+1] = previous + 1
+			} else {
+				row[j+1] = max(row[j], old)
+			}
+			previous = old
+		}
+	}
+	return row
 }
 
 func compareOpRange(old, next []*yaml.Node, offset int, changes *[]string) {
