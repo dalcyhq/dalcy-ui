@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 
 	"github.com/dalcyhq/dalcy-ui/internal/agent"
@@ -105,14 +104,12 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	if err != nil {
 		return err
 	}
-	var preferences sync.Map
+	preferred := "Claude"
+	if provider == "codex" {
+		preferred = "Codex"
+	}
 	build := func(folder string) (server.ProjectApp, error) {
-		preferred, ok := preferences.Load(folder)
-		if !ok {
-			preferred = map[string]string{"claude": "Claude", "codex": "Codex"}[provider]
-		}
-		return projectApp(ctx, folder, launcher, listen, youtubeClient, preferred.(string),
-			func(name string) { preferences.Store(folder, name) })
+		return projectApp(ctx, folder, launcher, listen, youtubeClient, preferred)
 	}
 	ctrl, err := server.NewProjects(folder, build).WithListen(listen).WithDemo(demo).Run(ctx)
 	if err != nil {
@@ -129,12 +126,12 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 }
 
 func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, listen server.Listen,
-	youtubeClient, provider string, remember func(string)) (server.ProjectApp, error) {
+	youtubeClient, provider string) (server.ProjectApp, error) {
 	if err := sandbox.CheckFolder(folder); err != nil {
 		return server.ProjectApp{}, err
 	}
 	pages := media.New(folder, launcher, web.Files)
-	drawer, err := chat(ctx, folder, launcher, pages, provider, remember)
+	drawer, err := chat(ctx, folder, launcher, pages, provider)
 	if err != nil {
 		return server.ProjectApp{}, err
 	}
@@ -164,15 +161,14 @@ func projectApp(ctx context.Context, folder string, launcher *sandbox.Launcher, 
 
 // chat puts the drawer's chat routes and selected agent in front of next. The conversation is saved
 // under $XDG_STATE_HOME/dalcy-ui (~/.local/state/dalcy-ui by default), outside the folder.
-func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *media.App, provider string,
-	remember func(string)) (*agent.App, error) {
+func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *media.App, provider string) (*agent.App, error) {
 	home, herr := os.UserHomeDir()
 	self, serr := os.Executable()
 	if err := errors.Join(herr, serr); err != nil {
 		return nil, err
 	}
 	state := stateDir(home)
-	cfg := agent.Config{Folder: folder, StateDir: state, Default: provider, OnSwitch: remember,
+	cfg := agent.Config{Folder: folder, StateDir: state, Default: provider,
 		Unavailable: make(map[string]string), Sandbox: sandbox.AgentConfig{Home: home, Bridge: self,
 			SessionRoot: state + "-claude", CodexState: state + "-codex"}}
 	cfg.Sandbox.Claude, _ = exec.LookPath("claude")
