@@ -28,7 +28,10 @@ func NewProjects(folder string, build func(string) (ProjectApp, error)) *Server 
 	return &Server{folder: folder, build: build}
 }
 
-const projectName = ".dalcy/ui/project-name"
+const (
+	projectName      = ".dalcy/ui/project-name"
+	projectNameLimit = 120
+)
 
 var slugSeparator = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 
@@ -117,8 +120,8 @@ func readProjectName(root *os.Root) string {
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return ""
 	}
-	b, err := io.ReadAll(io.LimitReader(f, 121))
-	if err != nil || len(b) > 120 {
+	b, err := io.ReadAll(io.LimitReader(f, projectNameLimit+1))
+	if err != nil || len(b) > projectNameLimit {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
@@ -134,7 +137,7 @@ func writeProjectName(root *os.Root, name string) error {
 		return err
 	}
 	defer func() { _ = root.Remove(tmp) }()
-	_, err = f.WriteString(name + "\n")
+	_, err = f.WriteString(name)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
@@ -188,7 +191,7 @@ func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Se
 	}
 	name := strings.TrimSpace(req.Name)
 	if path != "/api/projects/switch" {
-		if name == "" || len(name) > 120 || strings.ContainsFunc(name, unicode.IsControl) {
+		if name == "" || len(name) > projectNameLimit || strings.ContainsFunc(name, unicode.IsControl) {
 			http.Error(w, "Enter a project name of up to 120 bytes.", http.StatusBadRequest)
 			return
 		}
