@@ -103,7 +103,12 @@ dialog form { float: right; }
 .source-pic button { width: 100%; padding: 0; }
 .source-pic img, .source-pic video { width: 100%; display: block; }
 #applied-list { margin: 4px 0 0; padding-left: 28px; display: grid; gap: 8px; }
+#applied-list li { min-width: 0; }
 #applied-list span { display: block; }
+#applied-list summary { padding: 0; -webkit-tap-highlight-color: transparent; }
+#applied-list .applied-summary { display: -webkit-inline-box; vertical-align: top; max-width: calc(100% - 1.5em);
+  overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+#applied-list .facts-line { overflow-wrap: anywhere; }
 #job-status:not(:empty)::before { content: "· "; }
 .job.running { color: inherit; } .job.failed, .job.stopped { color: var(--error); }
 .job .bar { display: inline-block; width: 80px; height: 4px; margin-left: 8px; vertical-align: middle;

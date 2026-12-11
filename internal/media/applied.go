@@ -4,7 +4,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"os"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -13,35 +16,43 @@ import (
 const appliedFile = ".dalcy/ui/applied-edits.json"
 
 type appliedHistory struct {
-	Base       string   `json:"base"`
-	Revision   string   `json:"revision"`
-	Committed  bool     `json:"committed"`
-	Earlier    []string `json:"earlier"`
-	Added      []string `json:"added"`
-	EarlierOps []int    `json:"earlier_ops"`
-	AddedOps   []int    `json:"added_ops"`
+	Base             string   `json:"base"`
+	Revision         string   `json:"revision"`
+	Committed        bool     `json:"committed"`
+	Earlier          []string `json:"earlier"`
+	Added            []string `json:"added"`
+	EarlierOps       []int    `json:"earlier_ops"`
+	AddedOps         []int    `json:"added_ops"`
+	EarlierSummaries []string `json:"earlier_summaries,omitempty"`
+	AddedSummaries   []string `json:"added_summaries,omitempty"`
 }
 
 // appliedAt accepts either side of an interrupted project replacement.
-func appliedAt(root *os.Root, revision string) ([]string, []int) {
+func appliedAt(root *os.Root, revision string) ([]string, []int, []string) {
 	b, err := root.ReadFile(appliedFile)
 	var h appliedHistory
 	if err != nil || json.Unmarshal(b, &h) != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if revision == h.Revision || h.Committed {
-		return append(h.Earlier, h.Added...), append(h.EarlierOps, h.AddedOps...)
+		return append(h.Earlier, h.Added...), append(h.EarlierOps, h.AddedOps...), append(padSummaries(h.EarlierSummaries, len(h.Earlier)), h.AddedSummaries...)
 	}
 	if revision == h.Base {
-		return h.Earlier, h.EarlierOps
+		return h.Earlier, h.EarlierOps, h.EarlierSummaries
 	}
-	return nil, nil
+	return nil, nil, nil
+}
+
+func padSummaries(s []string, n int) []string {
+	out := make([]string, n)
+	copy(out, s)
+	return out
 }
 
 func saveApplied(root *os.Root, before, after []byte) error {
 	base, revision := projectRevision(before), projectRevision(after)
-	earlier, earlierOps := appliedAt(root, base)
-	added := projectChanges(before, after)
+	earlier, earlierOps, earlierSummaries := appliedAt(root, base)
+	added, summaries := projectChanges(before, after)
 	var doc struct {
 		Ops []yaml.Node `yaml:"ops"`
 	}
@@ -50,7 +61,8 @@ func saveApplied(root *os.Root, before, after []byte) error {
 	for i := range addedOps {
 		addedOps[i] = len(doc.Ops)
 	}
-	h := appliedHistory{Base: base, Revision: revision, Earlier: earlier, EarlierOps: earlierOps, Added: added, AddedOps: addedOps}
+	h := appliedHistory{Base: base, Revision: revision, Earlier: earlier, EarlierOps: earlierOps, Added: added, AddedOps: addedOps,
+		EarlierSummaries: padSummaries(earlierSummaries, len(earlier)), AddedSummaries: summaries}
 	return writeApplied(root, h)
 }
 
@@ -94,17 +106,31 @@ func writeApplied(root *os.Root, h appliedHistory) error {
 	return root.Rename(temp, appliedFile)
 }
 
-func projectChanges(before, after []byte) []string {
+func projectChanges(before, after []byte) ([]string, []string) {
 	var old, next yaml.Node
 	if yaml.Unmarshal(before, &old) != nil || yaml.Unmarshal(after, &next) != nil || len(old.Content) == 0 || len(next.Content) == 0 {
-		return []string{"Project settings changed"}
+		return []string{"Project settings changed"}, []string{"Changed project"}
 	}
-	var changes []string
+	changes := changeList{root: next.Content[0], oldRoot: old.Content[0]}
 	compareNodes(old.Content[0], next.Content[0], "", &changes)
-	return changes
+	return changes.details, changes.summaries
 }
 
-func compareNodes(old, next *yaml.Node, path string, changes *[]string) {
+type changeList struct {
+	details, summaries []string
+	root, oldRoot      *yaml.Node
+}
+
+func (c *changeList) add(path string, old, next *yaml.Node) {
+	c.details = append(c.details, describeChange(path, old, next))
+	summary := []rune(summarizeChange(path, old, next, c.oldRoot, c.root))
+	if len(summary) > 80 {
+		summary = append(summary[:79], '…')
+	}
+	c.summaries = append(c.summaries, string(summary))
+}
+
+func compareNodes(old, next *yaml.Node, path string, changes *changeList) {
 	if strings.HasSuffix(path, ", effects") && (old == nil || next == nil) {
 		var effects []*yaml.Node
 		if old == nil && next.Kind == yaml.SequenceNode {
@@ -117,16 +143,16 @@ func compareNodes(old, next *yaml.Node, path string, changes *[]string) {
 			for i, effect := range effects {
 				name := fmt.Sprintf("%s %d", path, i+1)
 				if old == nil {
-					*changes = append(*changes, describeChange(name, nil, effect))
+					changes.add(name, nil, effect)
 				} else {
-					*changes = append(*changes, describeChange(name, effect, nil))
+					changes.add(name, effect, nil)
 				}
 			}
 			return
 		}
 	}
 	if old == nil || next == nil || old.Kind != next.Kind {
-		*changes = append(*changes, describeChange(path, old, next))
+		changes.add(path, old, next)
 		return
 	}
 	switch old.Kind {
@@ -139,7 +165,7 @@ func compareNodes(old, next *yaml.Node, path string, changes *[]string) {
 		for i := 0; i+1 < len(old.Content); i += 2 {
 			key := old.Content[i].Value
 			if path == "" && key == "ops" {
-				compareOps(old.Content[i+1], keys[key], changes)
+				compareOpsWithSummary(old.Content[i+1], keys[key], changes)
 				seen[key] = struct{}{}
 				continue
 			}
@@ -168,14 +194,27 @@ func compareNodes(old, next *yaml.Node, path string, changes *[]string) {
 			compareNodes(a, b, fmt.Sprintf("%s %d", path, i+1), changes)
 		}
 	default:
-		if old.Tag != next.Tag || old.Value != next.Value {
-			*changes = append(*changes, describeChange(path, old, next))
+		equal, timed := sameTime(old.Value, next.Value, changes)
+		if (timed && !equal) || (!timed && (old.Tag != next.Tag || old.Value != next.Value)) {
+			changes.add(path, old, next)
 		}
 	}
 }
 
+func sameTime(a, b string, changes *changeList) (bool, bool) {
+	before, ok1 := seconds(a, projectFPS(changes.oldRoot))
+	after, ok2 := seconds(b, projectFPS(changes.root))
+	return math.Abs(before-after) < 1e-9, ok1 && ok2
+}
+
 // Existing operation changes need a history entry; checked steps already describe appended operations.
 func compareOps(old, next *yaml.Node, changes *[]string) {
+	list := changeList{}
+	compareOpsWithSummary(old, next, &list)
+	*changes = append(*changes, list.details...)
+}
+
+func compareOpsWithSummary(old, next *yaml.Node, changes *changeList) {
 	if old == nil || old.Kind != yaml.SequenceNode {
 		return
 	}
@@ -185,7 +224,7 @@ func compareOps(old, next *yaml.Node, changes *[]string) {
 	}
 	previous := old.Content
 	var matches [][2]int
-	matchOps(previous, newer, 0, 0, &matches)
+	matchOps(previous, newer, 0, 0, &matches, changes)
 	oldStart, newStart := 0, 0
 	for _, match := range matches {
 		compareOpRange(previous[oldStart:match[0]], newer[newStart:match[1]], oldStart, changes)
@@ -195,13 +234,13 @@ func compareOps(old, next *yaml.Node, changes *[]string) {
 }
 
 // matchOps finds the longest ordered match with memory proportional to the operation lists.
-func matchOps(a, b []*yaml.Node, ai, bi int, matches *[][2]int) {
+func matchOps(a, b []*yaml.Node, ai, bi int, matches *[][2]int, changes *changeList) {
 	if len(a) == 0 || len(b) == 0 {
 		return
 	}
 	if len(a) == 1 {
 		for j, node := range b {
-			if sameNode(a[0], node) {
+			if sameTimedNode(a[0], node, "", changes) {
 				*matches = append(*matches, [2]int{ai, bi + j})
 				break
 			}
@@ -209,18 +248,18 @@ func matchOps(a, b []*yaml.Node, ai, bi int, matches *[][2]int) {
 		return
 	}
 	mid := len(a) / 2
-	left, right := opScores(a[:mid], b, false), opScores(a[mid:], b, true)
+	left, right := opScores(a[:mid], b, false, changes), opScores(a[mid:], b, true, changes)
 	split, best := 0, -1
 	for j := 0; j <= len(b); j++ {
 		if score := left[j] + right[len(b)-j]; score > best {
 			split, best = j, score
 		}
 	}
-	matchOps(a[:mid], b[:split], ai, bi, matches)
-	matchOps(a[mid:], b[split:], ai+mid, bi+split, matches)
+	matchOps(a[:mid], b[:split], ai, bi, matches, changes)
+	matchOps(a[mid:], b[split:], ai+mid, bi+split, matches, changes)
 }
 
-func opScores(a, b []*yaml.Node, reverse bool) []int {
+func opScores(a, b []*yaml.Node, reverse bool, changes *changeList) []int {
 	row := make([]int, len(b)+1)
 	for i := range a {
 		previous := 0
@@ -229,7 +268,7 @@ func opScores(a, b []*yaml.Node, reverse bool) []int {
 			if reverse {
 				x, y = len(a)-1-i, len(b)-1-j
 			}
-			if sameNode(a[x], b[y]) {
+			if sameTimedNode(a[x], b[y], "", changes) {
 				row[j+1] = previous + 1
 			} else {
 				row[j+1] = max(row[j], old)
@@ -240,15 +279,52 @@ func opScores(a, b []*yaml.Node, reverse bool) []int {
 	return row
 }
 
-func compareOpRange(old, next []*yaml.Node, offset int, changes *[]string) {
+func compareOpRange(old, next []*yaml.Node, offset int, changes *changeList) {
 	for i, op := range old {
 		path := fmt.Sprintf("operation %d", offset+i+1)
 		if i >= len(next) {
-			*changes = append(*changes, describeChange(path, op, nil))
-		} else if !sameNode(op, next[i]) {
-			*changes = append(*changes, describeChange(path, op, next[i]))
+			changes.add(path, op, nil)
+		} else if !sameTimedNode(op, next[i], "", changes) {
+			changes.add(path, op, next[i])
 		}
 	}
+}
+
+func sameTimedNode(a, b *yaml.Node, path string, changes *changeList) bool {
+	if a.Kind != b.Kind || len(a.Content) != len(b.Content) {
+		return false
+	}
+	if a.Kind == yaml.ScalarNode {
+		if equal, ok := sameTime(a.Value, b.Value, changes); ok {
+			return equal
+		}
+		return a.Tag == b.Tag && a.Value == b.Value
+	}
+	if a.Tag != b.Tag || a.Value != b.Value {
+		return false
+	}
+	if a.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(a.Content); i += 2 {
+			found := false
+			for j := 0; j+1 < len(b.Content); j += 2 {
+				if sameNode(a.Content[i], b.Content[j]) && sameTimedNode(a.Content[i+1], b.Content[j+1],
+					childPath(path, a.Content[i].Value), changes) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range a.Content {
+		if !sameTimedNode(a.Content[i], b.Content[i], path, changes) {
+			return false
+		}
+	}
+	return true
 }
 
 func sameNode(a, b *yaml.Node) bool {
@@ -290,6 +366,160 @@ func childPath(path, key string) string {
 		return key
 	}
 	return path + ", " + key
+}
+
+func nodeField(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func nodeValue(n *yaml.Node, key string) string {
+	if v := nodeField(n, key); v != nil && v.Kind == yaml.ScalarNode {
+		return v.Value
+	}
+	return ""
+}
+
+func seconds(s string, fps float64) (float64, bool) {
+	if fps <= 0 || fps != math.Trunc(fps) {
+		return 0, false
+	}
+	suffix := "s"
+	if strings.HasSuffix(s, "f") {
+		if fps <= 0 {
+			return 0, false
+		}
+		suffix = "f"
+	} else if !strings.HasSuffix(s, "s") {
+		return 0, false
+	}
+	n, ok := new(big.Rat).SetString(strings.TrimSuffix(s, suffix))
+	if !ok || n.Sign() < 0 || (suffix == "f" && !n.IsInt()) {
+		return 0, false
+	}
+	if suffix == "s" {
+		n.Mul(n, new(big.Rat).SetInt64(int64(fps)))
+	}
+	n.Add(n, big.NewRat(1, 2))
+	frames := new(big.Int).Quo(n.Num(), n.Denom())
+	value, _ := new(big.Rat).SetFrac(frames, big.NewInt(int64(fps))).Float64()
+	return value, !math.IsInf(value, 0)
+}
+
+func shortTime(n float64) string {
+	n = math.Round(n*10) / 10
+	minutes := int(n / 60)
+	seconds := n - float64(minutes*60)
+	return fmt.Sprintf("%d:%04.1f", minutes, seconds)
+}
+
+func projectFPS(root *yaml.Node) float64 {
+	fps, _ := strconv.ParseFloat(nodeValue(nodeField(root, "output"), "fps"), 64)
+	if math.IsNaN(fps) || math.IsInf(fps, 0) {
+		return 0
+	}
+	return fps
+}
+
+func summarizeChange(path string, old, next, oldRoot, root *yaml.Node) string {
+	fps := projectFPS(root)
+	var track, clip int
+	trackFields, _ := fmt.Sscanf(path, "track %d", &track)
+	if old == nil && next != nil && trackFields == 1 && !strings.Contains(path, ",") {
+		name := nodeValue(next, "name")
+		if name == "" {
+			name = strconv.Itoa(track)
+		}
+		if clips := nodeField(next, "clips"); clips != nil && clips.Kind == yaml.SequenceNode {
+			text := 0
+			for _, c := range clips.Content {
+				if nodeField(c, "text") != nil {
+					text++
+				}
+			}
+			if text == len(clips.Content) && text > 0 {
+				label := " text clips"
+				if text == 1 {
+					label = " text clip"
+				}
+				summary := fmt.Sprintf("Added track %s with %d%s", name, text, label)
+				start, end, ok := 0.0, 0.0, true
+				for i, c := range clips.Content {
+					at, a := seconds(nodeValue(c, "at"), fps)
+					length, b := seconds(nodeValue(c, "length"), fps)
+					if !a || !b || at < 0 || length < 0 {
+						ok = false
+						break
+					}
+					if i == 0 || at < start {
+						start = at
+					}
+					if at+length > end {
+						end = at + length
+					}
+				}
+				if ok {
+					summary += " (" + shortTime(start) + "–" + shortTime(end) + ")"
+				}
+				return summary
+			}
+		}
+		return "Added track " + name
+	}
+	clipFields, _ := fmt.Sscanf(path, "track %d, clip %d", &track, &clip)
+	if clipFields == 2 {
+		id := fmt.Sprintf("clip %d", clip)
+		tracks := nodeField(root, "tracks")
+		if tracks != nil && track > 0 && track <= len(tracks.Content) {
+			clips := nodeField(tracks.Content[track-1], "clips")
+			if clips != nil && clip > 0 && clip <= len(clips.Content) {
+				if value := nodeValue(clips.Content[clip-1], "id"); value != "" {
+					id = value
+				}
+			}
+		}
+		if next != nil && old != nil {
+			switch {
+			case strings.HasSuffix(path, ", text"):
+				return "Changed text of " + id
+			case strings.HasSuffix(path, ", at"):
+				if at, ok := seconds(next.Value, fps); ok && at >= 0 {
+					if !strings.HasPrefix(id, "clip") {
+						id = "clip " + id
+					}
+					return "Moved " + id + " to " + shortTime(at)
+				}
+			case strings.HasSuffix(path, ", length"), strings.HasSuffix(path, ", in"), strings.HasSuffix(path, ", out"):
+				before, a := seconds(old.Value, projectFPS(oldRoot))
+				after, b := seconds(next.Value, fps)
+				delta := before - after
+				if strings.HasSuffix(path, ", in") {
+					delta = after - before
+				}
+				if a && b && delta > 0 && after >= 0 {
+					part := "length"
+					if strings.HasSuffix(path, ", in") {
+						part = "start"
+					}
+					if strings.HasSuffix(path, ", out") {
+						part = "end"
+					}
+					return fmt.Sprintf("Trimmed %s %s to %s (−%.1f s)", id, part, shortTime(after), delta)
+				}
+			}
+		}
+	}
+	if path == "" {
+		path = "project"
+	}
+	return "Changed " + path
 }
 
 func describeChange(path string, old, next *yaml.Node) string {
