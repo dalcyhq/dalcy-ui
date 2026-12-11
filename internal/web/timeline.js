@@ -105,6 +105,9 @@ function move(event) {
 const ACTIONS = [
   { name: "project-create", run: () => createProject() },
   { name: "project-rename", run: () => renameProject() },
+  { name: "project-delete", local: true, run: () => showDeleteProject() },
+  { name: "project-delete-cancel", local: true, run: () => deleteDialog.close() },
+  { name: "project-delete-confirm", run: () => confirmDeleteProject() },
   { name: "open-media", local: true, run: () => { $("media").showModal(); controls(); } },
   { name: "close-media", local: true, run: () => $("media").close() },
   { name: "open-youtube", local: true, run: () => { $("youtube").showModal(); loadYouTube(); } },
@@ -216,10 +219,16 @@ function controls() {
   const shown = typeof vw === "object" && vw.shown;
   const projectAction = ask || (tl.projectChanging ? "Updating projects…" :
     typeof im === "object" && im.busy ? "Files are being added." : "");
+  const picker = typeof projectPicker === "object" ? projectPicker : null;
+  const launch = $("project-select").selectedOptions?.[0]?.dataset?.launch === "true";
   const why = {
     "project-select": projectAction,
     "project-create": projectAction,
-    "project-rename": projectAction,
+    "project-rename": projectAction || (picker && !picker.active ? "Choose a project first." : ""),
+    "project-delete": projectAction || (!picker?.active || picker.active === "/" ? "Choose a project folder." :
+      picker.demo ? "The demo project cannot be deleted." : ""),
+    "project-delete-cancel": "",
+    "project-delete-confirm": projectAction,
     "new-edit": ask || (tl.busy ? "dalcy init is running." : !p ? loading : p.state !== "none" ?
       "The folder already has a project." : typeof im === "object" && im.busy ? "Files are being added." : ""),
     "draft-here": ask || noProject,
@@ -247,6 +256,7 @@ function controls() {
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
     ...cards];
   for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason });
+  $("project-delete-confirm").hidden = launch;
   $("drawer-why").textContent = send;
   $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :
     "New conversation";

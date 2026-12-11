@@ -30,15 +30,17 @@ func NewProjects(folder string, build func(string) (ProjectApp, error)) *Server 
 
 const (
 	projectName      = ".dalcy/ui/project-name"
+	projectID        = ".dalcy/ui/project-id"
 	projectNameLimit = 120
 )
 
 var slugSeparator = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 
 type projectEntry struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Demo bool   `json:"demo,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Demo   bool   `json:"demo,omitempty"`
+	Launch bool   `json:"launch,omitempty"`
 }
 
 type projectState struct {
@@ -49,7 +51,8 @@ type projectState struct {
 
 func projectsPath(r *http.Request) bool {
 	switch r.URL.Path {
-	case "/api/projects", "/api/projects/create", "/api/projects/switch", "/api/projects/rename", "/api/projects/copy-demo":
+	case "/api/projects", "/api/projects/create", "/api/projects/switch", "/api/projects/rename",
+		"/api/projects/copy-demo", "/api/projects/delete":
 		return true
 	}
 	return false
@@ -69,7 +72,7 @@ func (in *instance) listProjects() (projectState, error) {
 			}
 			_ = root.Close()
 		}
-		state.Projects = append(state.Projects, projectEntry{ID: in.startup, Name: name})
+		state.Projects = append(state.Projects, projectEntry{ID: in.startup, Name: name, Launch: true})
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") && entry.Name() != in.startup {
@@ -87,7 +90,9 @@ func (in *instance) listProjects() (projectState, error) {
 			name = id
 		}
 		if name != "" {
-			state.Projects = append(state.Projects, projectEntry{ID: id, Name: name, Demo: in.demo && id == in.startup})
+			state.Projects = append(state.Projects, projectEntry{
+				ID: id, Name: name, Demo: in.demo && id == in.startup, Launch: id == in.startup,
+			})
 		}
 	}
 	return state, nil
@@ -113,7 +118,21 @@ func (in *instance) openProject(id string) (*os.Root, error) {
 }
 
 func readProjectName(root *os.Root) string {
-	f, err := root.OpenFile(projectName, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	return readProjectText(root, projectName)
+}
+
+// ProjectID distinguishes a project created by the picker from other projects at the same path.
+func ProjectID(folder string) string {
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+	return readProjectText(root, projectID)
+}
+
+func readProjectText(root *os.Root, path string) string {
+	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return ""
 	}
@@ -143,6 +162,13 @@ func writeProjectName(root *os.Root, name string) error {
 		return err
 	}
 	return root.Rename(tmp, projectName)
+}
+
+func initProjectID(root *os.Root) error {
+	if err := root.MkdirAll(filepath.Dir(projectID), 0o700); err != nil {
+		return err
+	}
+	return root.WriteFile(projectID, []byte(randHex(16)), 0o600)
 }
 
 func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Session) {
@@ -176,6 +202,10 @@ func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Se
 	}
 	if path == "/api/projects/copy-demo" {
 		in.serveCopyDemo(w)
+		return
+	}
+	if path == "/api/projects/delete" {
+		in.deleteProject(w, req.ID, state)
 		return
 	}
 	if path == "/api/projects/rename" && in.demo && req.ID == in.startup {
@@ -250,6 +280,11 @@ func (in *instance) serveProjects(w http.ResponseWriter, r *http.Request, ss *Se
 		return
 	}
 	if created {
+		if err := initProjectID(root); err != nil {
+			_ = root.Close()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		if err := writeProjectName(root, name); err != nil {
 			_ = root.Close()
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -285,7 +320,9 @@ func (in *instance) activate(root *os.Root, app ProjectApp, id string, created b
 		ss.cancel(projectChange(created))
 	}
 	in.project.Wait()
-	_ = in.root.Close()
+	if in.root != nil {
+		_ = in.root.Close()
+	}
 	in.root, in.app, in.project = root, app.App, app
 	in.active, in.version = id, randHex(16)
 	for id := range in.sessions {

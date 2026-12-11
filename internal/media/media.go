@@ -18,6 +18,7 @@ import (
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
+	"github.com/dalcyhq/dalcy-ui/internal/web"
 )
 
 // mediaExts are the file types listed and probed.
@@ -250,12 +251,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		_, _ = w.Write(b)
 	case "GET /", "GET /app.js", "GET /timeline.js", "GET /viewer.js", "GET /drawer.js", "GET /plans.js",
 		"GET /style.css":
-		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Cache-Control", "no-store")
-		h.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; "+
-			"form-action 'none'; frame-ancestors 'none'")
-		http.FileServerFS(a.web).ServeHTTP(w, r)
+		web.ServeFiles(w, r, a.web)
 	default:
 		http.NotFound(w, r)
 	}

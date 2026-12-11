@@ -99,6 +99,7 @@ type instance struct {
 
 	projectMu    sync.RWMutex // keeps requests on the same app and sessions through dispatch
 	projectsRoot string
+	projectsInfo os.FileInfo
 	startup      string
 	active       string
 	version      string
@@ -140,8 +141,12 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	project := ProjectApp{App: s.app}
+	var projectsInfo os.FileInfo
 	if s.build != nil {
-		project, err = s.build(s.folder)
+		projectsInfo, err = os.Lstat(filepath.Dir(s.folder))
+		if err == nil {
+			project, err = s.build(s.folder)
+		}
 		if err != nil {
 			_ = root.Close()
 			return nil, err
@@ -153,8 +158,9 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	in := &instance{app: project.App, root: root, port: ln.Addr().(*net.TCPAddr).Port, token: randHex(32),
-		build: s.build, project: project, projectsRoot: filepath.Dir(s.folder), startup: filepath.Base(s.folder),
-		active: filepath.Base(s.folder), version: randHex(16), demo: s.demo,
+		build: s.build, project: project, projectsRoot: filepath.Dir(s.folder), projectsInfo: projectsInfo,
+		startup: filepath.Base(s.folder),
+		active:  filepath.Base(s.folder), version: randHex(16), demo: s.demo,
 		sessions: map[string]*Session{}, users: map[string]struct{}{}, logins: map[string]*login{},
 		served: map[string]struct{}{}}
 	for _, u := range s.listen.TailscaleUsers {
@@ -195,7 +201,9 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 		if in.build != nil {
 			in.project.Wait()
 		}
-		_ = in.root.Close()
+		if in.root != nil {
+			_ = in.root.Close()
+		}
 		ctrl.err.Store(&err)
 	}()
 	return ctrl, nil
