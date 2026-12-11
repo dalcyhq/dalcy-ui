@@ -278,7 +278,7 @@ func (a *App) loadLocked() (*oauth2.Token, error) {
 	if err == nil && saved.RefreshToken == "" {
 		err = errors.New("the saved YouTube token has no refresh token")
 	}
-	return saved.Token.WithExtra(map[string]any{"channel_identity": saved.Identity}), err
+	return saved.WithExtra(map[string]any{"channel_identity": saved.Identity}), err
 }
 
 func (a *App) check() error {
