@@ -16,66 +16,58 @@ step below. Google accepts a redirect URI only when it uses `https` (only `local
 suffix on the public suffix list. The URI dalcy-ui sends must match
 the registered one exactly, including the trailing `/` or its absence.
 
-## Pick the audience
+## Create the project
 
-There are two ways to set up the project. Use Personal mode unless one of its limits stops you.
+Use a new project with the External audience and the In production publishing status. Google lets you authorize an
+unverified app for your own use. [Google's personal-use verification exception][personal-use]
 
-| | Personal mode | External, Testing |
-|-|---------------|-------------------|
-| Who can sign in | Only the Google Account that created the project | Up to 100 test users you list |
-| Sign-in lifetime | No 7-day expiry | Expires 7 days after you allow access |
-| "Unverified app" screen | Not shown | Can be shown at sign-in |
-| Device sign-in (for when Google refuses the redirect URI) | Not offered | Offered |
-| Change later | Never: the project stays Personal | Can be published |
+If you already created a Personal mode project such as `personal-mode-app`, leave the project and its client in
+place. Google does not document whether Personal mode accepts the YouTube upload scope. A Personal mode project
+cannot switch to External. Use the new project's client file for dalcy-ui. [Google's audience settings][audience]
 
-Google's pages do not say whether Personal mode accepts the YouTube upload scope, or a channel that belongs to a Brand
-Account. If sign-in fails for either reason, set up a new project with External and Testing.
-
-## Personal mode
-
-1. Open the Personal mode onboarding page: <https://console.cloud.google.com/auth/overview/personal>. Sign in with the
-   Google Account that owns the channel.
-2. Pick "Create a new project". Google names it `personal-mode-app` unless you pick another project.
-3. Under "Select an Application type", pick Web application. Add the redirect URI above to the authorized redirect
-   URIs.
-4. Accept the Terms of Service and click Continue.
-5. The "OAuth client created" dialog shows the client ID and client secret. Click Download JSON before you close it,
-   because Google never shows the secret again. Keep the file as in [Keep the client file](#keep-the-client-file).
-6. Turn on the API: open the API Library (<https://console.cloud.google.com/apis/library>), pick the new project at
+1. In the Google Cloud console (<https://console.cloud.google.com/>), sign in with the Google Account that owns the
+   channel and create a new project.
+2. Turn on the API: open the API Library (<https://console.cloud.google.com/apis/library>), pick the new project at
    the top of the page, search for "YouTube Data API v3", open it and click Enable.
-
-Only the Google Account that created the project can sign in. Another account, even an Owner or Editor of the project,
-gets the error `client_user_mismatch`.
-
-## External, Testing
-
-1. In the Google Cloud console, create a project, or pick one at the top of the page.
-2. Turn on the API: open the API Library (<https://console.cloud.google.com/apis/library>), search for "YouTube Data
-   API v3", open it and click Enable.
 3. Open Menu, then Google Auth platform, then Branding. When it says "Google Auth platform not configured yet", click
    Get Started, and answer the steps in order:
    - App Information: an app name and your email as the user support email.
    - Audience: External. Internal is for projects in a Google Cloud organization.
    - Contact Information: the email address Google writes to about the project.
    - Finish: agree to the Google API Services User Data Policy, then click Continue and Create.
-4. Open Audience. Under Test users, click Add users, enter the Google Account that owns the channel, and click Save.
-   Leave the publishing status at Testing.
-5. Open Data Access, click Add or Remove Scopes, add `https://www.googleapis.com/auth/youtube.upload`, and click Save.
-6. Open Clients, click Create Client, pick Web application, add the redirect URI above under Authorized redirect URIs,
-   and click Create.
-7. Download the client's JSON right after Create, because Google shows the client secret only then and never
-   again. Keep the file as in [Keep the client file](#keep-the-client-file).
+4. Open **Google Auth platform → Branding**. Under **Authorized domains**, add `dalcyhq.github.io` and your tailnet
+   domain. For a callback host of `box.example.ts.net`, add `example.ts.net`. Use the full device hostname only in
+   the client's redirect URI. [Google's domain rules][branding] · [Tailscale's DNS names][magicdns]
 
-### The 7-day sign-in
+   Under **App Domain**, enter the three pages hosted by the dalcyhq organization. You can use these pages for
+   this setup without hosting a site yourself.
 
-While the project is in Testing, Google ends each sign-in 7 days after you allow access, and the saved refresh token
-stops working at the same time. dalcy-ui then has to sign in again, and Google shows the same screens as on the first
-day: its sign-in, the "unverified app" warning when it applies (it also tells you that you are a test user), and the
-request to allow uploads.
+   | Field | Value |
+   | --- | --- |
+   | Application home page | `https://dalcyhq.github.io/ui.html` |
+   | Application privacy policy link | `https://dalcyhq.github.io/ui-privacy.html` |
+   | Application terms of service link | `https://dalcyhq.github.io/ui-terms.html` |
 
-Clicking Publish app on the Audience page moves the project to In production. The 7-day expiry applies to sign-ins
-made while the project is in Testing, so sign in again after publishing to get one without it. Until Google verifies
-the app for the YouTube scope, sign-in can still show the unverified-app warning. Personal mode has no 7-day expiry.
+   Save the Branding settings. Google documents Search Console ownership proof as part of brand verification.
+   Solo use qualifies for the verification exception. Google's public help does not say whether the console
+   can require ownership proof at the **Publish app** step itself.
+   [Google's brand verification steps][brand-verification] · [Google's personal-use exception][personal-use]
+5. In Google Auth platform, open **Data Access** and click **Add or Remove Scopes**. Select
+   `https://www.googleapis.com/auth/youtube.upload`. If the scope is missing from the list, paste it into **Manually
+   add scopes** and click **Add to Table**. Click **Update**, then **Save** on the Data Access page.
+   [Google's scope settings][data-access]
+6. In Google Auth platform, open **Clients**, click **Create Client**, and choose **Web application**. Add the HTTPS
+   callback above as the first entry under **Authorized redirect URIs** and click **Create**.
+7. Click **Download JSON** in the client creation dialog while the secret is available. Install this JSON at
+   `~/.config/dalcy-ui/youtube-client.json`, replacing any Personal mode client file there. See
+   [Keep the client file](#keep-the-client-file).
+8. In Google Auth platform, open **Audience**, click **Publish app**, then **Confirm**. Check that the status reads
+   **In production** before signing in. [Google's publishing settings][audience]
+
+Use the app unverified for your own channel. Google documents a limit of 100 users over the project's lifetime
+when the unverified-app screen applies. In **Testing**, Google issues refresh tokens for the upload scope that
+expire after seven days. Authorize after publishing to get a token without that Testing deadline. [Google's audience
+settings][audience] · [Google's refresh token rules][refresh-tokens]
 
 ## Keep the client file
 
@@ -105,8 +97,10 @@ dalcy-ui --no-open --listen 127.0.0.1:8080 --allow-host box.example.ts.net --tai
 
 dalcy-ui refuses to start when no `--tailscale-user` is given, or when the client's first redirect URI is not
 `https://<an --allow-host name>/oauth/youtube/callback`. On the phone, tap YouTube beside Render video in Result, then
-Sign in to YouTube. Google shows its screens, then sends the phone back to a page that says the sign-in finished; its
-link returns to dalcy-ui, where the YouTube dialog says "Signed in to YouTube." or why the sign-in failed. dalcy-ui
+Sign in to YouTube. Use the Google Account that owns the channel. If Google shows "Google hasn’t verified this app",
+check that the client is the one you just created, choose **Advanced**, follow the link to continue to your app, and
+allow the upload permission. Google sends the phone back to a page that says the sign-in finished. Its link returns
+to dalcy-ui, where the YouTube dialog says "Signed in to YouTube." or why the sign-in failed. dalcy-ui
 keeps the token in `$XDG_STATE_HOME/dalcy-ui/youtube-token.json` (`~/.local/state/dalcy-ui/` by default). Sign in to
 YouTube again replaces it.
 
@@ -133,11 +127,13 @@ Google can refuse the redirect URI when you save the client. When it saves the c
 can take from 5 minutes to a few hours to start working, and until then sign-in answers `redirect_uri_mismatch`. Wait
 that long before you decide that Google refuses it.
 
-When Google keeps refusing it, report it to the dalcy-ui maintainers: dalcy-ui then has to sign in with a code typed
-at google.com/device instead (Google's device flow), and needs a different client:
+If Google keeps refusing the redirect URI, report the error to the dalcy-ui maintainers. The YouTube sign-in in
+dalcy-ui uses the Web application client and the HTTPS callback above.
 
-- Personal mode does not offer this client type, so use the [External, Testing](#external-testing) steps.
-- In Data Access, add `https://www.googleapis.com/auth/youtube` instead of `youtube.upload`. The device flow does not
-  offer `youtube.upload`. The `youtube` scope lets the token manage the whole YouTube account, not only upload.
-- In Clients, click Create Client, pick TVs and Limited Input devices, name it and click Create. Keep its JSON file as
-  in [Keep the client file](#keep-the-client-file).
+[audience]: https://support.google.com/cloud/answer/15549945?hl=en
+[branding]: https://support.google.com/cloud/answer/15549049?hl=en#app-domain
+[brand-verification]: https://developers.google.com/identity/protocols/oauth2/production-readiness/brand-verification#authorized-domains
+[data-access]: https://support.google.com/cloud/answer/15549135?hl=en
+[magicdns]: https://tailscale.com/docs/features/magicdns
+[personal-use]: https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification#personal-use
+[refresh-tokens]: https://developers.google.com/identity/protocols/oauth2#expiration
