@@ -512,20 +512,23 @@ func (c *conv) answer(id string, allow bool) (int, string) {
 	return http.StatusNotFound, "no such request"
 }
 
-// stop ends the running Claude. Its pending requests are answered deny while the process is still alive and marked
-// expired, so they are never answered again. The process gets two seconds to read the answers before it is killed.
-func (c *conv) stop(why string) {
-	r := c.run
-	if r == nil {
-		return
-	}
-	r.cancelEdit()
+func (c *conv) expireRequests(r *run, why string) {
 	for _, q := range c.st.Requests {
 		if q.run == r && q.State == "pending" {
 			q.respond(false, "The request expired: "+why)
 			q.State = "expired"
 		}
 	}
+}
+
+// stop expires pending requests and gives the agent two seconds to read the answers before killing it.
+func (c *conv) stop(why string) {
+	r := c.run
+	if r == nil {
+		return
+	}
+	r.cancelEdit()
+	c.expireRequests(r, why)
 	close(r.in)
 	time.AfterFunc(2*time.Second, r.cancel)
 	if r.codex != nil {

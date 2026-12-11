@@ -24,7 +24,7 @@ func (c *conv) approveCodexPlan(ctx context.Context, input json.RawMessage) bool
 	case allow := <-q.decision:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return allow && c.run == q.run && ctx.Err() == nil
+		return allow && c.run == q.run && c.st.Status == "working" && ctx.Err() == nil
 	case <-ctx.Done():
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -162,6 +162,7 @@ func (c *conv) readCodex(r *run, b []byte) {
 				return
 			}
 		case "turn/completed":
+			c.expireRequests(r, "Codex finished the turn")
 			c.st.Status = "ready"
 			c.settle()
 			if failure := m.Params.Turn.Error; failure != nil {
