@@ -194,27 +194,17 @@ func compareNodes(old, next *yaml.Node, path string, changes *changeList) {
 			compareNodes(a, b, fmt.Sprintf("%s %d", path, i+1), changes)
 		}
 	default:
-		if old.Tag != next.Tag || old.Value != next.Value ||
-			(frameTimeField(path) && strings.HasSuffix(old.Value, "f") && projectFPS(changes.oldRoot) != projectFPS(changes.root)) {
-			if frameTimeField(path) {
-				before, a := seconds(old.Value, projectFPS(changes.oldRoot))
-				after, b := seconds(next.Value, projectFPS(changes.root))
-				if a && b && math.Abs(before-after) < 1e-9 {
-					return
-				}
-			}
+		equal, timed := sameTime(old.Value, next.Value, changes)
+		if (timed && !equal) || (!timed && (old.Tag != next.Tag || old.Value != next.Value)) {
 			changes.add(path, old, next)
 		}
 	}
 }
 
-func frameTimeField(path string) bool {
-	for _, name := range []string{"at", "in", "out", "length", "from", "to"} {
-		if path == name || strings.HasSuffix(path, ", "+name) {
-			return true
-		}
-	}
-	return false
+func sameTime(a, b string, changes *changeList) (bool, bool) {
+	before, ok1 := seconds(a, projectFPS(changes.oldRoot))
+	after, ok2 := seconds(b, projectFPS(changes.root))
+	return math.Abs(before-after) < 1e-9, ok1 && ok2
 }
 
 // Existing operation changes need a history entry; checked steps already describe appended operations.
@@ -305,12 +295,8 @@ func sameTimedNode(a, b *yaml.Node, path string, changes *changeList) bool {
 		return false
 	}
 	if a.Kind == yaml.ScalarNode {
-		if frameTimeField(path) {
-			before, ok1 := seconds(a.Value, projectFPS(changes.oldRoot))
-			after, ok2 := seconds(b.Value, projectFPS(changes.root))
-			if ok1 && ok2 {
-				return math.Abs(before-after) < 1e-9
-			}
+		if equal, ok := sameTime(a.Value, b.Value, changes); ok {
+			return equal
 		}
 		return a.Tag == b.Tag && a.Value == b.Value
 	}
