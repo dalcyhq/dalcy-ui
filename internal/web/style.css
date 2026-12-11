@@ -93,7 +93,9 @@ dialog form { float: right; }
   background: #000; object-fit: contain; }
 #jobs { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--muted);
   font-variant-numeric: tabular-nums; }
-#activity summary { padding: 10px 0 6px; cursor: pointer; }
+#activity summary, #applied summary { padding: 10px 0 6px; cursor: pointer; }
+#applied-list { margin: 4px 0 0; padding-left: 28px; display: grid; gap: 8px; }
+#applied-list span { display: block; }
 #job-status:not(:empty)::before { content: "· "; }
 .job.running { color: inherit; } .job.failed, .job.stopped { color: var(--error); }
 .job .bar { display: inline-block; width: 80px; height: 4px; margin-left: 8px; vertical-align: middle;
