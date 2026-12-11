@@ -189,7 +189,7 @@ function showApplied() {
 }
 
 function startViewer() {
-  if (window.matchMedia?.("(max-width: 760px)").matches) $("applied").open = false; // a phone opens it when asked
+  if (globalThis.matchMedia?.("(max-width: 760px)").matches) $("applied").open = false; // a phone opens it when asked
   document.addEventListener("project", showApplied);
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
