@@ -51,8 +51,8 @@ V.applied = (c, ops) => (c.steps || []).map((s) => {
   const shorter = s.frames_before - s.frames_after; // picture frames; a cut of sound after the picture removes none
   if (s.op === "range.cut") return { title: "Cut " + range + " from the project",
     detail: shorter > 0 ? shorter + " picture frames shorter" : "" };
-  return { title: (s.op === "layer.add" ? "Layer" : s.op) + (id ? " " + id : "") + (effects ? ": " + effects : ""),
-    detail: "Applied to " + range };
+  const name = (s.op === "layer.add" ? "Layer" : s.op) + (id ? " " + id : "");
+  return { title: name, detail: name + (effects ? ": " + effects : "") + " · Applied to " + range };
 });
 
 V.mergeApplied = (steps, edits, positions, summaries = []) => {
