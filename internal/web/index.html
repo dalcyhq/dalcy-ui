@@ -15,6 +15,13 @@
 <header>
   <div class="workspace-heading"><h1><span class="brand">dalcy-ui</span> <span id="folder"></span></h1>
     <button type="button" data-action="open-media" aria-haspopup="dialog">Media</button></div>
+  <div id="project-picker" hidden>
+    <label for="project-select">Project</label>
+    <select id="project-select"></select>
+    <button id="project-create" type="button">+ New project</button>
+    <button id="project-rename" type="button">Rename</button>
+  </div>
+  <p id="project-status" class="note-line" role="alert"></p>
   <p id="status">Opening the folder…</p>
   <p id="stale" class="note-line" role="alert"></p>
 </header>
