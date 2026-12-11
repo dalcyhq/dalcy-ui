@@ -13,6 +13,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -31,6 +32,7 @@ type Session struct {
 	root       *os.Root
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
+	emptyPage  atomic.Int64
 
 	mu        sync.Mutex
 	artifacts map[string]artifact

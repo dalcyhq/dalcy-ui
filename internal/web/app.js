@@ -212,6 +212,7 @@ async function youTubeSignIn() {
 const projectPicker = { version: "", active: "", asked: 0, creating: false, changed: false, navigating: false, demo: false,
   previousDemoVersion: "" };
 const projectSelect = document.getElementById("project-select");
+const deleteDialog = document.getElementById("project-delete-dialog");
 
 let demoCopyWait = null;
 async function ensureDemoCopy() {
@@ -292,9 +293,18 @@ async function loadProjects() {
     if (asked !== projectPicker.asked || !observeProject(state.version)) return;
     projectPicker.active = state.active;
     projectPicker.demo = !!state.projects.find((p) => p.id === state.active)?.demo;
-    projectSelect.replaceChildren(...state.projects.map(({ id, name, demo }) =>
-      Object.assign(el("option", "", name + (demo ? " (demo)" : "")), { value: id })));
+    projectSelect.replaceChildren(...state.projects.map(({ id, name, demo, launch }) => {
+      const option = el("option", "", name + (demo ? " (demo)" : ""));
+      option.value = id;
+      if (launch) option.dataset.launch = "true";
+      return option;
+    }));
+    if (!state.active) {
+      const message = state.projects.length ? "Choose a project" : "No projects";
+      projectSelect.prepend(Object.assign(el("option", "", message), { value: "" }));
+    }
     projectSelect.value = projectPicker.active;
+    document.body.classList.toggle("no-active-project", !state.active);
     document.getElementById("project-picker").hidden = false;
     if (typeof controls === "function") controls();
   } catch (err) {
@@ -343,6 +353,28 @@ function renameProject() {
     await ensureDemoCopy();
     return post("/api/projects/rename", { id: projectPicker.active || id, name });
   }, "rename");
+}
+
+function showDeleteProject() {
+  if (!projectPicker.active || projectPicker.active === "/" || projectPicker.demo) return;
+  deleteDialog.dataset.project = projectPicker.active;
+  const option = projectSelect.selectedOptions[0], name = "“" + option.textContent + "”";
+  const launch = option.dataset.launch === "true";
+  document.getElementById("project-delete-title").textContent = launch ? "Project cannot be deleted" : "Delete project?";
+  document.getElementById("project-delete-message").textContent =
+    name + (launch ? " is the project this server starts from." : " will go to the trash on this PC.");
+  document.getElementById("project-delete-cancel").textContent = launch ? "Close" : "Cancel";
+  deleteDialog.showModal();
+}
+
+function confirmDeleteProject() {
+  if (!deleteDialog.open) return;
+  const id = deleteDialog.dataset.project;
+  deleteDialog.close();
+  if (id === projectPicker.active && projectSelect.selectedOptions[0]?.dataset.launch !== "true" &&
+      !projectPicker.navigating && !tl.projectChanging) {
+    changeProject(() => post("/api/projects/delete", { id }), "delete");
+  }
 }
 
 const events = (() => {

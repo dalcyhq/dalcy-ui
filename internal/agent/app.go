@@ -50,10 +50,11 @@ type tightener interface {
 
 // App serves the drawer's chat routes and the agent's tools, and passes every other request to the next app.
 type App struct {
-	cfg    Config
-	box    Sandbox
-	next   Pages
-	editor projectEditor
+	cfg       Config
+	box       Sandbox
+	next      Pages
+	editor    projectEditor
+	projectID string
 
 	mu       sync.Mutex
 	convs    map[*server.Session]*conv
@@ -74,7 +75,8 @@ func New(cfg Config, box Sandbox, next Pages) *App {
 	if cfg.Unavailable[name] != "" && cfg.Unavailable[otherAgent(name)] == "" {
 		name = otherAgent(name)
 	}
-	return &App{cfg: cfg, box: box, next: next, editor: editor, convs: map[*server.Session]*conv{}, selected: name}
+	return &App{cfg: cfg, box: box, next: next, editor: editor, projectID: server.ProjectID(cfg.Folder),
+		convs: map[*server.Session]*conv{}, selected: name}
 }
 
 func otherAgent(name string) string {

@@ -19,7 +19,10 @@
     <label for="project-select">Project</label>
     <select id="project-select"></select>
     <button id="project-create" type="button">+ New project</button>
-    <button id="project-rename" type="button">Rename</button>
+    <div class="project-actions">
+      <button id="project-rename" type="button">Rename</button>
+      <button id="project-delete" type="button" aria-haspopup="dialog">Delete</button>
+    </div>
   </div>
   <p id="project-status" class="note-line" role="alert"></p>
   <p id="status">Opening the folder…</p>
@@ -92,6 +95,14 @@
   </form>
   </aside>
 </main>
+<dialog id="project-delete-dialog" aria-labelledby="project-delete-title" aria-describedby="project-delete-message">
+  <h2 id="project-delete-title">Delete project?</h2>
+  <p id="project-delete-message"></p>
+  <div class="project-actions">
+    <button id="project-delete-cancel" type="button" autofocus>Cancel</button>
+    <button id="project-delete-confirm" type="button">Move to trash</button>
+  </div>
+</dialog>
 <dialog id="plan-review" aria-labelledby="plan-review-title">
   <div class="review-heading">
     <h2 id="plan-review-title">Review edit</h2>

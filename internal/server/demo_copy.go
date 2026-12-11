@@ -66,6 +66,10 @@ func (in *instance) serveCopyDemo(w http.ResponseWriter) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if err := initProjectID(stageRoot); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		folder = filepath.Join(in.projectsRoot, id)
 		err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, folder, unix.RENAME_NOREPLACE)
 		if errors.Is(err, os.ErrExist) {

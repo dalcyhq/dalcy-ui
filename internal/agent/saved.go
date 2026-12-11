@@ -39,12 +39,15 @@ type saved struct {
 // claudeIDs are the session IDs dalcy-ui passes to --resume: never empty and never an option.
 var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-// statePath is the folder's file in the state directory: the SHA-256 of the folder path in hex, so no folder name
-// can name another file. It is an error when the state directory and a mount of Claude's sandbox, as AgentCommand
-// builds it, are the same directory or one holds the other.
+// statePath hashes the folder path and optional project ID, then adds a suffix for the agent.
+// It refuses a state directory that overlaps an agent's sandbox mount.
 func (c *conv) statePath() (string, error) {
 	a := c.app
-	sum := sha256.Sum256([]byte(a.cfg.Folder))
+	key := a.cfg.Folder
+	if a.projectID != "" {
+		key += "\x00" + a.projectID
+	}
+	sum := sha256.Sum256([]byte(key))
 	name := hex.EncodeToString(sum[:])
 	switch {
 	case c.st.Agent == "Codex":
