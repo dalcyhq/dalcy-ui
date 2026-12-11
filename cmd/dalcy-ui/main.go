@@ -180,7 +180,7 @@ func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *
 			return nil, err
 		}
 	} else {
-		cfg.Sandbox.Claude = program
+		cfg.Sandbox.Claude, cfg.Sandbox.SessionRoot = program, cfg.StateDir+"-claude"
 	}
 	return agent.New(cfg, launcher, next), nil
 }

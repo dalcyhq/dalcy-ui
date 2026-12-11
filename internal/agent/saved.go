@@ -45,8 +45,12 @@ var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 func (a *App) statePath() (string, error) {
 	sum := sha256.Sum256([]byte(a.cfg.Folder))
 	name := hex.EncodeToString(sum[:])
-	if a.cfg.Sandbox.Codex != "" {
+	switch {
+	case a.cfg.Sandbox.Codex != "":
 		name += "-codex"
+	case a.cfg.Sandbox.SessionRoot != "":
+		// These conversations use the hashed Claude directories. Old resume IDs point to the legacy mount.
+		name += "-claude"
 	}
 	return filepath.Join(a.cfg.StateDir, name+".json"), a.Outside(a.cfg.StateDir)
 }
