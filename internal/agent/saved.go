@@ -39,24 +39,27 @@ type saved struct {
 // claudeIDs are the session IDs dalcy-ui passes to --resume: never empty and never an option.
 var claudeIDs = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-// statePath hashes the folder path and optional project ID, then adds a suffix for the agent.
-// It refuses a state directory that overlaps an agent's sandbox mount.
-func (c *conv) statePath() (string, error) {
+// stateFile is the conversation file for the project and its current agent.
+func (c *conv) stateFile() string {
 	a := c.app
+	var suffix string
+	switch {
+	case c.st.Agent == "Codex":
+		suffix = "-codex"
+	case a.cfg.Sandbox.SessionRoot != "":
+		// These conversations use the hashed Claude directories. Old resume IDs point to the legacy mount.
+		suffix = "-claude"
+	}
+	return a.storagePath(suffix + ".json")
+}
+
+func (a *App) storagePath(suffix string) string {
 	key := a.cfg.Folder
 	if a.projectID != "" {
 		key += "\x00" + a.projectID
 	}
 	sum := sha256.Sum256([]byte(key))
-	name := hex.EncodeToString(sum[:])
-	switch {
-	case c.st.Agent == "Codex":
-		name += "-codex"
-	case a.cfg.Sandbox.SessionRoot != "":
-		// These conversations use the hashed Claude directories. Old resume IDs point to the legacy mount.
-		name += "-claude"
-	}
-	return filepath.Join(a.cfg.StateDir, name+".json"), a.Outside(a.cfg.StateDir)
+	return filepath.Join(a.cfg.StateDir, hex.EncodeToString(sum[:])+suffix)
 }
 
 // Outside refuses a dir that is, holds or is inside a mount of Claude's sandbox.
@@ -89,7 +92,7 @@ func (c *conv) load() {
 	if c.app.cfg.StateDir == "" {
 		return
 	}
-	path, err := c.statePath()
+	path, err := c.stateFile(), c.app.Outside(c.app.cfg.StateDir)
 	if err != nil {
 		c.saveFailed, c.noSave = true, true
 		c.notice("dalcy-ui does not save or resume conversations: " + err.Error())
@@ -150,13 +153,16 @@ func (c *conv) trim() {
 // clear starts a new conversation, the only way to drop the Claude session: the saved file goes first, then Claude
 // stops and the messages go. While Claude answers, it clears only when the page confirmed. It returns the HTTP status
 // for the page and, when it refused, the reason.
-func (c *conv) clear(confirmed bool) (int, string) {
+func (c *conv) clear(w http.ResponseWriter, agent string, confirmed bool) (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case c.ended:
 		return http.StatusGone, "the session ended"
+	case c.staleAgent(agent):
+		return http.StatusConflict, "The chat agent changed."
 	case c.st.Status == "working" && !confirmed:
+		w.Header().Set("X-Dalcy-Confirm-Agent", c.st.Agent)
 		return http.StatusConflict, c.st.Agent + " is answering; click New conversation again to stop the reply and clear"
 	}
 	if err := c.unsave(); err != nil {
@@ -177,7 +183,7 @@ func (c *conv) unsave() error {
 	if c.app.cfg.StateDir == "" {
 		return nil
 	}
-	path, err := c.statePath()
+	path, err := c.stateFile(), c.app.Outside(c.app.cfg.StateDir)
 	if err == nil {
 		err = os.Remove(path)
 	} else if _, lerr := os.Lstat(path); errors.Is(lerr, os.ErrNotExist) {
@@ -202,16 +208,22 @@ func (c *conv) save() {
 	} else {
 		sv.ClaudeID = c.claudeID
 	}
-	b, _ := json.Marshal(sv)   // saved always marshals
-	path, err := c.statePath() // checked again once the directory exists
+	b, _ := json.Marshal(sv) // saved always marshals
+	if err := c.app.writeState(c.stateFile(), b); err != nil && !c.saveFailed {
+		c.saveFailed = true
+		c.notice("dalcy-ui could not save the conversation, so a later dalcy-ui cannot resume it: " + err.Error())
+	}
+}
+
+func (a *App) writeState(path string, b []byte) error {
+	err := a.Outside(a.cfg.StateDir)
 	if err == nil {
-		err = os.MkdirAll(c.app.cfg.StateDir, 0o700)
-		_, err2 := c.statePath()
-		err = errors.Join(err, err2)
+		err = os.MkdirAll(a.cfg.StateDir, 0o700)
+		err = errors.Join(err, a.Outside(a.cfg.StateDir))
 	}
 	var f *os.File
 	if err == nil {
-		f, err = os.CreateTemp(c.app.cfg.StateDir, ".conversation-*") // mode 0600
+		f, err = os.CreateTemp(a.cfg.StateDir, ".conversation-*") // mode 0600
 	}
 	if err == nil {
 		_, err = f.Write(b)
@@ -223,8 +235,5 @@ func (c *conv) save() {
 			_ = os.Remove(f.Name())
 		}
 	}
-	if err != nil && !c.saveFailed {
-		c.saveFailed = true
-		c.notice("dalcy-ui could not save the conversation, so a later dalcy-ui cannot resume it: " + err.Error())
-	}
+	return err
 }

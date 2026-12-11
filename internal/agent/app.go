@@ -27,7 +27,6 @@ type Config struct {
 	Guide       string              // installed dalcy's project guide
 	Default     string
 	Unavailable map[string]string // nil keeps the configured single agent
-	OnSwitch    func(string)
 }
 
 // Pages is the media app as the chat needs it: the page token check, the loaded revision, the selection and plans.
@@ -72,11 +71,17 @@ func New(cfg Config, box Sandbox, next Pages) *App {
 			name = "Codex"
 		}
 	}
+	a := &App{cfg: cfg, box: box, next: next, editor: editor, projectID: server.ProjectID(cfg.Folder), convs: map[*server.Session]*conv{}, selected: name}
+	if cfg.Unavailable != nil {
+		if stored := a.savedAgent(); stored != "" {
+			name = stored
+		}
+	}
 	if cfg.Unavailable[name] != "" && cfg.Unavailable[otherAgent(name)] == "" {
 		name = otherAgent(name)
 	}
-	return &App{cfg: cfg, box: box, next: next, editor: editor, projectID: server.ProjectID(cfg.Folder),
-		convs: map[*server.Session]*conv{}, selected: name}
+	a.selected = name
+	return a
 }
 
 func otherAgent(name string) string {
@@ -171,13 +176,17 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	case "POST /api/chat/agent":
 		code, msg = a.switchAgent(body.Target)
 	case "POST /api/chat/new":
-		code, msg = c.clear(body.Confirm)
+		code, msg = c.clear(w, body.Agent, body.Confirm)
 	case "POST /api/chat/answer":
 		code, msg = c.answer(body.ID, body.Allow)
 	case "POST /api/chat/restart":
 		c.mu.Lock()
-		c.stop(c.st.Agent + " was restarted; the next message resumes the conversation")
-		c.publish()
+		if c.staleAgent(body.Agent) {
+			code, msg = http.StatusConflict, "The chat agent changed."
+		} else {
+			c.stop(c.st.Agent + " was restarted; the next message resumes the conversation")
+			c.publish()
+		}
 		c.mu.Unlock()
 	default:
 		a.next.ServeSession(w, r, s)

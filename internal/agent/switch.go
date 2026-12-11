@@ -1,6 +1,11 @@
 package agent
 
-import "net/http"
+import (
+	"io"
+	"net/http"
+	"os"
+	"syscall"
+)
 
 type conversation struct {
 	state              State
@@ -40,6 +45,37 @@ func (c *conv) agentEndpoint() (string, string) {
 	return c.s.AgentEndpointFor(c.st.Agent)
 }
 
+func (c *conv) staleAgent(name string) bool {
+	return name != c.st.Agent && (name != "" || c.app.cfg.Unavailable != nil)
+}
+
+func (a *App) savedAgent() string {
+	if a.cfg.StateDir == "" || a.Outside(a.cfg.StateDir) != nil {
+		return ""
+	}
+	f, err := os.OpenFile(a.storagePath("-agent"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 7))
+	name := string(b)
+	if err != nil || name != "Claude" && name != "Codex" {
+		return ""
+	}
+	return name
+}
+
+func (a *App) rememberAgent(name string) error {
+	if a.cfg.StateDir == "" {
+		return nil
+	}
+	return a.writeState(a.storagePath("-agent"), []byte(name))
+}
+
 func (a *App) switchAgent(name string) (int, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -66,10 +102,10 @@ func (a *App) switchAgent(name string) (int, string) {
 			return http.StatusConflict, "Wait for " + a.selected + " to finish the current turn."
 		}
 	}
-	a.selected = name
-	if a.cfg.OnSwitch != nil {
-		a.cfg.OnSwitch(name)
+	if err := a.rememberAgent(name); err != nil {
+		return http.StatusInternalServerError, "dalcy-ui could not save the chat agent: " + err.Error()
 	}
+	a.selected = name
 	for _, c := range a.convs {
 		if !c.ended {
 			c.stop("The agent switched to " + name + ".")
