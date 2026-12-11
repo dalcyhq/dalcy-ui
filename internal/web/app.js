@@ -217,7 +217,7 @@ let demoCopyWait = null;
 async function ensureDemoCopy() {
   if (demoCopyWait) return demoCopyWait;
   demoCopyWait = (async () => {
-    const token = tl.csrf && tl.token ? tl.token : await renew();
+    if (!tl.csrf || !tl.token) await renew();
     if (!tl.projectVersion) return;
     const catalog = await fetch("/api/projects", { cache: "no-store" });
     if (!catalog.ok) throw new Error("dalcy-ui could not list projects.");
@@ -232,8 +232,7 @@ async function ensureDemoCopy() {
     events.close();
     let copied = false;
     try {
-      const r = await fetch("/api/projects/copy-demo", { method: "POST", body: JSON.stringify({ token }),
-        headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": tl.projectVersion } });
+      const r = await post("/api/projects/copy-demo", {});
       if (!r.ok) throw new Error((await r.text()).trim());
       copied = true;
       const version = r.headers.get("X-Dalcy-Project");

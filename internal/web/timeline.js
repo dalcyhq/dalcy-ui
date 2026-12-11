@@ -409,6 +409,7 @@ async function post(path, body, signal) {
       method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
       headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": tl.projectVersion },
     });
+    if (path === "/api/projects/copy-demo" && r.ok) return r;
     if (n === 2 || !refused(r) || tl.stale) return r; // a later page took over: never sent again
   }
 }
