@@ -342,21 +342,35 @@ func nodeValue(n *yaml.Node, key string) string {
 	return ""
 }
 
-func seconds(s string) (float64, bool) {
-	if !strings.HasSuffix(s, "s") {
+func seconds(s string, fps float64) (float64, bool) {
+	suffix := "s"
+	if strings.HasSuffix(s, "f") {
+		if fps <= 0 {
+			return 0, false
+		}
+		suffix = "f"
+	} else if !strings.HasSuffix(s, "s") {
 		return 0, false
 	}
-	n, err := strconv.ParseFloat(strings.TrimSuffix(s, "s"), 64)
+	n, err := strconv.ParseFloat(strings.TrimSuffix(s, suffix), 64)
+	if suffix == "f" {
+		n /= fps
+	}
 	return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
 }
 
 func shortTime(n float64) string {
+	n = math.Round(n*10) / 10
 	minutes := int(n / 60)
 	seconds := n - float64(minutes*60)
 	return fmt.Sprintf("%d:%04.1f", minutes, seconds)
 }
 
 func summarizeChange(path string, old, next, root *yaml.Node) string {
+	fps, _ := strconv.ParseFloat(nodeValue(nodeField(root, "output"), "fps"), 64)
+	if math.IsNaN(fps) || math.IsInf(fps, 0) {
+		fps = 0
+	}
 	var track, clip int
 	trackFields, _ := fmt.Sscanf(path, "track %d", &track)
 	if old == nil && next != nil && trackFields == 1 && !strings.Contains(path, ",") {
@@ -379,8 +393,8 @@ func summarizeChange(path string, old, next, root *yaml.Node) string {
 				summary := fmt.Sprintf("Added track %s with %d%s", name, text, label)
 				start, end, ok := 0.0, 0.0, true
 				for i, c := range clips.Content {
-					at, a := seconds(nodeValue(c, "at"))
-					length, b := seconds(nodeValue(c, "length"))
+					at, a := seconds(nodeValue(c, "at"), fps)
+					length, b := seconds(nodeValue(c, "length"), fps)
 					if !a || !b || at < 0 || length < 0 {
 						ok = false
 						break
@@ -417,18 +431,25 @@ func summarizeChange(path string, old, next, root *yaml.Node) string {
 			case strings.HasSuffix(path, ", text"):
 				return "Changed text of " + id
 			case strings.HasSuffix(path, ", at"):
-				if at, ok := seconds(next.Value); ok && at >= 0 {
+				if at, ok := seconds(next.Value, fps); ok && at >= 0 {
 					return "Moved clip " + id + " to " + shortTime(at)
 				}
 			case strings.HasSuffix(path, ", length"), strings.HasSuffix(path, ", in"), strings.HasSuffix(path, ", out"):
-				before, a := seconds(old.Value)
-				after, b := seconds(next.Value)
+				before, a := seconds(old.Value, fps)
+				after, b := seconds(next.Value, fps)
 				delta := before - after
 				if strings.HasSuffix(path, ", in") {
 					delta = after - before
 				}
-				if a && b && delta > 0 {
-					return "Trimmed " + id + " by " + shortTime(delta)
+				if a && b && delta > 0 && after >= 0 {
+					part := "length"
+					if strings.HasSuffix(path, ", in") {
+						part = "start"
+					}
+					if strings.HasSuffix(path, ", out") {
+						part = "end"
+					}
+					return fmt.Sprintf("Trimmed %s %s to %s (−%.1f s)", id, part, shortTime(after), delta)
 				}
 			}
 		}
