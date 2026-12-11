@@ -128,6 +128,7 @@ async function loadYouTube() {
   const r = await fetch("/api/youtube", { cache: "no-store" }).catch(() => null);
   const got = r && r.ok ? await r.json().catch(() => null) : null;
   if (n !== yt.asked) return;
+  if (got || (r && r.status === 404)) yt.starting = false;
   yt.off = got ? "" : r && r.status === 404 ? "dalcy-ui runs without --youtube-client." :
     "dalcy-ui did not say whether YouTube is set up; the page asks again when it reconnects.";
   // When dalcy-ui does not answer, the last upload seen stays, so the page keeps asking while it runs.
@@ -137,12 +138,12 @@ async function loadYouTube() {
     up && up.state === "uploading" ? "An upload is running." : "");
   $("youtube-signin").textContent = st.signed_in ? "Sign in to YouTube again" : "Sign in to YouTube";
   $("youtube-state").textContent = st.problem || (st.signed_in ? "Signed in to YouTube." : "");
-  line.textContent = !up ? (st.final ? "Uploads " + st.final + "." : "") : up.state === "uploading" ?
+  line.textContent = !up ? (yt.starting ? "Waiting for upload status." : st.final ? "Uploads " + st.final + "." : "") : up.state === "uploading" ?
     "Uploading " + up.name + ": " + size(up.sent) + " of " + size(up.total) + "." :
     up.state === "failed" ? "Upload of " + up.name + " failed: " + up.error : "Uploaded " + up.name + ": ";
   if (up && up.state === "done") line.append(Object.assign(el("a", "", up.url), { href: up.url }));
   clearTimeout(yt.poll); // one poll, whichever call started it
-  if (up && up.state === "uploading") yt.poll = setTimeout(loadYouTube, 2000);
+  if (yt.starting || (up && up.state === "uploading")) yt.poll = setTimeout(loadYouTube, 2000);
   if (typeof controls === "function") controls(); // timeline.js may not have loaded yet
 }
 async function youTubeUpload() {
@@ -151,7 +152,7 @@ async function youTubeUpload() {
     made_for_kids: $("youtube-kids").checked, paid_placement: $("youtube-paid").checked }).catch(() => null);
   if (r && !r.ok) $("youtube-upload-state").textContent = "Upload refused: " + (await r.text()).trim();
   else if (!r) $("youtube-upload-state").textContent = "dalcy-ui did not answer; try again.";
-  if (r && r.ok) loadYouTube();
+  if (r && r.ok) { yt.starting = true; yt.up = null; loadYouTube(); }
 }
 document.getElementById("youtube-title").addEventListener("input", (e) => {
   document.getElementById("youtube-count").textContent = String(e.target.value.length);
