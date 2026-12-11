@@ -29,7 +29,7 @@ done. The button stays disabled while any page of the session renders, and a ren
 last change is marked older. The browser saves the file to Downloads (Android) or Files (iOS).
 
 Applied edits lists the ops of the checked project, oldest first, from the steps of `dalcy check --json`. A cut
-reads as its program time range, measured after the earlier ops, and how many frames it removed. A layer reads as
+reads as its program time range, measured after the earlier ops, and how many picture frames it removed, when it removed any. A layer reads as
 its ID and range, with its effects when dalcy-ui read the project file at the same revision it checked. The list is
 read-only. To change or undo an edit, ask Claude. The list is open beside the conversation on a desktop and closed
 under Result on a phone.

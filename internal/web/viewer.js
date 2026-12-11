@@ -28,18 +28,20 @@ V.jobState = (j, elapsed) => ({
   superseded: "superseded by a newer request", stopped: "stopped: " + j.error,
 }[j.state] || j.state);
 
-// V.effects describes a layer op's effects: each effect's name and settings, such as "color (contrast 1.2)".
+// V.effects describes a layer op's effects: each effect's name and settings, such as "color (contrast 1.2)". A
+// setting that holds more settings, such as a mask, reads as its name.
 V.effects = (op) => (op?.effects || []).flatMap((e) => Object.entries(e)).map(([name, v]) => name +
-  (v && typeof v === "object" ? " (" + Object.entries(v).map(([k, x]) => k + " " + x).join(", ") + ")" :
-    v === true || v == null ? "" : " " + v)).join(", ");
+  (v && typeof v === "object" ? " (" + Object.entries(v).map(([k, x]) => k + (x && typeof x === "object" ? "" :
+    " " + x)).join(", ") + ")" : v === true || v == null ? "" : " " + v)).join(", ");
 
 // V.applied names each step of a checked project in program time, oldest first. ops are the project file's ops at
 // the same revision, or none; a step uses the op of its index only when both name the same op.
 V.applied = (c, ops) => (c.steps || []).map((s) => {
   const op = ops?.[s.index]?.op === s.op ? ops[s.index] : null, tc = (f) => T.timecode(f, c.fps);
   const range = tc(s.from_frame) + "–" + tc(s.to_frame), effects = V.effects(op), id = s.id || op?.id;
+  const shorter = s.frames_before - s.frames_after; // picture frames; a cut of sound after the picture removes none
   if (s.op === "range.cut") return { title: "Cut " + range + " from the edit",
-    detail: (s.frames_before - s.frames_after) + " frames shorter" };
+    detail: shorter > 0 ? shorter + " picture frames shorter" : "" };
   return { title: (s.op === "layer.add" ? "Layer" : s.op) + (id ? " " + id : "") + (effects ? ": " + effects : ""),
     detail: "Applied to " + range };
 });
