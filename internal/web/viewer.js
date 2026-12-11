@@ -55,14 +55,17 @@ V.applied = (c, ops) => (c.steps || []).map((s) => {
     detail: "Applied to " + range };
 });
 
-V.mergeApplied = (steps, edits, positions) => {
+V.mergeApplied = (steps, edits, positions, summaries = []) => {
   const result = [], slots = [];
   let last = 0;
   edits.forEach((_, i) => { last = Math.max(last, Math.min(Math.max(positions[i] ?? steps.length, 0), steps.length));
     slots.push(last); });
   let j = 0;
   for (let i = 0; i <= steps.length; i++) {
-    while (j < edits.length && slots[j] === i) result.push({ title: edits[j++], detail: "" });
+    while (j < edits.length && slots[j] === i) {
+      result.push({ title: summaries[j] || edits[j].split("\n")[0], detail: edits[j] });
+      j++;
+    }
     if (i < steps.length) result.push(steps[i]);
   }
   return result;
@@ -231,14 +234,20 @@ function previewLive() {
 
 function showApplied() {
   const c = check(), items = c ? V.mergeApplied(V.applied(c, tl.project.ops), tl.project.applied || [],
-    tl.project.applied_ops || []) : [];
+    tl.project.applied_ops || [], tl.project.applied_summaries || []) : [];
   items.push(...V.transitions(c, tl.project.applied || []));
   $("applied-count").textContent = items.length ? "(" + items.length + ")" : "";
   $("applied-empty").hidden = items.length > 0;
   $("applied-list").replaceChildren(...items.map(({ title, detail }) => {
     const li = document.createElement("li");
-    li.append(Object.assign(document.createElement("strong"), { textContent: title }),
-      Object.assign(document.createElement("span"), { className: "facts-line", textContent: detail }));
+    const disclosure = document.createElement("details"), summary = document.createElement("summary");
+    const chars = Array.from(title);
+    const label = document.createElement("span");
+    label.className = "applied-summary";
+    label.textContent = chars.length > 80 ? chars.slice(0, 79).join("") + "…" : title;
+    summary.append(label);
+    disclosure.append(summary, Object.assign(document.createElement("span"), { className: "facts-line", textContent: detail }));
+    li.append(disclosure);
     return li;
   }));
 }
