@@ -159,11 +159,13 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	loaded := c.app.next.Revision(c.s)
 	switch {
+	case agent == "":
+		return http.StatusBadRequest, "Name the agent that should receive the message."
 	case token == c.sent[0] && seq <= c.sent[1]:
 		return http.StatusNoContent, ""
 	case c.ended:
 		return http.StatusGone, "the session ended"
-	case agent != "" && agent != c.st.Agent:
+	case agent != c.st.Agent:
 		return http.StatusConflict, "The chat agent changed. Send the message again."
 	case c.st.Unavailable[c.st.Agent] != "":
 		return http.StatusConflict, c.st.Unavailable[c.st.Agent]
