@@ -22,7 +22,7 @@ func (a *App) Tighten(ctx context.Context, s *server.Session, revision, clip, la
 		return nil, errors.New("the project changed; get_selection gives the new revision")
 	}
 	model, mode := "", "silence-only"
-	if models, ok := a.run.(interface{ WhisperModel(string) (string, error) }); ok {
+	if models, ok := a.run.(interface{ WhisperModel(string) (string, error) }); ok && (language == "en" || language == "ja") {
 		var err error
 		model, err = models.WhisperModel(language)
 		if err != nil {
@@ -30,16 +30,31 @@ func (a *App) Tighten(ctx context.Context, s *server.Session, revision, clip, la
 		}
 	}
 	args := []string{"tighten", "--clip", clip, "--language"}
-	if model == "" {
+	if model == "" && (language == "en" || language == "ja") {
 		args = append(args, "und") // dalcy skips filler detection for languages without a filler list
 	} else {
-		args = append(args, language, "--model", model)
-		if language == "en" || language == "ja" {
+		args = append(args, language)
+		if model != "" {
+			args = append(args, "--model", model)
 			mode = "fillers-and-silence"
 		}
 	}
 	args = append(args, "--json")
-	res, err := a.run.Run(ctx, sandbox.DalcyRead, a.folder, args...)
+	res, err := func() (sandbox.Result, error) {
+		select {
+		case a.queue <- struct{}{}:
+			defer func() { <-a.queue }()
+		case <-ctx.Done():
+			return sandbox.Result{}, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return sandbox.Result{}, err
+		}
+		if a.Revision(s) != revision {
+			return sandbox.Result{}, errors.New("the project changed while waiting to tighten")
+		}
+		return a.run.Run(ctx, sandbox.DalcyRead, a.folder, args...)
+	}()
 	if err != nil {
 		return nil, err
 	}
