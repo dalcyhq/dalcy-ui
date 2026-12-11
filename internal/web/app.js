@@ -34,7 +34,7 @@ function openSheet(f) {
 const im = { busy: false, started: false, starting: null, attempted: "" };
 
 function startExistingSources() {
-  if (im.busy || im.started || im.starting || tl.project?.state !== "none") return;
+  if (im.busy || im.started || im.starting || typeof tl === "undefined" || tl.project?.state !== "none") return;
   const names = [...sheets.values()].filter((f) => f.done && f.probe?.video).map((f) => f.name).sort();
   const signature = JSON.stringify(names);
   if (names.length && signature !== im.attempted) {
