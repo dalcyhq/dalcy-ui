@@ -151,6 +151,9 @@ main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); g
 #viewer-video, #viewer-still { border-radius: 8px; aspect-ratio: 16 / 9; max-height: 54dvh; }
 #media[open] { width: min(calc(100% - 20px), 540px); max-height: calc(100dvh - 20px); overflow: auto; }
 #media .thumb img { height: clamp(44px, 28dvh, 150px); object-fit: contain; }
+#youtube[open] { width: min(calc(100% - 20px), 540px); max-height: calc(100dvh - 20px); overflow: auto; }
+#youtube label { display: block; margin: 8px 0; }
+#youtube :is(input:not([type="checkbox"]), textarea, select) { display: block; width: 100%; box-sizing: border-box; }
 #drawer { height: max(320px, calc(100dvh - 100px)); } /* the log scrolls inside it, and the composer stays in view */
 #drawer-log { min-height: 0; }
 #drawer-form { display: flex; align-items: flex-end; gap: 6px; }
@@ -160,7 +163,7 @@ main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); g
 
 @media (max-width: 760px), (pointer: coarse) {
   button, input, select, textarea, summary { min-height: 44px; }
-  button, summary, input[type="range"] { min-width: 44px; }
+  button, summary, input[type="range"], input[type="checkbox"] { min-width: 44px; }
   input, select, textarea, #drawer-form textarea { font-size: 16px; }
   .chip { display: inline-flex; align-items: center; max-width: 100%; }
   .chip button { min-height: 44px; }
