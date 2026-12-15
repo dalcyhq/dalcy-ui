@@ -235,6 +235,11 @@ func (in *instance) tailscaleLogin(r *http.Request) string {
 	return login
 }
 
+func isDocumentNavigation(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/" &&
+		r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document"
+}
+
 func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A page on another name that resolves to 127.0.0.1 sends its own Host: refuse it (DNS rebinding).
 	if !in.hostOK(r.Host) && !in.servedOK(r) {
@@ -266,7 +271,9 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Google's redirect back after a sign-in is a cross-site navigation; the app checks its state value instead.
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && (r.Method != http.MethodGet || r.URL.Path != OAuthCallback) {
+	// A link to the app's top-level page is safe because it only reads state.
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" &&
+		(r.Method != http.MethodGet || (r.URL.Path != OAuthCallback && !isDocumentNavigation(r))) {
 		http.Error(w, "cross-site", http.StatusForbidden)
 		return
 	}
