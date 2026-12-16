@@ -222,7 +222,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	_, cacheable := a.draftSettings(j, args)
 	if cacheable {
-		if url, ok := a.loadDraftCache(s, j, args); ok {
+		if url, ok := a.loadDraftCache(ctx, s, j, args); ok {
 			if ctx.Err() != nil {
 				return stopped()
 			}
@@ -233,6 +233,9 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 				a.setJob(s, j, func() { j.Files = files })
 			}
 			return nil, record{}, true
+		}
+		if ctx.Err() != nil {
+			return stopped()
 		}
 	}
 	var dir *os.File
@@ -275,7 +278,10 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	var r record
 	if rec != nil {
-		if r, err = rec.finish(&a.hashes); err != nil {
+		if r, err = rec.finishContext(ctx, &a.hashes); err != nil {
+			if ctx.Err() != nil {
+				return stopped()
+			}
 			return end("discarded", err.Error())
 		}
 	}
@@ -287,12 +293,15 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			virtualOut := filepath.Join(a.folder, dst)
 			outRel, _ := filepath.Rel(virtualOut, file)
 			physicalFile := filepath.Join(a.folder, j.dir, outRel)
-			_ = a.saveDraftCache(j, args, r, physicalFile) // caching cannot make a completed preview fail
+			_ = a.saveDraftCache(ctx, j, args, r, physicalFile) // caching cannot make a completed preview fail
 		}
 		if err != nil {
 			return end("failed", err.Error())
 		}
 		files[role], size = url, n
+	}
+	if ctx.Err() != nil {
+		return stopped()
 	}
 	if !j.deferDone {
 		a.setJob(s, j, func() { j.State, j.Files, j.Size, j.ended = "done", files, size, time.Now() })

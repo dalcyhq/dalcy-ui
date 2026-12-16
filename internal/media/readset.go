@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -88,9 +89,16 @@ func (r *recorder) close() { _ = unix.Close(r.fd) }
 // it (created or moved it in) is an input, in r.read; one made first is an output. A queue overflow is an error: some
 // events were lost, so the read set is not known.
 func (r *recorder) drain() (map[string]uint32, error) {
+	return r.drainContext(context.Background())
+}
+
+func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) {
 	got := map[string]uint32{}
 	buf := make([]byte, 64*1024)
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		n, err := unix.Read(r.fd, buf)
 		if errors.Is(err, unix.EAGAIN) {
 			return got, nil
@@ -121,12 +129,19 @@ func (r *recorder) drain() (map[string]uint32, error) {
 // events again, so a change to an input (rewritten, replaced by a rename, removed) before hashing ended, a changed link
 // table or an overflow throws the preview away: the error says why.
 func (r *recorder) finish(cache *hashCache) (record, error) {
-	got, err := r.drain()
+	return r.finishContext(context.Background(), cache)
+}
+
+func (r *recorder) finishContext(ctx context.Context, cache *hashCache) (record, error) {
+	got, err := r.drainContext(ctx)
 	if err != nil {
 		return record{}, err
 	}
 	rec := record{skip: r.skip, links: maps.Clone(r.links)}
 	for p, m := range got {
+		if err := ctx.Err(); err != nil {
+			return record{}, err
+		}
 		if !r.read[p] {
 			continue // an output, or a file the job did not open
 		}
@@ -136,19 +151,22 @@ func (r *recorder) finish(cache *hashCache) (record, error) {
 		rec.files = append(rec.files, p)
 	}
 	slices.Sort(rec.files)
-	if rec.digest, err = digest(r.folder, rec.files, r.links, cache); err != nil {
+	if rec.digest, err = digestContext(ctx, r.folder, rec.files, r.links, cache); err != nil {
 		return record{}, err
 	}
-	after, err := r.drain()
+	after, err := r.drainContext(ctx)
 	if err != nil {
 		return record{}, err
 	}
 	for _, p := range rec.files {
+		if err := ctx.Err(); err != nil {
+			return record{}, err
+		}
 		if after[p]&changed != 0 {
 			return record{}, fmt.Errorf("%s changed while dalcy-ui read it", p)
 		}
 	}
-	links, err := linkTable(r.folder, r.skip)
+	links, err := linkTableContext(ctx, r.folder, r.skip)
 	if err != nil {
 		return record{}, err
 	}
@@ -161,18 +179,29 @@ func (r *recorder) finish(cache *hashCache) (record, error) {
 // still reports whether the folder still gives the record's digest: its read set as it is now, with the current link
 // table.
 func (rec record) still(folder string, cache *hashCache) bool {
-	links, err := linkTable(folder, rec.skip)
+	return rec.stillContext(context.Background(), folder, cache)
+}
+
+func (rec record) stillContext(ctx context.Context, folder string, cache *hashCache) bool {
+	links, err := linkTableContext(ctx, folder, rec.skip)
 	if err != nil || !maps.Equal(links, rec.links) {
 		return false
 	}
-	d, err := digest(folder, rec.files, links, cache)
+	d, err := digestContext(ctx, folder, rec.files, links, cache)
 	return err == nil && d == rec.digest
 }
 
 // linkTable is every symlink of the folder but the output folder, with its link text.
 func linkTable(folder, skip string) (map[string]string, error) {
+	return linkTableContext(context.Background(), folder, skip)
+}
+
+func linkTableContext(ctx context.Context, folder, skip string) (map[string]string, error) {
 	links := map[string]string{}
 	err := filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
 		case err != nil:
@@ -191,6 +220,10 @@ func linkTable(folder, skip string) (map[string]string, error) {
 
 // digest hashes the read set and the link table. Each file is opened through the folder's os.Root.
 func digest(folder string, files []string, links map[string]string, cache *hashCache) (string, error) {
+	return digestContext(context.Background(), folder, files, links, cache)
+}
+
+func digestContext(ctx context.Context, folder string, files []string, links map[string]string, cache *hashCache) (string, error) {
 	root, err := os.OpenRoot(folder)
 	if err != nil {
 		return "", err
@@ -198,7 +231,10 @@ func digest(folder string, files []string, links map[string]string, cache *hashC
 	defer func() { _ = root.Close() }()
 	h := sha256.New()
 	for _, p := range files {
-		sum, err := cache.sum(root, p)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		sum, err := cache.sumContext(ctx, root, p)
 		if err != nil {
 			return "", fmt.Errorf("dalcy-ui cannot read %s: %w", p, err)
 		}
@@ -222,6 +258,13 @@ type hashCache struct {
 }
 
 func (c *hashCache) sum(root *os.Root, p string) (string, error) {
+	return c.sumContext(context.Background(), root, p)
+}
+
+func (c *hashCache) sumContext(ctx context.Context, root *os.Root, p string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	f, err := root.Open(p)
 	if err != nil {
 		return "", err
@@ -244,7 +287,7 @@ func (c *hashCache) sum(root *os.Root, p string) (string, error) {
 		return sum, nil
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, contextReader{ctx: ctx, r: f}); err != nil {
 		return "", err
 	}
 	sum = hex.EncodeToString(h.Sum(nil))
