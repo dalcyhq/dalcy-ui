@@ -29,6 +29,7 @@ type record struct {
 	files  []string // the read set, relative to the folder, sorted
 	skip   string   // the job's output folder, relative to the folder: left out of the watches and the link table
 	digest string
+	links  map[string]string
 }
 
 // changed is every inotify event that changes a file that may be in the read set.
@@ -124,7 +125,7 @@ func (r *recorder) finish(cache *hashCache) (record, error) {
 	if err != nil {
 		return record{}, err
 	}
-	rec := record{skip: r.skip}
+	rec := record{skip: r.skip, links: maps.Clone(r.links)}
 	for p, m := range got {
 		if !r.read[p] {
 			continue // an output, or a file the job did not open
@@ -161,7 +162,7 @@ func (r *recorder) finish(cache *hashCache) (record, error) {
 // table.
 func (rec record) still(folder string, cache *hashCache) bool {
 	links, err := linkTable(folder, rec.skip)
-	if err != nil {
+	if err != nil || !maps.Equal(links, rec.links) {
 		return false
 	}
 	d, err := digest(folder, rec.files, links, cache)
