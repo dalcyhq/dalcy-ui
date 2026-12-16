@@ -23,10 +23,31 @@ function el(tag, cls, text) {
 }
 
 function openSheet(f) {
+  closeSourceVideo();
+  document.getElementById("viewer-img").hidden = false;
   document.getElementById("viewer-title").textContent = f.name;
   document.getElementById("viewer-img").src = f.sheet;
   document.getElementById("viewer").showModal();
 }
+
+function openSourceVideo(url, name) {
+  const video = document.getElementById("viewer-source-video");
+  document.getElementById("viewer-img").hidden = true;
+  document.getElementById("viewer-title").textContent = name;
+  video.src = url;
+  video.hidden = false;
+  document.getElementById("viewer").showModal();
+}
+
+function closeSourceVideo() {
+  const video = document.getElementById("viewer-source-video");
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  video.hidden = true;
+}
+
+document.getElementById("viewer").addEventListener("close", closeSourceVideo);
 
 // The import block adds the picked files to the folder one at a time through upload(), each with its progress and
 // outcome. dalcy-ui then lists, probes and sheets each file as it arrives. controls() turns the picker off while
@@ -114,12 +135,19 @@ function showSources() {
       pic.append(Object.assign(document.createElement("img"), { src: source.url, alt: "Preview " + name }));
     }
     else if (source.url) {
-      const video = Object.assign(document.createElement("video"), { src: source.url, controls: true, preload: "metadata" });
-      video.setAttribute("aria-label", "Preview " + name);
-      video.addEventListener("loadedmetadata", () => {
-        if (Number.isFinite(video.duration)) update(video.duration);
+      const button = el("button", "source-video-trigger");
+      button.type = "button";
+      button.setAttribute("aria-label", "Play preview of " + name);
+      Object.assign(button.dataset, { action: "open-source-video", file: name, url: source.url });
+      if (f?.sheet) button.append(Object.assign(document.createElement("img"), { src: f.sheet, alt: "" }));
+      else button.append(el("span", "source-video-placeholder", "Play video"));
+      button.append(el("span", "source-play", "▶"));
+      pic.append(button);
+      const metadata = Object.assign(document.createElement("video"), { src: source.url, preload: "metadata", hidden: true });
+      metadata.addEventListener("loadedmetadata", () => {
+        if (Number.isFinite(metadata.duration)) update(metadata.duration);
       });
-      pic.append(video);
+      pic.append(metadata);
     } else pic.append(el("span", "note", source.note || "Preview unavailable"));
     info.append(el("strong", "", name), facts);
     li.append(pic, info);
