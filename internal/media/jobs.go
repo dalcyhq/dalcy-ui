@@ -42,6 +42,8 @@ type Job struct {
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
+	fps            int
+	deferDone      bool // viewer jobs publish done only after their artifact directory is installed
 }
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
@@ -218,6 +220,24 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	if ctx.Err() != nil {
 		return stopped()
 	}
+	_, cacheable := a.draftSettings(j, args)
+	if cacheable {
+		if url, ok := a.loadDraftCache(ctx, s, j, args); ok {
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			files := map[string]string{"video": url}
+			if !j.deferDone {
+				a.setJob(s, j, func() { j.State, j.Files, j.ended = "done", files, time.Now() })
+			} else {
+				a.setJob(s, j, func() { j.Files = files })
+			}
+			return nil, record{}, true
+		}
+		if ctx.Err() != nil {
+			return stopped()
+		}
+	}
 	var dir *os.File
 	if err := a.inRoot(func(r *os.Root) (err error) {
 		if err = r.MkdirAll(j.dir, 0o700); err == nil { // made before the watches, which skip it
@@ -229,7 +249,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	defer func() { _ = dir.Close() }()
 	var rec *recorder
-	if j.Plan != "" {
+	if j.Plan != "" || cacheable {
 		var err error
 		if rec, err = watch(a.folder, j.dir); err != nil {
 			return end("discarded", err.Error())
@@ -258,7 +278,10 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	var r record
 	if rec != nil {
-		if r, err = rec.finish(&a.hashes); err != nil {
+		if r, err = rec.finishContext(ctx, &a.hashes); err != nil {
+			if ctx.Err() != nil {
+				return stopped()
+			}
 			return end("discarded", err.Error())
 		}
 	}
@@ -266,12 +289,25 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	for key, role := range roles[j.Kind] {
 		file, _ := out[key].(string)
 		url, n, err := a.artifact(s, dst, j, file)
+		if err == nil && cacheable && key == "output" {
+			virtualOut := filepath.Join(a.folder, dst)
+			outRel, _ := filepath.Rel(virtualOut, file)
+			physicalFile := filepath.Join(a.folder, j.dir, outRel)
+			_ = a.saveDraftCache(ctx, j, args, r, physicalFile) // caching cannot make a completed preview fail
+		}
 		if err != nil {
 			return end("failed", err.Error())
 		}
 		files[role], size = url, n
 	}
-	a.setJob(s, j, func() { j.State, j.Files, j.Size, j.ended = "done", files, size, time.Now() })
+	if ctx.Err() != nil {
+		return stopped()
+	}
+	if !j.deferDone {
+		a.setJob(s, j, func() { j.State, j.Files, j.Size, j.ended = "done", files, size, time.Now() })
+	} else {
+		a.setJob(s, j, func() { j.Files, j.Size = files, size })
+	}
 	return res.Stdout, r, true
 }
 
@@ -406,7 +442,8 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	}
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
-	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1}
+	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, fps: p.fps,
+		deferDone: true}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames
@@ -426,6 +463,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {
 			old := j.dir
 			a.setJob(s, j, func() {
+				j.State, j.ended = "done", time.Now()
 				if v.cur == j {
 					old, v.dirs[j.Kind], v.done = v.dirs[j.Kind], j.dir, j
 				}

@@ -5,9 +5,12 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +48,7 @@ type Config struct {
 // Launcher runs dalcy commands in a profile. It holds only resolved program paths and may be shared by goroutines.
 type Launcher struct {
 	bwrap, dalcy, ffmpeg, ffprobe, whisperModels string
+	cacheID                                      string
 }
 
 // sandboxHome is HOME inside the sandbox: an empty read-only directory at a path of its own, so a folder anywhere on
@@ -86,7 +90,37 @@ func New(cfg Config) (*Launcher, error) {
 		_ = dir.Close()
 		l.whisperModels = cfg.WhisperModels
 	}
+	l.cacheID = commandIdentity(l.dalcy, l.ffmpeg, l.ffprobe)
 	return l, nil
+}
+
+// CacheIdentity hashes the programs that produce draft previews. An empty value disables preview reuse when one
+// of the program files cannot be verified.
+func (l *Launcher) CacheIdentity() string { return l.cacheID }
+
+func commandIdentity(paths ...string) string {
+	h := sha256.New()
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return ""
+		}
+		if _, err := io.WriteString(h, p+"\x00"); err != nil {
+			_ = f.Close()
+			return ""
+		}
+		if _, err := io.Copy(h, f); err != nil {
+			_ = f.Close()
+			return ""
+		}
+		if err := f.Close(); err != nil {
+			return ""
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // WhisperModel returns the model visible inside the dalcy sandbox for a language.
