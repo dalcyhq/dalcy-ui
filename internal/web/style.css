@@ -104,6 +104,7 @@ dialog form { float: right; }
 #sources-list li > div { min-width: 0; overflow-wrap: anywhere; }
 .source-pic { min-height: 63px; background: var(--bg); }
 .source-pic button { width: 100%; padding: 0; }
+.source-pic img { width: 100%; display: block; }
 .source-video-trigger { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; }
 .source-video-trigger img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .source-video-placeholder { display: grid !important; min-height: 63px; place-items: center; color: var(--muted); }
