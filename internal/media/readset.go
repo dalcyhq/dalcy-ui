@@ -88,10 +88,6 @@ func (r *recorder) close() { _ = unix.Close(r.fd) }
 // drain reads every queued event and returns, by path, the events each file got. A file opened before the job made
 // it (created or moved it in) is an input, in r.read; one made first is an output. A queue overflow is an error: some
 // events were lost, so the read set is not known.
-func (r *recorder) drain() (map[string]uint32, error) {
-	return r.drainContext(context.Background())
-}
-
 func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) {
 	got := map[string]uint32{}
 	buf := make([]byte, 64*1024)
@@ -219,10 +215,6 @@ func linkTableContext(ctx context.Context, folder, skip string) (map[string]stri
 }
 
 // digest hashes the read set and the link table. Each file is opened through the folder's os.Root.
-func digest(folder string, files []string, links map[string]string, cache *hashCache) (string, error) {
-	return digestContext(context.Background(), folder, files, links, cache)
-}
-
 func digestContext(ctx context.Context, folder string, files []string, links map[string]string, cache *hashCache) (string, error) {
 	root, err := os.OpenRoot(folder)
 	if err != nil {
@@ -255,10 +247,6 @@ func digestContext(ctx context.Context, folder string, files []string, links map
 type hashCache struct {
 	mu   sync.Mutex
 	sums map[[6]int64]string
-}
-
-func (c *hashCache) sum(root *os.Root, p string) (string, error) {
-	return c.sumContext(context.Background(), root, p)
 }
 
 func (c *hashCache) sumContext(ctx context.Context, root *os.Root, p string) (string, error) {
