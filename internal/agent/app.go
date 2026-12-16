@@ -47,6 +47,10 @@ type tightener interface {
 	Tighten(ctx context.Context, s *server.Session, revision, clip, language string) ([]byte, error)
 }
 
+type objectDetector interface {
+	DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every, min float64) ([]byte, error)
+}
+
 type previewer interface {
 	Preview(s *server.Session, revision string) error
 }
@@ -290,6 +294,42 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		stop := context.AfterFunc(s.Context(), cancel)
 		defer stop()
 		b, err := t.Tighten(ctx, s, input.Revision, input.Clip, input.Language)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		_, _ = w.Write(b)
+	case "/agent/tool/detect_objects":
+		var input struct {
+			Revision string   `json:"revision"`
+			File     string   `json:"file"`
+			Classes  string   `json:"classes"`
+			From     float64  `json:"from"`
+			To       float64  `json:"to"`
+			Every    *float64 `json:"every"`
+			Min      *float64 `json:"min"`
+		}
+		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Revision == "" || input.File == "" || input.To == 0 {
+			http.Error(w, "detect_objects takes revision, project-relative file, from and to", http.StatusBadRequest)
+			return
+		}
+		every, minDuration := 2.0, 10.0
+		if input.Every != nil {
+			every = *input.Every
+		}
+		if input.Min != nil {
+			minDuration = *input.Min
+		}
+		d, ok := a.next.(objectDetector)
+		if !ok {
+			http.Error(w, "object detection is unavailable", http.StatusNotImplemented)
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(s.Context(), cancel)
+		defer stop()
+		b, err := d.DetectObjects(ctx, s, input.Revision, input.File, input.Classes, input.From, input.To, every, minDuration)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return

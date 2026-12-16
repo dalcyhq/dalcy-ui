@@ -107,3 +107,29 @@ func openChild(parent *os.File, name string, dir, create bool) (*os.File, error)
 	}
 	return os.NewFile(uintptr(fd), name), nil
 }
+
+// openModelFile opens one configured model file without following a link. Model data may be owned by the system
+// package manager, so unlike writable project files it does not need to belong to the current user.
+func openModelFile(parent *os.File, name string) (*os.File, error) {
+	pfd := int(parent.Fd())
+	var st unix.Stat_t
+	if err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, refuse(name, err.Error())
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return nil, refuse(name, name+" is a symlink")
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, refuse(name, name+" is not a regular file")
+	}
+	fd, err := unix.Openat(pfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, refuse(name, err.Error())
+	}
+	var opened unix.Stat_t
+	if err := unix.Fstat(fd, &opened); err != nil || opened.Ino != st.Ino || opened.Dev != st.Dev {
+		_ = unix.Close(fd)
+		return nil, refuse(name, name+" changed while it was checked")
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}

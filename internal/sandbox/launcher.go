@@ -39,15 +39,23 @@ var etcEntries = []string{"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.con
 
 // Config names the programs the launcher uses.
 type Config struct {
-	Bwrap         string // the bubblewrap program
-	Dalcy         string // the dalcy program
-	FFmpeg        string // the ffmpeg program; ffprobe beside it is mounted too when it exists
-	WhisperModels string // optional directory mounted read-only for transcription
+	Bwrap           string // the bubblewrap program
+	Dalcy           string // the dalcy program
+	FFmpeg          string // the ffmpeg program; ffprobe beside it is mounted too when it exists
+	WhisperModels   string // optional directory mounted read-only for transcription
+	DetectorModel   string // optional OpenVINO IR XML model with a sibling .bin weights file
+	DetectorFormat  string // coco6 or ssd7, as accepted by dalcy detect
+	DetectorClasses string // default detection classes, as name:id pairs
+	DetectorRuntime string // optional Python environment directory with OpenVINO, OpenCV and NumPy
 }
 
 // Launcher runs dalcy commands in a profile. It holds only resolved program paths and may be shared by goroutines.
 type Launcher struct {
 	bwrap, dalcy, ffmpeg, ffprobe, whisperModels string
+	detectorModel                                string
+	detectorFormat                               string
+	detectorClasses                              string
+	detectorRuntime                              string
 	cacheID                                      string
 }
 
@@ -89,6 +97,66 @@ func New(cfg Config) (*Launcher, error) {
 		}
 		_ = dir.Close()
 		l.whisperModels = cfg.WhisperModels
+	}
+	if cfg.DetectorRuntime != "" && cfg.DetectorModel == "" {
+		return nil, errors.New("detector runtime requires a detector model")
+	}
+	if cfg.DetectorModel != "" {
+		if cfg.DetectorFormat == "" {
+			cfg.DetectorFormat = "coco6"
+		}
+		if cfg.DetectorFormat != "coco6" && cfg.DetectorFormat != "ssd7" {
+			return nil, errors.New("detector format must be coco6 or ssd7")
+		}
+		if cfg.DetectorClasses == "" {
+			cfg.DetectorClasses = "person:0"
+		}
+		if err := validateDetectorClasses(cfg.DetectorClasses); err != nil {
+			return nil, err
+		}
+		model, err := filepath.EvalSymlinks(cfg.DetectorModel)
+		if err != nil {
+			return nil, fmt.Errorf("detector model: %w", err)
+		}
+		if filepath.Ext(model) != ".xml" {
+			return nil, errors.New("detector model must be an OpenVINO .xml file with a sibling .bin file")
+		}
+		dir, err := openDir(filepath.Dir(model))
+		if err != nil {
+			return nil, fmt.Errorf("detector model: %w", err)
+		}
+		xml, xmlErr := openModelFile(dir, filepath.Base(model))
+		bin, binErr := openModelFile(dir, strings.TrimSuffix(filepath.Base(model), ".xml")+".bin")
+		_ = dir.Close()
+		if xml != nil {
+			_ = xml.Close()
+		}
+		if bin != nil {
+			_ = bin.Close()
+		}
+		if xmlErr != nil {
+			return nil, fmt.Errorf("detector model XML: %w", xmlErr)
+		}
+		if binErr != nil {
+			return nil, fmt.Errorf("detector model weights: %w", binErr)
+		}
+		l.detectorModel = model
+		l.detectorFormat, l.detectorClasses = cfg.DetectorFormat, cfg.DetectorClasses
+		if cfg.DetectorRuntime != "" {
+			runtime, err := filepath.Abs(cfg.DetectorRuntime)
+			if err != nil {
+				return nil, fmt.Errorf("detector runtime: %w", err)
+			}
+			root, err := openDir(runtime)
+			if err != nil {
+				return nil, fmt.Errorf("detector runtime: %w", err)
+			}
+			_ = root.Close()
+			if _, err := os.Stat(filepath.Join(runtime, "bin", "python3")); err != nil {
+				return nil, fmt.Errorf("detector runtime must contain bin/python3: %w", err)
+			}
+			l.detectorRuntime = runtime
+		}
 	}
 	l.cacheID = commandIdentity(l.dalcy, l.ffmpeg, l.ffprobe)
 	return l, nil
@@ -162,6 +230,66 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 // so check can resolve paths relative to the live folder. mountCheck compares what is mounted at out with into.
 func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, into *os.File, args ...string) (Result,
 	error) {
+	return l.runInto(ctx, p, folder, out, into, "", false, args...)
+}
+
+// RunDetect runs a bounded detector command with only the configured model files mounted read-only. It gives the
+// command a private writable working directory under .dalcy/ui, where dalcy keeps and removes sampled frames.
+func (l *Launcher) RunDetect(ctx context.Context, folder string, args ...string) (Result, error) {
+	if l.detectorModel == "" {
+		return Result{}, errors.New("object detection is not configured; start dalcy-ui with --detect-model model.xml")
+	}
+	classArg := l.detectorClasses
+	filteredArgs := make([]string, 0, len(args))
+	for i := 0; i < len(args); {
+		if i+1 < len(args) && args[i] == "--classes" {
+			classArg = args[i+1]
+			i += 2
+			continue
+		}
+		filteredArgs = append(filteredArgs, args[i])
+		i++
+	}
+	if err := validateDetectorClasses(classArg); err != nil {
+		return Result{}, err
+	}
+	return l.runInto(ctx, DalcyRead, folder, "", nil, "ui", true,
+		append([]string{"detect", "--model", detectorModelPath, "--format", l.detectorFormat,
+			"--classes", classArg}, filteredArgs...)...)
+}
+
+func validateDetectorClasses(value string) error {
+	if len(value) > 2048 {
+		return errors.New("detector classes must be at most 2048 bytes")
+	}
+	seenNames, seenIDs := map[string]bool{}, map[int]bool{}
+	items := strings.Split(value, ",")
+	if len(items) == 0 || len(items) > 80 {
+		return errors.New("detector classes must name between 1 and 80 classes")
+	}
+	for _, item := range items {
+		name, idText, ok := strings.Cut(strings.TrimSpace(item), ":")
+		if !ok || strings.TrimSpace(name) == "" || len(name) > 80 {
+			return errors.New("detector classes must use name:id pairs")
+		}
+		id, err := strconv.Atoi(strings.TrimSpace(idText))
+		if err != nil || id < 0 || id > 1_000_000 {
+			return errors.New("detector class ids must be integers from 0 to 1000000")
+		}
+		name = strings.TrimSpace(name)
+		if seenNames[name] || seenIDs[id] {
+			return errors.New("detector class names and ids must be unique")
+		}
+		seenNames[name], seenIDs[id] = true, true
+	}
+	return nil
+}
+
+const detectorModelPath = "/run/dalcy-ui-detector/model.xml"
+const detectorRuntimePath = "/run/dalcy-ui-runtime"
+
+func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, into *os.File, chdir string,
+	detector bool, args ...string) (Result, error) {
 	root, err := openDir(folder)
 	if err != nil {
 		return Result{}, err
@@ -169,6 +297,12 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 	defer func() { _ = root.Close() }()
 	files := []*os.File{root}
 	points := []string{folder}
+	var owned []*os.File
+	defer func() {
+		for _, f := range owned {
+			_ = f.Close()
+		}
+	}()
 	mounts := []string{}
 	switch p {
 	case DalcyRead:
@@ -180,6 +314,17 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 		files = append(files, work)
 		points = append(points, filepath.Join(folder, ".dalcy"))
 		mounts = append(mounts, "--ro-bind", fdPath(0), folder, "--bind", fdPath(1), filepath.Join(folder, ".dalcy"))
+		if chdir == "ui" {
+			ui, err := openChild(work, "ui", true, true)
+			if err != nil {
+				return Result{}, err
+			}
+			files = append(files, ui)
+			owned = append(owned, ui)
+			points = append(points, filepath.Join(folder, ".dalcy", "ui"))
+		} else if chdir != "" {
+			return Result{}, errors.New("sandbox: unsupported working directory")
+		}
 		if into != nil {
 			files = append(files, into)
 			points = append(points, filepath.Join(folder, out))
@@ -190,9 +335,52 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 			mounts = append(mounts, kind, fdPath(2), filepath.Join(folder, out))
 		}
 	case DalcyInit, DalcyWrite:
+		if chdir != "" || detector {
+			return Result{}, errors.New("sandbox: detector requires the read profile")
+		}
 		mounts = append(mounts, "--bind", fdPath(0), folder)
 	default:
 		return Result{}, errors.New("sandbox: unknown profile")
+	}
+	if detector {
+		if l.detectorRuntime != "" {
+			if err := Outside(l.detectorRuntime, []string{folder}); err != nil {
+				return Result{}, err
+			}
+			runtime, err := openDir(l.detectorRuntime)
+			if err != nil {
+				return Result{}, err
+			}
+			files = append(files, runtime)
+			owned = append(owned, runtime)
+			points = append(points, detectorRuntimePath)
+			mounts = append(mounts, "--dir", detectorRuntimePath, "--ro-bind", fdPath(len(files)-1), detectorRuntimePath)
+		}
+		if err := Outside(l.detectorModel, []string{folder}); err != nil {
+			return Result{}, err
+		}
+		dir, err := openDir(filepath.Dir(l.detectorModel))
+		if err != nil {
+			return Result{}, err
+		}
+		xml, err := openModelFile(dir, filepath.Base(l.detectorModel))
+		if err != nil {
+			_ = dir.Close()
+			return Result{}, err
+		}
+		binName := strings.TrimSuffix(filepath.Base(l.detectorModel), ".xml") + ".bin"
+		bin, err := openModelFile(dir, binName)
+		_ = dir.Close()
+		if err != nil {
+			_ = xml.Close()
+			return Result{}, err
+		}
+		files = append(files, xml, bin)
+		owned = append(owned, xml, bin)
+		xmlPath, binPath := detectorModelPath, strings.TrimSuffix(detectorModelPath, ".xml")+".bin"
+		points = append(points, xmlPath, binPath)
+		mounts = append(mounts, "--dir", filepath.Dir(detectorModelPath), "--ro-bind", fdPath(len(files)-2), xmlPath,
+			"--ro-bind", fdPath(len(files)-1), binPath)
 	}
 	if l.whisperModels != "" {
 		if err := Outside(l.whisperModels, []string{folder}); err != nil {
@@ -218,14 +406,21 @@ func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, i
 	}
 	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
 		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
+	if detector && l.detectorRuntime != "" {
+		env = append(env, [2]string{"DALCY_OPENVINO_PYTHON", filepath.Join(detectorRuntimePath, "bin", "python3")})
+	}
 	info, infoW, err := os.Pipe()
 	if err != nil {
 		return Result{}, fmt.Errorf("sandbox: %w", err)
 	}
 	defer func() { _ = info.Close() }()
 	files = append(files, infoW)
+	cwd := folder
+	if chdir == "ui" {
+		cwd = filepath.Join(folder, ".dalcy", "ui")
+	}
 	b := box{home: sandboxHome, mounts: mounts, env: env, checks: checks, info: 2 + len(files)}
-	cmd := exec.CommandContext(ctx, l.bwrap, b.args(folder, append([]string{l.dalcy}, args...))...)
+	cmd := exec.CommandContext(ctx, l.bwrap, b.args(cwd, append([]string{l.dalcy}, args...))...)
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
 	var stdout, stderr bytes.Buffer

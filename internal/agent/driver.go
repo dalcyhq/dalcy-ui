@@ -24,7 +24,7 @@ import (
 
 // allowedTools is exactly the tool list the launch must give Claude. Any other list means the installed Claude changed,
 // and the session stops.
-var allowedTools = []string{"Edit", "Glob", "Grep", "Read", "Write", "mcp__dalcy__get_selection", "mcp__dalcy__preview", "mcp__dalcy__propose_plan", "mcp__dalcy__tighten"}
+var allowedTools = []string{"Edit", "Glob", "Grep", "Read", "Write", "mcp__dalcy__detect_objects", "mcp__dalcy__get_selection", "mcp__dalcy__preview", "mcp__dalcy__propose_plan", "mcp__dalcy__tighten"}
 
 const instruction = "You run inside dalcy-ui, a video editor, in the user's read-only project folder. " +
 	"Call get_selection for the active project revision. Use any program time attached to the user's message. " +
@@ -32,7 +32,10 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"dalcy-ui checks and publishes that file at the end of your turn. " +
 	"Use propose_plan with dalcy ops at the active revision when the user wants to preview and apply a plan. " +
 	"Use preview to render the full current project when asked. " +
-	"Use tighten for filler words or long pauses in a clip; report when it only removes silence."
+	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
+	"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
+	"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
+	"Never apply a detection-based edit without the user's review."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
@@ -281,7 +284,10 @@ func (c *conv) prompt(edit bool) string {
 		"Call get_selection for the active project revision. Use any program time attached to the user's message. " +
 		"Use propose_plan with dalcy ops at the active revision to prepare an edit for the user to review. " +
 		"Use preview to render the full current project when asked. " +
-		"Use tighten for filler words or long pauses in a clip; report when it only removes silence."
+		"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
+		"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
+		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
+		"Never apply a detection-based edit without the user's review."
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
 	}
@@ -502,6 +508,8 @@ func (c *conv) finishEdit(r *run) bool {
 func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 	switch tool {
 	case "mcp__dalcy__preview":
+		r.respond(id, true, input, "")
+	case "mcp__dalcy__detect_objects":
 		r.respond(id, true, input, "")
 	case "mcp__dalcy__get_selection":
 		r.respond(id, true, input, "")

@@ -81,6 +81,16 @@ but leaves preview caches behind. The demo files may total at most 1 GiB.
 Japanese selects `ggml-large-v3-turbo-q5_0.bin`, `ggml-small.bin`, or `ggml-base.bin`, in that order.
 The directory is read-only in dalcy's sandbox. Without the flag or for other languages, tightening finds silences only.
 
+`--detect-model <model.xml>` enables the agent's detector tools. `--detect-format` selects `coco6` or `ssd7`, and
+`--detect-classes` selects comma-separated model labels and IDs, such as `person:0,car:2`. `--detect-runtime <dir>` optionally names a Python virtual
+environment for inference. The OpenVINO IR `.xml` model and its sibling
+`.bin` weights are mounted read-only in dalcy's sandbox. The local Python 3 environment must provide OpenVINO,
+OpenCV and NumPy. Detection samples at most 300 source frames per request and stops when the agent session or request
+is cancelled. The agent can request `detect_objects` with selected model classes. It reports sampled timestamps where
+none of the selected classes were detected; it cannot
+prove that nobody appears between samples. The agent inspects candidate ranges and proposes a plan card. Only Apply
+changes the project.
+
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
 every interface. The server accepts only requests whose Host is `127.0.0.1` or `localhost` (when loopback reaches the
 listener), the listen IP, or a name given with `--allow-host name` (repeatable, at most 16, without a port), each with

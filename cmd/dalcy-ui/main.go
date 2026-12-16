@@ -42,6 +42,10 @@ func main() {
 	demo := flag.Bool("demo", false, "treat the startup project as a demo")
 	provider := flag.String("agent", "claude", "chat agent: claude or codex")
 	models := flag.String("whisper-models", "", "directory containing whisper models for tightening")
+	detectModel := flag.String("detect-model", "", "local OpenVINO IR XML model for object detection")
+	detectFormat := flag.String("detect-format", "coco6", "OpenVINO detection output format: coco6 or ssd7")
+	detectClasses := flag.String("detect-classes", "person:0", "detector classes as name:id pairs, for example person:0,car:2")
+	detectRuntime := flag.String("detect-runtime", "", "Python virtual environment containing detector packages")
 	var listen server.Listen
 	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
 	addHost := func(s string) error { listen.AllowHosts = append(listen.AllowHosts, s); return nil }
@@ -56,7 +60,8 @@ func main() {
 	flag.Func("tailscale-user", "sign in this Tailscale `login` from tailscale serve without the token; repeatable", addUser)
 	youtubeClient := flag.String("youtube-client", "", "sign in to YouTube with the Web client in this JSON `file`")
 	const usage = "usage: dalcy-ui [--demo] [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
-		"[--youtube-client file] [--agent claude|codex] [--whisper-models dir] <folder>"
+		"[--youtube-client file] [--agent claude|codex] [--whisper-models dir] [--detect-model model.xml] " +
+		"[--detect-format coco6|ssd7] [--detect-classes name:id,...] [--detect-runtime dir] <folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() != 1 || (*provider != "claude" && *provider != "codex") {
@@ -69,14 +74,15 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider, *demo, *models); err != nil {
+	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider, *demo, *models, *detectModel,
+		*detectFormat, *detectClasses, *detectRuntime); err != nil {
 		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient, provider string, demo bool,
-	models string) error {
+	models, detectModel, detectFormat, detectClasses, detectRuntime string) error {
 	tools, problems, warnings := preflight.Find(ctx)
 	if provider == "claude" {
 		for _, w := range warnings {
@@ -99,8 +105,21 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 			return err
 		}
 	}
+	if detectModel != "" {
+		detectModel, err = folderPath(detectModel)
+		if err != nil {
+			return err
+		}
+	}
+	if detectRuntime != "" {
+		detectRuntime, err = folderPath(detectRuntime)
+		if err != nil {
+			return err
+		}
+	}
 	launcher, err := sandbox.New(sandbox.Config{Bwrap: tools.Bwrap, Dalcy: tools.Dalcy, FFmpeg: tools.FFmpeg,
-		WhisperModels: models})
+		WhisperModels: models, DetectorModel: detectModel, DetectorFormat: detectFormat, DetectorClasses: detectClasses,
+		DetectorRuntime: detectRuntime})
 	if err != nil {
 		return err
 	}
