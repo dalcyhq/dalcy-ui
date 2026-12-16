@@ -29,11 +29,12 @@ const cutLine = "[The start of this message is kept by Claude but not shown here
 
 // saved is the file that keeps the conversation for a later dalcy-ui on the same folder.
 type saved struct {
-	ClaudeID string    `json:"claude_id,omitempty"`
-	CodexID  string    `json:"codex_id,omitempty"`
-	Time     string    `json:"time"`
-	Hidden   int       `json:"hidden"`
-	Messages []Message `json:"messages"`
+	ClaudeID        string    `json:"claude_id,omitempty"`
+	CodexID         string    `json:"codex_id,omitempty"`
+	Time            string    `json:"time"`
+	Hidden          int       `json:"hidden"`
+	Messages        []Message `json:"messages"`
+	DetectionReview bool      `json:"detection_review,omitempty"`
 }
 
 // claudeIDs are the session IDs dalcy-ui passes to --resume: never empty and never an option.
@@ -120,7 +121,7 @@ func (c *conv) load() {
 		c.st.Lost = true
 		return
 	}
-	c.claudeID, c.st.Hidden, c.st.Messages = id, sv.Hidden, sv.Messages
+	c.claudeID, c.st.Hidden, c.st.Messages, c.detectionReview = id, sv.Hidden, sv.Messages, sv.DetectionReview
 	if c.st.Messages == nil {
 		c.st.Messages = []Message{}
 	}
@@ -172,6 +173,7 @@ func (c *conv) clear(w http.ResponseWriter, agent string, confirmed bool) (int, 
 	c.stop("the user started a new conversation")
 	c.st = c.newState(c.st.Agent)
 	c.claudeID = ""
+	c.detectionReview = false
 	c.notice("New conversation: " + c.st.Agent + " starts without the earlier messages.")
 	c.publish()
 	return http.StatusNoContent, ""
@@ -202,7 +204,8 @@ func (c *conv) save() {
 		return
 	}
 	c.trim()
-	sv := saved{Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden, Messages: c.st.Messages}
+	sv := saved{Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden,
+		Messages: c.st.Messages, DetectionReview: c.detectionReview}
 	if c.st.Agent == "Codex" {
 		sv.CodexID = c.claudeID
 	} else {

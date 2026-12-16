@@ -334,6 +334,9 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
+		if c != nil {
+			c.requirePlanReview()
+		}
 		_, _ = w.Write(b)
 	default:
 		http.NotFound(w, r)
