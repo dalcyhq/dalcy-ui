@@ -147,10 +147,11 @@
     <p id="youtube-upload-state" role="status"></p>
     <p class="why note-line" role="status"></p>
   </dialog>
-<dialog id="viewer">
+<dialog id="viewer" aria-labelledby="viewer-title">
   <form method="dialog"><button type="submit" aria-label="Close">×</button></form>
   <h2 id="viewer-title"></h2>
   <img id="viewer-img" alt="">
+  <video id="viewer-source-video" controls playsinline preload="metadata" hidden></video>
 </dialog>
 </body>
 </html>

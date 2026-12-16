@@ -119,6 +119,7 @@ const ACTIONS = [
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
   { name: "ask-at-time", local: true, run: () => askAtTime() },
   { name: "open-sheet", run: (img) => openSheet(sheets.get(img.dataset.file)) },
+  { name: "open-source-video", local: true, run: (button) => openSourceVideo(button.dataset.url, button.dataset.file) },
   { name: "review-plans", local: true, run: () => {
     $("review-card").value = String(pl.cards.at(-1)?.key ?? "");
     $("plan-review").showModal();
