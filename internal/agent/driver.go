@@ -24,7 +24,7 @@ import (
 
 // allowedTools is exactly the tool list the launch must give Claude. Any other list means the installed Claude changed,
 // and the session stops.
-var allowedTools = []string{"Edit", "Glob", "Grep", "Read", "Write", "mcp__dalcy__get_selection", "mcp__dalcy__preview", "mcp__dalcy__propose_plan", "mcp__dalcy__tighten"}
+var allowedTools = []string{"Edit", "Glob", "Grep", "Read", "Write", "mcp__dalcy__detect_objects", "mcp__dalcy__get_selection", "mcp__dalcy__preview", "mcp__dalcy__propose_plan", "mcp__dalcy__tighten"}
 
 const instruction = "You run inside dalcy-ui, a video editor, in the user's read-only project folder. " +
 	"Call get_selection for the active project revision. Use any program time attached to the user's message. " +
@@ -32,7 +32,11 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"dalcy-ui checks and publishes that file at the end of your turn. " +
 	"Use propose_plan with dalcy ops at the active revision when the user wants to preview and apply a plan. " +
 	"Use preview to render the full current project when asked. " +
-	"Use tighten for filler words or long pauses in a clip; report when it only removes silence."
+	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
+	"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
+	"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
+	"After detection succeeds, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
+	"Never apply a detection-based edit without the user's review."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
@@ -100,16 +104,17 @@ type conv struct {
 	app *App
 	s   *server.Session
 
-	mu         sync.Mutex
-	st         State
-	run        *run
-	stopping   <-chan struct{} // the previous agent has not exited
-	history    map[string]conversation
-	claudeID   string
-	ended      bool
-	sent       [2]int64 // the page token and number of the last message taken
-	saveFailed bool     // the notice that saving failed was shown
-	noSave     bool     // the state directory failed the mount check at start: this run neither loads nor saves
+	mu              sync.Mutex
+	st              State
+	run             *run
+	stopping        <-chan struct{} // the previous agent has not exited
+	history         map[string]conversation
+	claudeID        string
+	detectionReview bool
+	ended           bool
+	sent            [2]int64 // the page token and number of the last message taken
+	saveFailed      bool     // the notice that saving failed was shown
+	noSave          bool     // the state directory failed the mount check at start: this run neither loads nor saves
 }
 
 func (c *conv) publish() {
@@ -281,7 +286,11 @@ func (c *conv) prompt(edit bool) string {
 		"Call get_selection for the active project revision. Use any program time attached to the user's message. " +
 		"Use propose_plan with dalcy ops at the active revision to prepare an edit for the user to review. " +
 		"Use preview to render the full current project when asked. " +
-		"Use tighten for filler words or long pauses in a clip; report when it only removes silence."
+		"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
+		"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
+		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
+		"After detection succeeds, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
+		"Never apply a detection-based edit without the user's review."
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
 	}
@@ -473,6 +482,10 @@ func (c *conv) handle(r *run, m *line) {
 // is held on entry and exit.
 func (c *conv) finishEdit(r *run) bool {
 	r.edited = false
+	if c.detectionReview {
+		c.notice("dalcy-ui did not publish a direct edit after object detection. Use a plan card and review it before applying.")
+		return false
+	}
 	c.mu.Unlock()
 	changed, diagnostic, err := c.app.editor.ApplyAgentEdit(r.editCtx, c.s, r.revision,
 		filepath.Join(r.editDir, sandbox.ProjectFile))
@@ -498,14 +511,30 @@ func (c *conv) finishEdit(r *run) bool {
 	return false
 }
 
+func (c *conv) requirePlanReview() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.detectionReview {
+		return
+	}
+	c.detectionReview = true
+	c.save()
+}
+
 // permit answers tool requests. Plans wait for the user, and file writes target the private project copy.
 func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 	switch tool {
 	case "mcp__dalcy__preview":
 		r.respond(id, true, input, "")
+	case "mcp__dalcy__detect_objects":
+		r.respond(id, true, input, "")
 	case "mcp__dalcy__get_selection":
 		r.respond(id, true, input, "")
 	case "Edit", "Write":
+		if c.detectionReview {
+			r.respond(id, false, nil, "Direct project edits are disabled after object detection. Use propose_plan so the user can review and apply the change.")
+			return
+		}
 		var args struct {
 			Path string `json:"file_path"`
 		}

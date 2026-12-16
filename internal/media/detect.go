@@ -1,0 +1,171 @@
+package media
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
+	"github.com/dalcyhq/dalcy-ui/internal/server"
+)
+
+const maxDetectionSamples = 300
+const objectDetectionTimeout = 10 * time.Minute
+const maxDetectionResponse = 900 << 10
+
+type detectorRunner interface {
+	RunDetect(context.Context, string, ...string) (sandbox.Result, error)
+}
+
+// DetectObjects samples a local media file and reports stretches where the configured classes were not detected.
+// It never makes or applies an edit plan.
+func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every, minDuration float64) ([]byte, error) {
+	if revision == "" || a.Revision(s) != revision {
+		return nil, errors.New("the project changed; get_selection gives the new revision")
+	}
+	if !validDetectionRange(from, to, every, minDuration) {
+		return nil, errors.New("object detection needs a valid source-time range, at least one-second sample spacing, and no more than 300 samples")
+	}
+	if classes != "" && !validDetectionClasses(classes) {
+		return nil, errors.New("detector classes must use unique name:id pairs, for example person:0,car:2")
+	}
+	path, err := detectionFile(a.folder, file)
+	if err != nil {
+		return nil, err
+	}
+	run, ok := a.run.(detectorRunner)
+	if !ok {
+		return nil, errors.New("object detection is unavailable; configure dalcy-ui with --detect-model model.xml")
+	}
+	args := []string{"--from", fmt.Sprintf("%.6f", from), "--to", fmt.Sprintf("%.6f", to),
+		"--every", fmt.Sprintf("%.6f", every), "--min", fmt.Sprintf("%.6f", minDuration)}
+	if classes != "" {
+		args = append(args, "--classes", classes)
+	}
+	args = append(args, "--json", path)
+	res, err := func() (sandbox.Result, error) {
+		select {
+		case a.queue <- struct{}{}:
+			defer func() { <-a.queue }()
+		case <-ctx.Done():
+			return sandbox.Result{}, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return sandbox.Result{}, err
+		}
+		if a.Revision(s) != revision {
+			return sandbox.Result{}, errors.New("the project changed while waiting to detect objects")
+		}
+		detectCtx, cancel := context.WithTimeout(ctx, objectDetectionTimeout)
+		defer cancel()
+		return run.RunDetect(detectCtx, a.folder, args...)
+	}()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if strings.Contains(err.Error(), "not configured") {
+			return nil, err
+		}
+		return nil, errors.New("object detection could not run in the local sandbox; check detector dependencies and file access")
+	}
+	if res.ExitCode != 0 {
+		detail := strings.ToLower(string(res.Stderr) + "\n" + string(res.Stdout))
+		if strings.Contains(detail, "executable file not found") {
+			return nil, errors.New("object detection could not find Python 3; install it or configure --detect-runtime")
+		}
+		if strings.Contains(detail, "no module named") || strings.Contains(detail, "modulenotfounderror") {
+			return nil, errors.New("object detection needs OpenVINO, OpenCV and NumPy in the local Python 3 environment")
+		}
+		return nil, errors.New(strings.ReplaceAll(diagnostic(res), path, filepath.ToSlash(file)))
+	}
+	if a.Revision(s) != revision {
+		return nil, errors.New("the project changed while detecting objects; run detection again")
+	}
+	var report map[string]any
+	if json.Unmarshal(res.Stdout, &report) != nil || report["suggested_empty_ranges"] == nil {
+		return nil, errors.New("dalcy detect returned an unexpected result")
+	}
+	// The command receives an absolute path for sandbox file access. Keep the model's result project-relative.
+	report["file"] = filepath.ToSlash(file)
+	report["review_required"] = true
+	report["warning"] = "These ranges had no selected-class detections at sampled timestamps. Objects may appear between samples or be missed by the model. Review any proposed edit plan before applying it. Only the user can apply a plan."
+	b, err := json.Marshal(report)
+	if err != nil {
+		return nil, fmt.Errorf("object detection result: %w", err)
+	}
+	if len(b) > maxDetectionResponse {
+		return nil, errors.New("object detection returned too much detail; increase the sample spacing and try again")
+	}
+	return b, nil
+}
+
+func validDetectionClasses(value string) bool {
+	if len(value) > 2048 {
+		return false
+	}
+	seenNames, seenIDs := map[string]bool{}, map[int]bool{}
+	items := strings.Split(value, ",")
+	if len(items) == 0 || len(items) > 80 {
+		return false
+	}
+	for _, item := range items {
+		name, idText, ok := strings.Cut(strings.TrimSpace(item), ":")
+		if !ok || strings.TrimSpace(name) == "" || len(name) > 80 {
+			return false
+		}
+		id, err := strconv.Atoi(strings.TrimSpace(idText))
+		if err != nil || id < 0 || id > 1_000_000 {
+			return false
+		}
+		name = strings.TrimSpace(name)
+		if seenNames[name] || seenIDs[id] {
+			return false
+		}
+		seenNames[name], seenIDs[id] = true, true
+	}
+	return true
+}
+
+func validDetectionRange(from, to, every, minDuration float64) bool {
+	for _, v := range []float64{from, to, every, minDuration} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	if from < 0 || to <= from || every < 1 || every > 60 || minDuration < 0 || minDuration > to-from {
+		return false
+	}
+	return math.Ceil((to-from)/every)+1 <= maxDetectionSamples
+}
+
+func detectionFile(folder, name string) (string, error) {
+	if name == "" || filepath.IsAbs(name) || filepath.Clean(name) != name || !filepath.IsLocal(name) || strings.Contains(name, `\`) {
+		return "", errors.New("object detection needs a project-relative media path without . or .. segments")
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return "", err
+	}
+	f, err := root.Open(name)
+	_ = root.Close()
+	if err != nil {
+		return "", fmt.Errorf("object detection cannot read %s: %w", name, err)
+	}
+	info, err := f.Stat()
+	_ = f.Close()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("object detection path must name a regular media file")
+	}
+	return filepath.Join(folder, name), nil
+}
