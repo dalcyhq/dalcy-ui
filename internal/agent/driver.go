@@ -331,7 +331,8 @@ func (c *conv) prompt(edit bool) string {
 			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: 24}`; never substitute blur. Read the project " +
 			"and selection. The detector result includes timeline_windows. Match every layer's from/to exactly to those " +
 			"program-frame ranges. Never reuse a matte on another source or time range. For an uncovered or unsupported " +
-			"window, include an omissions entry with its matte_file, exact clip path, from_frame, to_frame and reason. " +
+			"window. Include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
+			"to_frame and reason. " +
 			"Do not omit a supported window silently. Do not require one selected clip to fill the frame. After detection, " +
 			"call propose_plan so dalcy-ui presents a Prepare mosaic plan action; do not edit the project file directly. " +
 			"The approved request creates a review card; only the user's Apply changes the project. If you cannot build " +
@@ -643,6 +644,7 @@ func (c *conv) markPlanCreated(r *run, warnings []string) {
 
 type mosaicOmission struct {
 	MatteFile string `json:"matte_file"`
+	Source    string `json:"source"`
 	Clip      string `json:"clip"`
 	FromFrame int    `json:"from_frame"`
 	ToFrame   int    `json:"to_frame"`
@@ -656,7 +658,9 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 	}
 	byMatte := make(map[string]mosaicDetection, len(detections))
 	for _, detection := range detections {
-		if detection.MatteFile != "" {
+		detection.MatteFile = filepath.ToSlash(filepath.Clean(detection.MatteFile))
+		detection.Source = filepath.ToSlash(filepath.Clean(detection.Source))
+		if detection.MatteFile != "" && detection.MatteFile != "." && detection.Source != "" && detection.Source != "." {
 			byMatte[detection.MatteFile] = detection
 		}
 	}
@@ -668,6 +672,9 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			file = ""
 		}
 		for _, window := range detection.Windows {
+			if window.Source != detection.Source {
+				return false, nil
+			}
 			key := mosaicWindowKey(file, window)
 			windows[key] = window
 		}
@@ -711,16 +718,17 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			if !fromOK || !toOK || to <= from {
 				return false, nil
 			}
-			matched := false
+			var matchedWindow server.MosaicWindow
 			for _, window := range detection.Windows {
-				if window.Reason == "" && from == window.FromFrame && to == window.ToFrame {
-					matched = true
+				if window.Reason == "" && window.Source == detection.Source && from == window.FromFrame && to == window.ToFrame {
+					matchedWindow = window
 				}
 			}
-			if !matched {
+			if matchedWindow.Clip == "" {
 				return false, nil
 			}
-			mosaicOps = append(mosaicOps, mosaicLayer{matte: file, from: from, to: to})
+			mosaicOps = append(mosaicOps, mosaicLayer{matte: file, source: detection.Source, clip: matchedWindow.Clip,
+				from: from, to: to})
 		}
 	}
 	if len(mosaicOps) == 0 {
@@ -730,19 +738,21 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 	var warnings []string
 	for _, omission := range omissions {
 		file := filepath.ToSlash(filepath.Clean(omission.MatteFile))
-		window := server.MosaicWindow{Clip: omission.Clip, FromFrame: omission.FromFrame, ToFrame: omission.ToFrame}
+		source := filepath.ToSlash(filepath.Clean(omission.Source))
+		window := server.MosaicWindow{Clip: omission.Clip, Source: source, FromFrame: omission.FromFrame,
+			ToFrame: omission.ToFrame}
 		key := mosaicWindowKey(file, window)
 		known, ok := windows[key]
-		if !ok || omission.Clip == "" || strings.TrimSpace(omission.Reason) == "" || omitted[key] ||
+		if !ok || source == "" || source == "." || omission.Clip == "" || strings.TrimSpace(omission.Reason) == "" || omitted[key] ||
 			(known.Reason == "" && (omission.FromFrame < 0 || omission.ToFrame <= omission.FromFrame)) {
 			return false, nil
 		}
 		omitted[key] = true
-		warnings = append(warnings, fmt.Sprintf("Mosaic plan omits %s (%s): %s", omission.Clip, file,
+		warnings = append(warnings, fmt.Sprintf("Mosaic plan omits %s from %s (%s): %s", omission.Clip, source, file,
 			strings.TrimSpace(omission.Reason)))
 	}
 	for _, detection := range detections {
-		if target != "" && !slices.Contains(detection.Classes, target) {
+		if detection.Source == "" || detection.Source == "." || target != "" && !slices.Contains(detection.Classes, target) {
 			return false, nil
 		}
 		for _, window := range detection.Windows {
@@ -754,8 +764,9 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 				continue
 			}
 			for _, layer := range mosaicOps {
-				if layer.matte == detection.MatteFile && layer.from == window.FromFrame && layer.to == window.ToFrame {
-					used[mosaicWindowKey(detection.MatteFile, window)] = true
+				if layer.matte == detection.MatteFile && layer.source == detection.Source && layer.clip == window.Clip &&
+					layer.from == window.FromFrame && layer.to == window.ToFrame {
+					used[key] = true
 				}
 			}
 			if !used[key] && !omitted[key] {
@@ -776,14 +787,17 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 }
 
 func mosaicWindowKey(matte string, window server.MosaicWindow) string {
-	return fmt.Sprintf("%s\x00%s\x00%d\x00%d", filepath.ToSlash(filepath.Clean(matte)), window.Clip,
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", filepath.ToSlash(filepath.Clean(matte)),
+		filepath.ToSlash(filepath.Clean(window.Source)), window.Clip,
 		window.FromFrame, window.ToFrame)
 }
 
 type mosaicLayer struct {
-	matte string
-	from  int
-	to    int
+	matte  string
+	source string
+	clip   string
+	from   int
+	to     int
 }
 
 func planFrame(raw json.RawMessage, windows []server.MosaicWindow) (int, bool) {

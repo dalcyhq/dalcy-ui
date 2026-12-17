@@ -24,7 +24,7 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`"inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
 	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}, ` +
 	`"omissions":{"type":"array","items":{"type":"object","required":["matte_file","clip","reason"],` +
-	`"properties":{"matte_file":{"type":"string"},"clip":{"type":"string"},"from_frame":{"type":"integer"},` +
+	`"properties":{"matte_file":{"type":"string"},"source":{"type":"string"},"clip":{"type":"string"},"from_frame":{"type":"integer"},` +
 	`"to_frame":{"type":"integer"},"reason":{"type":"string"}}}}}}}, ` +
 	`{"name":"tighten", "description":"Find filler words and long silences in one clip and propose cuts for review. ` +
 	`Use the clip ID and project revision from get_selection. Tell the user if the result says silence-only.", ` +
