@@ -189,7 +189,8 @@ func chat(ctx context.Context, folder string, launcher *sandbox.Launcher, next *
 	state := stateDir(home)
 	cfg := agent.Config{Folder: folder, StateDir: state, Default: provider,
 		Unavailable: make(map[string]string), Sandbox: sandbox.AgentConfig{Home: home, Bridge: self,
-			SessionRoot: state + "-claude", CodexState: state + "-codex"}}
+			SessionRoot: state + "-claude", CodexState: state + "-codex"},
+		DetectorClasses: launcher.DetectorClasses(), DetectorConfigured: launcher.DetectorConfigured()}
 	cfg.Sandbox.Claude, _ = exec.LookPath("claude")
 	cfg.Sandbox.Codex, _ = exec.LookPath("codex")
 	claude, codex := cfg.Sandbox, cfg.Sandbox

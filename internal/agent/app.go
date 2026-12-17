@@ -20,13 +20,15 @@ type Sandbox interface {
 
 // Config is what the driver launches.
 type Config struct {
-	Folder      string              // the opened folder, absolute
-	StateDir    string              // where the conversation is saved for a later dalcy-ui; "" saves nothing
-	Sandbox     sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
-	Model       string              // passed as --model when set
-	Guide       string              // installed dalcy's project guide
-	Default     string
-	Unavailable map[string]string // nil keeps the configured single agent
+	Folder             string              // the opened folder, absolute
+	StateDir           string              // where the conversation is saved for a later dalcy-ui; "" saves nothing
+	Sandbox            sandbox.AgentConfig // its State is ignored: each Claude process gets a new empty file
+	Model              string              // passed as --model when set
+	Guide              string              // installed dalcy's project guide
+	DetectorClasses    string              // labels and IDs configured for the local object detector
+	DetectorConfigured bool                // the local object detector is enabled
+	Default            string
+	Unavailable        map[string]string // nil keeps the configured single agent
 }
 
 // Pages is the media app as the chat needs it: the page token check, the loaded revision, the selection and plans.
@@ -271,6 +273,9 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
+		if c != nil {
+			c.markPlanCreated(active)
+		}
 		_, _ = w.Write(b)
 	case "/agent/tool/tighten":
 		var input struct{ Revision, Clip, Language string }
@@ -348,6 +353,9 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
+		}
+		if c != nil && input.Matte {
+			c.markMatteRequested(active)
 		}
 		_, _ = w.Write(b)
 	default:

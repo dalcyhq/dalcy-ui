@@ -33,12 +33,9 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use propose_plan with dalcy ops at the active revision when the user wants to preview and apply a plan. " +
 	"Use preview to render the full current project when asked. " +
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
-	"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
-	"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
-	"When the user asks to mosaic faces, use detect_objects with the configured face model class, every=0.5, confidence=0.2 and matte=true. Split longer clips into source-time segments that fit the 300-sample cap. The matte covers padded detection rectangles, not segmented faces; it leaves uncovered intervals black and reports interpolated intervals as uncertain. Lower confidence may add false positives. Track IDs are heuristic. " +
-	"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
-	"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
-	"Never apply a detection-based edit without the user's review."
+	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
+	"A plan request is not a plan card: the user must choose Create review plan, then review the resulting card and choose Apply. " +
+	"Once detection starts, do not use direct Edit or Write; use propose_plan for any edit so the user can review it."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
@@ -74,14 +71,15 @@ func (q *Request) respond(allow bool, why string) {
 // messages trimmed off Messages. Lost is set when the saved conversation could not be read or Claude could not resume
 // it; only New conversation goes on from there.
 type State struct {
-	Unavailable map[string]string `json:"unavailable"`
-	Agent       string            `json:"agent"`
-	Rev         int               `json:"rev"`
-	Status      string            `json:"status"`
-	Messages    []Message         `json:"messages"`
-	Requests    []*Request        `json:"requests"`
-	Hidden      int               `json:"hidden"`
-	Lost        bool              `json:"lost,omitempty"`
+	Unavailable     map[string]string `json:"unavailable"`
+	Agent           string            `json:"agent"`
+	Rev             int               `json:"rev"`
+	Status          string            `json:"status"`
+	Messages        []Message         `json:"messages"`
+	Requests        []*Request        `json:"requests"`
+	Hidden          int               `json:"hidden"`
+	Lost            bool              `json:"lost,omitempty"`
+	MosaicNeedsPlan bool              `json:"mosaic_needs_plan,omitempty"`
 }
 
 // run is one Claude process. in carries the lines for its stdin to the one goroutine that writes them, so a Claude
@@ -97,6 +95,9 @@ type run struct {
 	revision        string
 	edited          bool
 	corrections     int
+	matteRequested  bool
+	planCreated     bool
+	noPlanNoticed   bool
 	codex           *codexRun
 }
 
@@ -195,6 +196,7 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
+	r.matteRequested, r.planCreated, r.noPlanNoticed = false, false, false
 	if r.editDir != "" {
 		path := filepath.Join(r.editDir, sandbox.ProjectFile)
 		if revision == "" {
@@ -299,8 +301,36 @@ func (c *conv) prompt(edit bool) string {
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
 	}
+	text += "\n\nDetector and privacy edits:\n"
+	if !c.app.cfg.DetectorConfigured {
+		text += "No local object detector is configured. If the user requests automatic detection or masking, say so and do not claim that you checked footage. "
+	} else {
+		classes := c.app.cfg.DetectorClasses
+		if classes == "" {
+			classes = "person:0"
+		}
+		text += fmt.Sprintf("The configured detector classes are %q. Use the configured person class for requests about people, and a face class only for requests about faces. These labels come from configuration; do not call face boxes whole-person coverage. If the requested class is not configured, explain that and do not claim coverage. ", classes)
+		text += "For a mosaic request, detect the requested class with source-relative times, every=0.5, confidence=0.2 and matte=true. Split ranges to stay within the 300-sample limit. A matte is padded detection boxes, not segmentation; sampled gaps, missed detections, fast movement and objects outside the detector's view can remain uncovered. Track IDs are heuristic. Do not promise complete anonymization. "
+	}
+	if supportsMosaic(c.app.cfg.Guide) && c.app.cfg.DetectorConfigured {
+		text += "The installed dalcy guide supports the mosaic effect. For each eligible clip, use its detector matte as " +
+			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: 24}`; never substitute blur. Read the project " +
+			"and selection, then prepare one review plan covering the requested clips and ranges that can be aligned to " +
+			"their detection mattes. Do not require one selected clip to fill the frame. If a clip's crop, transform, " +
+			"speed, frame rate or timing prevents a sound matte alignment, name that clip and limitation, and continue " +
+			"with the others. Explain exactly which clips and intervals were analyzed or left uncovered. After detection, " +
+			"call propose_plan so dalcy-ui presents a Create review plan action; do not edit the project file directly. " +
+			"The approved request creates a review card; only the user's Apply changes the project. If you cannot build " +
+			"the plan, state that no plan was created and no change was made. "
+	} else if supportsMosaic(c.app.cfg.Guide) {
+		text += "The installed dalcy guide supports the mosaic effect, but no local detector is configured. If the user asks for automatic mosaic masking, explain that no analysis or edit can be prepared until a detector is configured. Never substitute blur or claim a mosaic was applied. "
+	} else {
+		text += "The installed dalcy guide does not support a mosaic effect. If the user requests pixelation, do not substitute blur or claim a mosaic was applied. Explain that no change was made and that dalcy must be updated before this edit can be prepared. "
+	}
 	return text + "\n\nDalcy project guide:\n" + c.app.cfg.Guide
 }
+
+func supportsMosaic(guide string) bool { return strings.Contains(guide, "- `mosaic`:") }
 
 func (c *conv) launch(args []string, state string, codex *codexRun) error {
 	cfg := c.app.profile(c.st.Agent)
@@ -464,7 +494,12 @@ func (c *conv) handle(r *run, m *line) {
 		}
 		c.st.Status = "ready"
 		if m.IsError {
-			c.notice("Claude's turn failed: " + m.Result)
+			c.notice(c.st.Agent + "'s turn failed: " + m.Result)
+		}
+		if r.matteRequested && !r.planCreated && !r.noPlanNoticed {
+			c.notice(c.noMosaicPlanNotice())
+			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
+			r.noPlanNoticed = true
 		}
 		c.save()
 	case "control_request":
@@ -495,7 +530,15 @@ func (c *conv) finishEdit(r *run) bool {
 		return true
 	}
 	if c.detectionReview {
-		c.notice("dalcy-ui did not publish a direct edit after object detection. Use a plan card and review it before applying.")
+		if r.planCreated {
+			c.notice("No direct edit was published after object detection. A review plan is available; inspect its preview before applying it.")
+		} else if r.matteRequested {
+			c.notice(c.noMosaicPlanNotice())
+			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
+		} else {
+			c.notice("No direct edit was published after object detection. No review plan exists yet. Ask the agent to prepare one, then review its preview before applying it.")
+		}
+		r.noPlanNoticed = true
 		c.editMu.Unlock()
 		return false
 	}
@@ -533,6 +576,30 @@ func (c *conv) requirePlanReview() {
 	}
 	c.detectionReview = true
 	c.save()
+}
+
+func (c *conv) markMatteRequested(r *run) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r != nil && c.run == r && c.st.Status == "working" {
+		r.matteRequested = true
+	}
+}
+
+func (c *conv) markPlanCreated(r *run) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r != nil && c.run == r && c.st.Status == "working" {
+		r.planCreated = true
+		c.st.MosaicNeedsPlan = false
+	}
+}
+
+func (c *conv) noMosaicPlanNotice() string {
+	if !supportsMosaic(c.app.cfg.Guide) {
+		return "No mosaic plan was prepared and no project change was made. The installed Dalcy guide lacks the mosaic effect; update Dalcy before preparing this edit."
+	}
+	return "No mosaic plan was prepared, so no project change was made. You can ask the agent to prepare one, then review its preview before applying it."
 }
 
 // beginDetectionReview waits for any direct publish already in progress, then latches review before detection starts.

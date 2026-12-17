@@ -162,6 +162,12 @@ func New(cfg Config) (*Launcher, error) {
 	return l, nil
 }
 
+// DetectorClasses returns the configured detector labels and IDs, or the default when a detector is enabled.
+func (l *Launcher) DetectorClasses() string { return l.detectorClasses }
+
+// DetectorConfigured reports whether the launcher has a local object detector.
+func (l *Launcher) DetectorConfigured() bool { return l.detectorModel != "" }
+
 // CacheIdentity hashes the programs that produce draft previews. An empty value disables preview reuse when one
 // of the program files cannot be verified.
 func (l *Launcher) CacheIdentity() string { return l.cacheID }

@@ -91,9 +91,16 @@ none of the selected classes were detected; it cannot
 prove that nobody appears between samples. The agent inspects candidate ranges and proposes a plan card. Only Apply
 changes the project.
 
-For face mosaics, the agent can request a detector matte and propose a masked mosaic layer. The matte uses padded
-detector rectangles, not face segmentation. It reports uncovered frames, never fills long gaps, and keeps the source
-clip unchanged. Review the coverage and preview the plan before applying it.
+For mosaics, the agent can request a detector matte and propose a masked pixelated mosaic layer. The matte uses padded
+detector boxes, not object silhouettes. Configure `--detect-classes` with the right class for the model. A face
+detector only finds faces; it does not establish that every person was found. Detection samples frames and can miss
+people between samples or during fast movement. The report names uncovered intervals, and the matte leaves long gaps
+uncovered. Review the coverage and preview before applying the plan. The plan does not change the project until you
+choose Apply.
+
+Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@dd19dfbc4cc0bb09c7e9e73e2dd3f5e0a2ceab5b`.
+When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
 every interface. The server accepts only requests whose Host is `127.0.0.1` or `localhost` (when loopback reaches the

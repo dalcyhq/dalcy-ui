@@ -115,7 +115,7 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	report["file"] = filepath.ToSlash(file)
 	if matteFile, ok := report["matte_file"].(string); ok {
 		report["matte_file"] = filepath.ToSlash(filepath.Join(".dalcy", "ui", matteFile))
-		report["matte_warning"] = "The matte uses padded detector rectangles, not face segmentation. It may interpolate over one missed sample and lists those intervals as uncertain; longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
+		report["matte_warning"] = "The matte uses padded detector rectangles, not object silhouettes. It may interpolate over one missed sample and lists those intervals as uncertain; longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
 	}
 	report["review_required"] = true
 	report["warning"] = "These ranges had no selected-class detections at sampled timestamps. Objects may appear between samples or be missed by the model. Review any proposed edit plan before applying it. Only the user can apply a plan."
