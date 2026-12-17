@@ -19,11 +19,13 @@ function showBusy() {
   const now = Date.now(), agent = dw.st?.agent || "Claude";
   const lastUser = dw.st?.messages.map((m) => m.role).lastIndexOf("user") ?? -1;
   const latestTool = dw.st?.messages.slice(lastUser + 1).reverse().find((m) => m.role === "tool");
-  let text = (latestTool ? toolStep(latestTool.text) : agent + " is working…") + " " + busyTime(now - busy.since);
+  let text = (latestTool ? agent + " is working: " + toolStep(latestTool.text) : agent + " is working…") +
+    " " + busyTime(now - busy.since);
   if (!busy.connected) text = "Connection lost. Reconnecting; use Restart " + agent + " if needed.";
   else if (now - busy.output >= 15000) {
-    const activity = latestTool ? toolStep(latestTool.text).replace(/…$/, "") : agent + " is working";
-    text = "Still " + activity[0].toLowerCase() + activity.slice(1) + " " + busyTime(now - busy.since);
+    const activity = latestTool ? agent + " is working: " + toolStep(latestTool.text).replace(/…$/, "") :
+      "Still " + agent + " is working";
+    text = activity + " " + busyTime(now - busy.since);
   }
   row.textContent = text;
 }
@@ -62,6 +64,8 @@ function tag(name, cls, text) {
 
 function toolStep(text) {
   const name = text.split(/\s/)[0];
+  if (/^dalcy check/.test(text)) return "Checking the project…";
+  if (/^dalcy probe/.test(text)) return "Reading clip details…";
   if (/(^|__)preview$/.test(name)) return "Rendering preview…";
   if (/propose_plan/.test(name)) return "Waiting for your choice to prepare a plan preview…";
   if (/tighten/.test(name)) return "Finding pauses…";
@@ -69,7 +73,7 @@ function toolStep(text) {
   if (/detect_objects/.test(name)) return "Analyzing video frames for the requested objects…";
   if (/^(Edit|Write)$/.test(name)) return "Editing the project…";
   if (/^(Read|Glob|Grep)$/.test(name)) return "Reading the project…";
-  return "Using " + name + "…";
+  return "Working on your request…";
 }
 
 function selected() {
