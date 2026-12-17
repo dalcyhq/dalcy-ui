@@ -96,6 +96,7 @@ type run struct {
 	edited          bool
 	corrections     int
 	matteRequested  bool
+	matteFiles      map[string]bool
 	planCreated     bool
 	noPlanNoticed   bool
 	codex           *codexRun
@@ -196,7 +197,7 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
-	r.matteRequested, r.planCreated, r.noPlanNoticed = false, false, false
+	r.matteRequested, r.matteFiles, r.planCreated, r.noPlanNoticed = false, nil, false, false
 	if r.editDir != "" {
 		path := filepath.Join(r.editDir, sandbox.ProjectFile)
 		if revision == "" {
@@ -294,8 +295,7 @@ func (c *conv) prompt(edit bool) string {
 		"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 		"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
 		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
-		"When the user asks to mosaic faces, use detect_objects with the configured face model class, every=0.5, confidence=0.2 and matte=true. Split longer clips into source-time segments that fit the 300-sample cap. The matte covers padded detection rectangles, not segmented faces; it leaves uncovered intervals black and reports interpolated intervals as uncertain. Lower confidence may add false positives. Track IDs are heuristic. " +
-		"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
+		"When the user requests detection or a mosaic, use the matching configured model class. A person model is required for whole-person coverage; a face model only detects faces. Split longer clips into source-time segments that fit the detector's sample cap and explain uncovered intervals. " +
 		"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
 		"Never apply a detection-based edit without the user's review."
 	if edit {
@@ -309,7 +309,7 @@ func (c *conv) prompt(edit bool) string {
 		if classes == "" {
 			classes = "person:0"
 		}
-		text += fmt.Sprintf("The configured detector classes are %q. Use the configured person class for requests about people, and a face class only for requests about faces. These labels come from configuration; never treat face boxes as whole-person coverage. If the requested class is not configured, do not run a different class as a substitute; explain that a matching detector is required. ", classes)
+		text += fmt.Sprintf("The configured detector models and classes are %q. Use a person model for requests about people, and a face model only for requests about faces. The detector tool selects the model by requested class. never treat face boxes as whole-person coverage. If the requested class is not configured, do not run a different class as a substitute; explain that a matching detector is required. ", classes)
 		text += "For a mosaic request, detect the requested class with source-relative times, every=0.5, confidence=0.2 and matte=true. Split ranges to stay within the 300-sample limit. A matte is padded detection boxes, not segmentation; sampled gaps, missed detections, fast movement and objects outside the detector's view can remain uncovered. Track IDs are heuristic. Do not promise complete anonymization. "
 	}
 	if supportsMosaic(c.app.cfg.Guide) && c.app.cfg.DetectorConfigured {
@@ -578,21 +578,82 @@ func (c *conv) requirePlanReview() {
 	c.save()
 }
 
-func (c *conv) markMatteRequested(r *run) {
+func (c *conv) markMatteRequested(r *run, report []byte) {
+	var result struct {
+		MatteFile string `json:"matte_file"`
+	}
+	_ = json.Unmarshal(report, &result)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r != nil && c.run == r && c.st.Status == "working" {
 		r.matteRequested = true
+		if result.MatteFile != "" {
+			if r.matteFiles == nil {
+				r.matteFiles = make(map[string]bool)
+			}
+			r.matteFiles[filepath.ToSlash(filepath.Clean(result.MatteFile))] = true
+		}
 	}
 }
 
-func (c *conv) markPlanCreated(r *run) {
+func (c *conv) mosaicPlanRequired(r *run) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return r != nil && c.run == r && r.matteRequested
+}
+
+func (c *conv) mosaicPlanValid(r *run, ops []json.RawMessage) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return r != nil && c.run == r && mosaicOpsUseMattes(ops, r.matteFiles)
+}
+
+func (c *conv) markPlanCreated(r *run, ops []json.RawMessage) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r != nil && c.run == r && c.st.Status == "working" {
-		r.planCreated = true
-		c.st.MosaicNeedsPlan = false
+		if !r.matteRequested || mosaicOpsUseMattes(ops, r.matteFiles) {
+			r.planCreated = true
+			c.st.MosaicNeedsPlan = false
+		}
 	}
+}
+
+func mosaicOpsUseMattes(ops []json.RawMessage, matteFiles map[string]bool) bool {
+	if len(matteFiles) == 0 {
+		return false
+	}
+	used := make(map[string]bool, len(matteFiles))
+	for _, raw := range ops {
+		var op struct {
+			Name    string                       `json:"op"`
+			Effects []map[string]json.RawMessage `json:"effects"`
+		}
+		if json.Unmarshal(raw, &op) != nil || op.Name != "layer.add" {
+			continue
+		}
+		for _, effect := range op.Effects {
+			mosaic, ok := effect["mosaic"]
+			if !ok {
+				continue
+			}
+			var value struct {
+				Mask struct {
+					Matte struct {
+						File string `json:"file"`
+					} `json:"matte"`
+				} `json:"mask"`
+			}
+			if json.Unmarshal(mosaic, &value) != nil || value.Mask.Matte.File == "" {
+				continue
+			}
+			file := filepath.ToSlash(filepath.Clean(value.Mask.Matte.File))
+			if matteFiles[file] {
+				used[file] = true
+			}
+		}
+	}
+	return len(used) == len(matteFiles)
 }
 
 func (c *conv) noMosaicPlanNotice() string {

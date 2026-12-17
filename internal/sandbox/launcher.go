@@ -47,13 +47,22 @@ type Config struct {
 	DetectorFormat  string // coco6 or ssd7, as accepted by dalcy detect
 	DetectorClasses string // default detection classes, as name:id pairs
 	DetectorRuntime string // optional Python environment directory with OpenVINO, OpenCV and NumPy
+	PersonModel     string // optional model dedicated to person detections
+	PersonFormat    string // coco6 or ssd7 for the person model
+	PersonClasses   string // person model labels and IDs, normally person:0
+	FaceModel       string // optional model dedicated to face detections
+	FaceFormat      string // coco6 or ssd7 for the face model
+	FaceClasses     string // face model labels and IDs, normally face:0
+}
+
+type detectorModel struct {
+	name, path, format, classes string
 }
 
 // Launcher runs dalcy commands in a profile. It holds only resolved program paths and may be shared by goroutines.
 type Launcher struct {
 	bwrap, dalcy, ffmpeg, ffprobe, whisperModels string
-	detectorModel                                string
-	detectorFormat                               string
+	detectors                                    []detectorModel
 	detectorClasses                              string
 	detectorRuntime                              string
 	cacheID                                      string
@@ -98,32 +107,45 @@ func New(cfg Config) (*Launcher, error) {
 		_ = dir.Close()
 		l.whisperModels = cfg.WhisperModels
 	}
-	if cfg.DetectorRuntime != "" && cfg.DetectorModel == "" {
+	if cfg.DetectorRuntime != "" && cfg.DetectorModel == "" && cfg.PersonModel == "" && cfg.FaceModel == "" {
 		return nil, errors.New("detector runtime requires a detector model")
 	}
-	if cfg.DetectorModel != "" {
-		if cfg.DetectorFormat == "" {
-			cfg.DetectorFormat = "coco6"
+	for _, item := range []struct {
+		name, path, format, classes string
+	}{{"generic", cfg.DetectorModel, cfg.DetectorFormat, cfg.DetectorClasses},
+		{"person", cfg.PersonModel, cfg.PersonFormat, cfg.PersonClasses}, {"face", cfg.FaceModel, cfg.FaceFormat, cfg.FaceClasses}} {
+		if item.path == "" {
+			continue
 		}
-		if cfg.DetectorFormat != "coco6" && cfg.DetectorFormat != "ssd7" {
-			return nil, errors.New("detector format must be coco6 or ssd7")
+		if item.format == "" {
+			item.format = "coco6"
 		}
-		if cfg.DetectorClasses == "" {
-			cfg.DetectorClasses = "person:0"
+		if item.format != "coco6" && item.format != "ssd7" {
+			return nil, fmt.Errorf("%s detector format must be coco6 or ssd7", item.name)
 		}
-		if err := validateDetectorClasses(cfg.DetectorClasses); err != nil {
+		if item.classes == "" {
+			switch item.name {
+			case "person":
+				item.classes = "person:0"
+			case "face":
+				item.classes = "face:0"
+			default:
+				item.classes = "person:0"
+			}
+		}
+		if err := validateDetectorClasses(item.classes); err != nil {
 			return nil, err
 		}
-		model, err := filepath.EvalSymlinks(cfg.DetectorModel)
+		model, err := filepath.EvalSymlinks(item.path)
 		if err != nil {
-			return nil, fmt.Errorf("detector model: %w", err)
+			return nil, fmt.Errorf("%s detector model: %w", item.name, err)
 		}
 		if filepath.Ext(model) != ".xml" {
-			return nil, errors.New("detector model must be an OpenVINO .xml file with a sibling .bin file")
+			return nil, fmt.Errorf("%s detector model must be an OpenVINO .xml file with a sibling .bin file", item.name)
 		}
 		dir, err := openDir(filepath.Dir(model))
 		if err != nil {
-			return nil, fmt.Errorf("detector model: %w", err)
+			return nil, fmt.Errorf("%s detector model: %w", item.name, err)
 		}
 		xml, xmlErr := openModelFile(dir, filepath.Base(model))
 		bin, binErr := openModelFile(dir, strings.TrimSuffix(filepath.Base(model), ".xml")+".bin")
@@ -135,13 +157,15 @@ func New(cfg Config) (*Launcher, error) {
 			_ = bin.Close()
 		}
 		if xmlErr != nil {
-			return nil, fmt.Errorf("detector model XML: %w", xmlErr)
+			return nil, fmt.Errorf("%s detector model XML: %w", item.name, xmlErr)
 		}
 		if binErr != nil {
-			return nil, fmt.Errorf("detector model weights: %w", binErr)
+			return nil, fmt.Errorf("%s detector model weights: %w", item.name, binErr)
 		}
-		l.detectorModel = model
-		l.detectorFormat, l.detectorClasses = cfg.DetectorFormat, cfg.DetectorClasses
+		l.detectors = append(l.detectors, detectorModel{item.name, model, item.format, item.classes})
+	}
+	if len(l.detectors) > 0 {
+		l.detectorClasses = detectorClassSummary(l.detectors)
 		if cfg.DetectorRuntime != "" {
 			runtime, err := filepath.Abs(cfg.DetectorRuntime)
 			if err != nil {
@@ -166,7 +190,7 @@ func New(cfg Config) (*Launcher, error) {
 func (l *Launcher) DetectorClasses() string { return l.detectorClasses }
 
 // DetectorConfigured reports whether the launcher has a local object detector.
-func (l *Launcher) DetectorConfigured() bool { return l.detectorModel != "" }
+func (l *Launcher) DetectorConfigured() bool { return len(l.detectors) > 0 }
 
 // CacheIdentity hashes the programs that produce draft previews. An empty value disables preview reuse when one
 // of the program files cannot be verified.
@@ -236,16 +260,16 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 // so check can resolve paths relative to the live folder. mountCheck compares what is mounted at out with into.
 func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, into *os.File, args ...string) (Result,
 	error) {
-	return l.runInto(ctx, p, folder, out, into, "", false, args...)
+	return l.runInto(ctx, p, folder, out, into, "", nil, args...)
 }
 
 // RunDetect runs a bounded detector command with only the configured model files mounted read-only. It gives the
 // command a private writable working directory under .dalcy/ui, where dalcy keeps and removes sampled frames.
 func (l *Launcher) RunDetect(ctx context.Context, folder string, args ...string) (Result, error) {
-	if l.detectorModel == "" {
-		return Result{}, errors.New("object detection is not configured; start dalcy-ui with --detect-model model.xml")
+	if len(l.detectors) == 0 {
+		return Result{}, errors.New("object detection is not configured; set --detect-model, --detect-person-model or --detect-face-model")
 	}
-	classArg := l.detectorClasses
+	classArg := l.defaultDetectorClasses()
 	filteredArgs := make([]string, 0, len(args))
 	for i := 0; i < len(args); {
 		if i+1 < len(args) && args[i] == "--classes" {
@@ -259,9 +283,71 @@ func (l *Launcher) RunDetect(ctx context.Context, folder string, args ...string)
 	if err := validateDetectorClasses(classArg); err != nil {
 		return Result{}, err
 	}
-	return l.runInto(ctx, DalcyRead, folder, "", nil, "ui", true,
-		append([]string{"detect", "--model", detectorModelPath, "--format", l.detectorFormat,
+	model, err := l.detectorForClasses(classArg)
+	if err != nil {
+		return Result{}, err
+	}
+	return l.runInto(ctx, DalcyRead, folder, "", nil, "ui", &model,
+		append([]string{"detect", "--model", detectorModelPath(model.name), "--format", model.format,
 			"--classes", classArg}, filteredArgs...)...)
+}
+
+func (l *Launcher) defaultDetectorClasses() string {
+	for _, preferred := range []string{"person", "generic", "face"} {
+		for _, model := range l.detectors {
+			if model.name == preferred {
+				return model.classes
+			}
+		}
+	}
+	return ""
+}
+
+func (l *Launcher) detectorForClasses(classes string) (detectorModel, error) {
+	wanted := classNames(classes)
+	preferred := "generic"
+	if len(wanted) == 1 {
+		if _, ok := wanted["person"]; ok {
+			preferred = "person"
+		} else if _, ok := wanted["face"]; ok {
+			preferred = "face"
+		}
+	}
+	for _, name := range []string{preferred, "generic", "person", "face"} {
+		for _, model := range l.detectors {
+			if model.name == name && containsClasses(model.classes, wanted) {
+				return model, nil
+			}
+		}
+	}
+	return detectorModel{}, fmt.Errorf("no configured detector supports %s", classes)
+}
+
+func classNames(classes string) map[string]string {
+	names := make(map[string]string)
+	for _, item := range strings.Split(classes, ",") {
+		name, id, _ := strings.Cut(strings.TrimSpace(item), ":")
+		names[strings.TrimSpace(name)] = strings.TrimSpace(id)
+	}
+	return names
+}
+
+func containsClasses(configured string, wanted map[string]string) bool {
+	available := classNames(configured)
+	for name, id := range wanted {
+		if available[name] != id {
+			return false
+		}
+	}
+	return len(wanted) > 0
+}
+
+func detectorClassSummary(models []detectorModel) string {
+	var items []string
+	for _, model := range models {
+		items = append(items, model.name+" model: "+model.classes)
+	}
+	return strings.Join(items, "; ")
 }
 
 func validateDetectorClasses(value string) error {
@@ -291,11 +377,17 @@ func validateDetectorClasses(value string) error {
 	return nil
 }
 
-const detectorModelPath = "/run/dalcy-ui-detector/model.xml"
+func detectorModelPath(name string) string {
+	if name == "generic" {
+		return "/run/dalcy-ui-detector/model.xml"
+	}
+	return "/run/dalcy-ui-detector/" + name + "/model.xml"
+}
+
 const detectorRuntimePath = "/run/dalcy-ui-runtime"
 
 func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, into *os.File, chdir string,
-	detector bool, args ...string) (Result, error) {
+	detector *detectorModel, args ...string) (Result, error) {
 	root, err := openDir(folder)
 	if err != nil {
 		return Result{}, err
@@ -341,14 +433,14 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 			mounts = append(mounts, kind, fdPath(2), filepath.Join(folder, out))
 		}
 	case DalcyInit, DalcyWrite:
-		if chdir != "" || detector {
+		if chdir != "" || detector != nil {
 			return Result{}, errors.New("sandbox: detector requires the read profile")
 		}
 		mounts = append(mounts, "--bind", fdPath(0), folder)
 	default:
 		return Result{}, errors.New("sandbox: unknown profile")
 	}
-	if detector {
+	if detector != nil {
 		if l.detectorRuntime != "" {
 			if err := Outside(l.detectorRuntime, []string{folder}); err != nil {
 				return Result{}, err
@@ -362,19 +454,19 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 			points = append(points, detectorRuntimePath)
 			mounts = append(mounts, "--dir", detectorRuntimePath, "--ro-bind", fdPath(len(files)-1), detectorRuntimePath)
 		}
-		if err := Outside(l.detectorModel, []string{folder}); err != nil {
+		if err := Outside(detector.path, []string{folder}); err != nil {
 			return Result{}, err
 		}
-		dir, err := openDir(filepath.Dir(l.detectorModel))
+		dir, err := openDir(filepath.Dir(detector.path))
 		if err != nil {
 			return Result{}, err
 		}
-		xml, err := openModelFile(dir, filepath.Base(l.detectorModel))
+		xml, err := openModelFile(dir, filepath.Base(detector.path))
 		if err != nil {
 			_ = dir.Close()
 			return Result{}, err
 		}
-		binName := strings.TrimSuffix(filepath.Base(l.detectorModel), ".xml") + ".bin"
+		binName := strings.TrimSuffix(filepath.Base(detector.path), ".xml") + ".bin"
 		bin, err := openModelFile(dir, binName)
 		_ = dir.Close()
 		if err != nil {
@@ -383,9 +475,10 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 		}
 		files = append(files, xml, bin)
 		owned = append(owned, xml, bin)
-		xmlPath, binPath := detectorModelPath, strings.TrimSuffix(detectorModelPath, ".xml")+".bin"
+		xmlPath := detectorModelPath(detector.name)
+		binPath := strings.TrimSuffix(xmlPath, ".xml") + ".bin"
 		points = append(points, xmlPath, binPath)
-		mounts = append(mounts, "--dir", filepath.Dir(detectorModelPath), "--ro-bind", fdPath(len(files)-2), xmlPath,
+		mounts = append(mounts, "--dir", filepath.Dir(xmlPath), "--ro-bind", fdPath(len(files)-2), xmlPath,
 			"--ro-bind", fdPath(len(files)-1), binPath)
 	}
 	if l.whisperModels != "" {
@@ -412,7 +505,7 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 	}
 	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
 		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
-	if detector && l.detectorRuntime != "" {
+	if detector != nil && l.detectorRuntime != "" {
 		env = append(env, [2]string{"DALCY_OPENVINO_PYTHON", filepath.Join(detectorRuntimePath, "bin", "python3")})
 	}
 	info, infoW, err := os.Pipe()

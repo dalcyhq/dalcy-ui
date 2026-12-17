@@ -261,6 +261,10 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
 			return
 		}
+		if c != nil && c.mosaicPlanRequired(active) && !c.mosaicPlanValid(active, plan.Ops) {
+			http.Error(w, "a mosaic request needs a layer.add plan using every generated detector matte with the mosaic effect; blur or unrelated plans do not count", http.StatusUnprocessableEntity)
+			return
+		}
 		if codex {
 			input, _ := json.Marshal(plan)
 			if c == nil || !c.approveCodexPlan(r.Context(), active, "propose_plan", input) {
@@ -274,7 +278,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			return
 		}
 		if c != nil {
-			c.markPlanCreated(active)
+			c.markPlanCreated(active, plan.Ops)
 		}
 		_, _ = w.Write(b)
 	case "/agent/tool/tighten":
@@ -355,7 +359,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			return
 		}
 		if c != nil && input.Matte {
-			c.markMatteRequested(active)
+			c.markMatteRequested(active, b)
 		}
 		_, _ = w.Write(b)
 	default:

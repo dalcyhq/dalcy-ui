@@ -81,10 +81,14 @@ but leaves preview caches behind. The demo files may total at most 1 GiB.
 Japanese selects `ggml-large-v3-turbo-q5_0.bin`, `ggml-small.bin`, or `ggml-base.bin`, in that order.
 The directory is read-only in dalcy's sandbox. Without the flag or for other languages, tightening finds silences only.
 
-`--detect-model <model.xml>` enables the agent's detector tools. `--detect-format` selects `coco6` or `ssd7`, and
-`--detect-classes` selects comma-separated model labels and IDs, such as `person:0,car:2`. `--detect-runtime <dir>` optionally names a Python virtual
-environment for inference. The OpenVINO IR `.xml` model and its sibling
-`.bin` weights are mounted read-only in dalcy's sandbox. The local Python 3 environment must provide OpenVINO,
+`--detect-model <model.xml>` enables a general detector. `--detect-format` selects `coco6` or `ssd7`, and
+`--detect-classes` selects comma-separated model labels and IDs, such as `person:0,car:2`.
+`--detect-person-model <model.xml>` and `--detect-face-model <model.xml>` configure dedicated models; Dalcy UI selects
+the matching model when the agent requests `person` or `face`. Their formats default to `coco6`, and their class maps
+default to `person:0` and `face:0`; the `--detect-person-format`, `--detect-face-format`, `--detect-person-classes`
+and `--detect-face-classes` flags override those defaults. `--detect-runtime <dir>` optionally names a Python virtual
+environment for inference. Each OpenVINO IR `.xml` model and its sibling `.bin` weights are mounted read-only in
+dalcy's sandbox. The local Python 3 environment must provide OpenVINO,
 OpenCV and NumPy. Detection samples at most 300 source frames per request and stops when the agent session or request
 is cancelled. The agent can request `detect_objects` with selected model classes. It reports sampled timestamps where
 none of the selected classes were detected; it cannot
@@ -99,7 +103,9 @@ uncovered. Review the coverage and preview before applying the plan. The plan do
 choose Apply.
 
 The bundled face-detection model is configured as `face:0`. Renaming that label to `person:0` does not turn it into a
-person detector. Whole-person mosaics require a model that detects people.
+person detector. Whole-person mosaics require `--detect-person-model` with a model trained to detect people. Dalcy's
+compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. Configure both model flags to keep
+face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
 current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@dd19dfbc4cc0bb09c7e9e73e2dd3f5e0a2ceab5b`.

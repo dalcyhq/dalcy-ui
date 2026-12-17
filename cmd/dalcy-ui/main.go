@@ -46,6 +46,12 @@ func main() {
 	detectFormat := flag.String("detect-format", "coco6", "OpenVINO detection output format: coco6 or ssd7")
 	detectClasses := flag.String("detect-classes", "person:0", "detector classes as name:id pairs, for example person:0,car:2")
 	detectRuntime := flag.String("detect-runtime", "", "Python virtual environment containing detector packages")
+	detectPersonModel := flag.String("detect-person-model", "", "OpenVINO IR XML model for person detection (coco6 or ssd7; class person:0 by default)")
+	detectPersonFormat := flag.String("detect-person-format", "coco6", "person detector output format: coco6 or ssd7")
+	detectPersonClasses := flag.String("detect-person-classes", "person:0", "person model labels and IDs")
+	detectFaceModel := flag.String("detect-face-model", "", "OpenVINO IR XML model for face detection")
+	detectFaceFormat := flag.String("detect-face-format", "coco6", "face detector output format: coco6 or ssd7")
+	detectFaceClasses := flag.String("detect-face-classes", "face:0", "face model labels and IDs")
 	var listen server.Listen
 	flag.StringVar(&listen.Addr, "listen", server.DefaultAddr, "listen on `ip:port`")
 	addHost := func(s string) error { listen.AllowHosts = append(listen.AllowHosts, s); return nil }
@@ -61,7 +67,8 @@ func main() {
 	youtubeClient := flag.String("youtube-client", "", "sign in to YouTube with the Web client in this JSON `file`")
 	const usage = "usage: dalcy-ui [--demo] [--no-open] [--listen ip:port] [--allow-host name]... [--tailscale-user login]... " +
 		"[--youtube-client file] [--agent claude|codex] [--whisper-models dir] [--detect-model model.xml] " +
-		"[--detect-format coco6|ssd7] [--detect-classes name:id,...] [--detect-runtime dir] <folder>"
+		"[--detect-format coco6|ssd7] [--detect-classes name:id,...] [--detect-person-model model.xml] " +
+		"[--detect-face-model model.xml] [--detect-runtime dir] <folder>"
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() != 1 || (*provider != "claude" && *provider != "codex") {
@@ -75,14 +82,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, flag.Arg(0), !*noOpen, listen, *youtubeClient, *provider, *demo, *models, *detectModel,
-		*detectFormat, *detectClasses, *detectRuntime); err != nil {
+		*detectFormat, *detectClasses, *detectRuntime, *detectPersonModel, *detectPersonFormat, *detectPersonClasses,
+		*detectFaceModel, *detectFaceFormat, *detectFaceClasses); err != nil {
 		fmt.Fprintln(os.Stderr, "dalcy-ui:", err)
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, arg string, open bool, listen server.Listen, youtubeClient, provider string, demo bool,
-	models, detectModel, detectFormat, detectClasses, detectRuntime string) error {
+	models, detectModel, detectFormat, detectClasses, detectRuntime, detectPersonModel, detectPersonFormat,
+	detectPersonClasses, detectFaceModel, detectFaceFormat, detectFaceClasses string) error {
 	tools, problems, warnings := preflight.Find(ctx)
 	if provider == "claude" {
 		for _, w := range warnings {
@@ -105,8 +114,11 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 			return err
 		}
 	}
-	if detectModel != "" {
-		detectModel, err = folderPath(detectModel)
+	for _, model := range []*string{&detectModel, &detectPersonModel, &detectFaceModel} {
+		if *model == "" {
+			continue
+		}
+		*model, err = folderPath(*model)
 		if err != nil {
 			return err
 		}
@@ -119,7 +131,9 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	}
 	launcher, err := sandbox.New(sandbox.Config{Bwrap: tools.Bwrap, Dalcy: tools.Dalcy, FFmpeg: tools.FFmpeg,
 		WhisperModels: models, DetectorModel: detectModel, DetectorFormat: detectFormat, DetectorClasses: detectClasses,
-		DetectorRuntime: detectRuntime})
+		DetectorRuntime: detectRuntime, PersonModel: detectPersonModel, PersonFormat: detectPersonFormat,
+		PersonClasses: detectPersonClasses, FaceModel: detectFaceModel, FaceFormat: detectFaceFormat,
+		FaceClasses: detectFaceClasses})
 	if err != nil {
 		return err
 	}
