@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -151,8 +152,10 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project revision changed before the detector range could be aligned"}}
 	}
 	var checked struct {
-		FPS   int `json:"fps"`
-		Clips []struct {
+		FPS    int `json:"fps"`
+		Width  int `json:"width"`
+		Height int `json:"height"`
+		Clips  []struct {
 			Path  string `json:"path"`
 			Kind  string `json:"kind"`
 			Media string `json:"media"`
@@ -163,7 +166,7 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			Speed string `json:"speed"`
 		} `json:"clips"`
 	}
-	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 {
+	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 || checked.Width <= 0 || checked.Height <= 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current project does not expose frame-accurate clip timing"}}
 	}
 	file = filepath.ToSlash(filepath.Clean(file))
@@ -176,6 +179,18 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			continue
 		}
 		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS}
+		sourceFile := p.Media[clip.Media].File
+		sourceWidth, sourceHeight, probeErr := a.videoDimensions(s.Context(), sourceFile)
+		if probeErr != "" {
+			window.Reason = "the source dimensions could not be checked against the timeline"
+			windows = append(windows, window)
+			continue
+		}
+		if int64(sourceWidth)*int64(checked.Height) != int64(sourceHeight)*int64(checked.Width) {
+			window.Reason = "the source and timeline have different aspect ratios, so the matte would not follow Dalcy's fitted picture"
+			windows = append(windows, window)
+			continue
+		}
 		if reason := a.clipSpatialReason(clip.Path); reason != "" {
 			window.Reason = reason
 			windows = append(windows, window)
@@ -187,6 +202,12 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			continue
 		}
 		clipFrom, clipTo := float64(clip.In)/float64(checked.FPS), float64(clip.Out)/float64(checked.FPS)
+		requestedFromFrame := math.Round(from * float64(checked.FPS))
+		if math.Abs(from*float64(checked.FPS)-requestedFromFrame) > 1e-6 || float64(clip.In) > requestedFromFrame {
+			window.Reason = "the clip starts after the matte's first frame, so the mask would be shifted in time"
+			windows = append(windows, window)
+			continue
+		}
 		mappedFrom, mappedTo := math.Max(from, clipFrom), math.Min(to, clipTo)
 		if to <= from || mappedTo <= mappedFrom {
 			window.Reason = "the detected range does not cover this clip occurrence"
@@ -209,6 +230,26 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the detected source is not used by an active video clip in this project"}}
 	}
 	return windows
+}
+
+func (a *App) videoDimensions(ctx context.Context, file string) (int, int, string) {
+	if file == "" {
+		return 0, 0, "source file is missing"
+	}
+	probe, err := a.probe(ctx, file)
+	if err != "" {
+		return 0, 0, err
+	}
+	var out struct {
+		Video *struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"video"`
+	}
+	if json.Unmarshal(probe, &out) != nil || out.Video == nil || out.Video.Width <= 0 || out.Video.Height <= 0 {
+		return 0, 0, "source dimensions are missing"
+	}
+	return out.Video.Width, out.Video.Height, ""
 }
 
 func hasTimelineCut(ops []map[string]any) bool {
