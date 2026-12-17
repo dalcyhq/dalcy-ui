@@ -608,12 +608,6 @@ func (c *conv) mosaicPlanRequired(r *run) bool {
 	return r != nil && c.run == r && (c.mosaicTarget != "" || len(c.mosaicDetections) > 0)
 }
 
-func (c *conv) mosaicPlanPending() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.mosaicTarget != "" || len(c.mosaicDetections) > 0
-}
-
 func (c *conv) requestedMosaicTarget() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
