@@ -162,7 +162,7 @@ func validDetectionRange(from, to, every, minDuration float64) bool {
 			return false
 		}
 	}
-	if from < 0 || to <= from || every < 0.2 || every > 60 || minDuration < 0 || minDuration > to-from {
+	if from < 0 || to <= from || every < 0.2 || every > 60 || minDuration < 0 {
 		return false
 	}
 	return math.Ceil((to-from)/every)+1 <= maxDetectionSamples
