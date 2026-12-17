@@ -35,7 +35,7 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 	"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
 	"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
-	"When the user asks to mosaic faces, use detect_objects with the configured face model class and matte=true. The matte covers padded detection rectangles, not segmented faces; it leaves missing and long-gap intervals uncovered, and its track IDs are heuristic. " +
+	"When the user asks to mosaic faces, use detect_objects with the configured face model class, every=0.5, confidence=0.2 and matte=true. Split longer clips into source-time segments that fit the 300-sample cap. The matte covers padded detection rectangles, not segmented faces; it leaves uncovered intervals black and reports interpolated intervals as uncertain. Lower confidence may add false positives. Track IDs are heuristic. " +
 	"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
 	"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
 	"Never apply a detection-based edit without the user's review."
@@ -292,7 +292,7 @@ func (c *conv) prompt(edit bool) string {
 		"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 		"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
 		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
-		"When the user asks to mosaic faces, use detect_objects with the configured face model class and matte=true. The matte covers padded detection rectangles, not segmented faces; it leaves missing and long-gap intervals uncovered, and its track IDs are heuristic. " +
+		"When the user asks to mosaic faces, use detect_objects with the configured face model class, every=0.5, confidence=0.2 and matte=true. Split longer clips into source-time segments that fit the 300-sample cap. The matte covers padded detection rectangles, not segmented faces; it leaves uncovered intervals black and reports interpolated intervals as uncertain. Lower confidence may add false positives. Track IDs are heuristic. " +
 		"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
 		"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
 		"Never apply a detection-based edit without the user's review."
