@@ -332,6 +332,9 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			http.Error(w, "object detection is unavailable", http.StatusNotImplemented)
 			return
 		}
+		if c != nil {
+			c.beginDetectionReview()
+		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		stop := context.AfterFunc(s.Context(), cancel)
@@ -341,9 +344,6 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
-		}
-		if c != nil {
-			c.requirePlanReview()
 		}
 		_, _ = w.Write(b)
 	default:

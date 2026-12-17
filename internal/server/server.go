@@ -187,6 +187,7 @@ func (s *Server) Run(ctx context.Context) (*Controller, error) {
 		var err error
 		select {
 		case <-ctx.Done():
+			cancel()
 			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if srv.Shutdown(shutdown) != nil {
 				_ = srv.Close()

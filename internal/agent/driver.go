@@ -37,7 +37,7 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
 	"When the user asks to mosaic faces, use detect_objects with the configured face model class and matte=true. The matte covers padded detection rectangles, not segmented faces; it leaves missing and long-gap intervals uncovered, and its track IDs are heuristic. " +
 	"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
-	"After detection succeeds, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
+	"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
 	"Never apply a detection-based edit without the user's review."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
@@ -107,6 +107,7 @@ type conv struct {
 	s   *server.Session
 
 	mu              sync.Mutex
+	editMu          sync.Mutex
 	st              State
 	run             *run
 	stopping        <-chan struct{} // the previous agent has not exited
@@ -293,7 +294,7 @@ func (c *conv) prompt(edit bool) string {
 		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
 		"When the user asks to mosaic faces, use detect_objects with the configured face model class and matte=true. The matte covers padded detection rectangles, not segmented faces; it leaves missing and long-gap intervals uncovered, and its track IDs are heuristic. " +
 		"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
-		"After detection succeeds, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
+		"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
 		"Never apply a detection-based edit without the user's review."
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
@@ -486,14 +487,23 @@ func (c *conv) handle(r *run, m *line) {
 // is held on entry and exit.
 func (c *conv) finishEdit(r *run) bool {
 	r.edited = false
+	c.mu.Unlock()
+	c.editMu.Lock()
+	c.mu.Lock()
+	if c.run != r {
+		c.editMu.Unlock()
+		return true
+	}
 	if c.detectionReview {
 		c.notice("dalcy-ui did not publish a direct edit after object detection. Use a plan card and review it before applying.")
+		c.editMu.Unlock()
 		return false
 	}
 	c.mu.Unlock()
 	changed, diagnostic, err := c.app.editor.ApplyAgentEdit(r.editCtx, c.s, r.revision,
 		filepath.Join(r.editDir, sandbox.ProjectFile))
 	c.mu.Lock()
+	c.editMu.Unlock()
 	if c.run != r {
 		return true
 	}
@@ -523,6 +533,13 @@ func (c *conv) requirePlanReview() {
 	}
 	c.detectionReview = true
 	c.save()
+}
+
+// beginDetectionReview waits for any direct publish already in progress, then latches review before detection starts.
+func (c *conv) beginDetectionReview() {
+	c.editMu.Lock()
+	defer c.editMu.Unlock()
+	c.requirePlanReview()
 }
 
 // permit answers tool requests. Plans wait for the user, and file writes target the private project copy.
