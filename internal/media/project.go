@@ -139,6 +139,64 @@ func (a *App) project(s *server.Session, out checkedProject, check []byte) Proje
 	return p
 }
 
+// MosaicWindows maps a detected source-time range to each active clip occurrence in the loaded project. It keeps
+// retimed clips unsupported until their matte playback can be proven frame-aligned.
+func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to float64) []server.MosaicWindow {
+	a.mu.Lock()
+	p := a.projects[s]
+	a.mu.Unlock()
+	if p.State != "ready" || p.revision != revision {
+		return []server.MosaicWindow{{Clip: file, Reason: "the project revision changed before the detector range could be aligned"}}
+	}
+	var checked struct {
+		FPS   int `json:"fps"`
+		Clips []struct {
+			Path  string `json:"path"`
+			Kind  string `json:"kind"`
+			Media string `json:"media"`
+			In    int    `json:"in_frame"`
+			Out   int    `json:"out_frame"`
+			Start int    `json:"start_frame"`
+			End   int    `json:"end_frame"`
+			Speed string `json:"speed"`
+		} `json:"clips"`
+	}
+	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 {
+		return []server.MosaicWindow{{Clip: file, Reason: "the current project does not expose frame-accurate clip timing"}}
+	}
+	file = filepath.ToSlash(filepath.Clean(file))
+	var windows []server.MosaicWindow
+	for _, clip := range checked.Clips {
+		if clip.Media == "" || clip.Kind != "video" || filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
+			continue
+		}
+		window := server.MosaicWindow{Clip: clip.Path, FPS: checked.FPS}
+		if clip.Speed != "" && clip.Speed != "1/1" {
+			window.Reason = "the clip is retimed, so the detector matte cannot be aligned safely"
+			windows = append(windows, window)
+			continue
+		}
+		clipFrom, clipTo := float64(clip.In)/float64(checked.FPS), float64(clip.Out)/float64(checked.FPS)
+		mappedFrom, mappedTo := math.Max(from, clipFrom), math.Min(to, clipTo)
+		if to <= from || mappedTo <= mappedFrom {
+			window.Reason = "the detected range does not cover this clip occurrence"
+			windows = append(windows, window)
+			continue
+		}
+		window.FromFrame = clip.Start + int(math.Round((mappedFrom-clipFrom)*float64(checked.FPS)))
+		window.ToFrame = clip.Start + int(math.Round((mappedTo-clipFrom)*float64(checked.FPS)))
+		if window.FromFrame < clip.Start || window.ToFrame > clip.End || window.ToFrame <= window.FromFrame {
+			window.FromFrame, window.ToFrame = 0, 0
+			window.Reason = "the detected range falls outside the active clip frames"
+		}
+		windows = append(windows, window)
+	}
+	if len(windows) == 0 {
+		return []server.MosaicWindow{{Clip: file, Reason: "the detected source is not used by an active video clip in this project"}}
+	}
+	return windows
+}
+
 // readProject reads the project file for display: the media map (a file name per key), and the ops when the file's
 // bytes are the checked revision (dalcy names a revision by the SHA-256 of the file). dalcy-ui reads nothing else of
 // the project file. Any failure returns nothing, and the page shows the keys and the checked steps alone.

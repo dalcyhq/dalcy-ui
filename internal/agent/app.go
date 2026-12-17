@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -254,16 +256,22 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		_, _ = w.Write(sel)
 	case "/agent/tool/propose_plan":
 		var plan struct {
-			Revision string            `json:"revision"`
-			Ops      []json.RawMessage `json:"ops"`
+			Revision  string            `json:"revision"`
+			Ops       []json.RawMessage `json:"ops"`
+			Omissions []mosaicOmission  `json:"omissions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
 			return
 		}
-		if c != nil && c.mosaicPlanRequired(active) && !c.mosaicPlanValid(active, plan.Ops) {
-			http.Error(w, "a mosaic request needs a layer.add plan using every generated detector matte with the mosaic effect; blur or unrelated plans do not count", http.StatusUnprocessableEntity)
-			return
+		var warnings []string
+		if c != nil && c.mosaicPlanRequired(active) {
+			valid, omissions := c.mosaicPlanValidation(active, plan.Ops, plan.Omissions)
+			if !valid {
+				http.Error(w, "The review plan must apply the pixelated mosaic effect with the matching detector matte and frame range for each analyzed clip, or name that clip as an omission. Blur cannot fulfill a mosaic request.", http.StatusUnprocessableEntity)
+				return
+			}
+			warnings = omissions
 		}
 		if codex {
 			input, _ := json.Marshal(plan)
@@ -278,7 +286,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			return
 		}
 		if c != nil {
-			c.markPlanCreated(active, plan.Ops)
+			c.markPlanCreated(active, warnings)
 		}
 		_, _ = w.Write(b)
 	case "/agent/tool/tighten":
@@ -359,10 +367,63 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			return
 		}
 		if c != nil && input.Matte {
-			c.markMatteRequested(active, b)
+			var report struct {
+				File      string   `json:"file"`
+				Classes   []string `json:"classes"`
+				MatteFile string   `json:"matte_file"`
+			}
+			if json.Unmarshal(b, &report) != nil || report.MatteFile == "" || report.File == "" ||
+				filepath.ToSlash(filepath.Clean(report.File)) != filepath.ToSlash(filepath.Clean(input.File)) ||
+				filepath.IsAbs(report.MatteFile) || strings.HasPrefix(filepath.Clean(report.MatteFile), "..") {
+				http.Error(w, "the detector did not produce a reviewable matte", http.StatusConflict)
+				return
+			}
+			classes := detectionClassNames(input.Classes)
+			if len(report.Classes) > 0 {
+				classes = report.Classes
+			}
+			if target := c.requestedMosaicTarget(); target != "" && !slices.Contains(classes, target) {
+				http.Error(w, "the configured detector did not analyze the requested "+target+" class; no mosaic plan was created", http.StatusUnprocessableEntity)
+				return
+			}
+			windows := []server.MosaicWindow{{Clip: report.File, Reason: "clip timing could not be checked"}}
+			if provider, ok := a.next.(mosaicWindowProvider); ok {
+				windows = provider.MosaicWindows(s, input.Revision, report.File, input.From, input.To)
+			}
+			c.markMatteRequested(active, mosaicDetection{MatteFile: report.MatteFile, Source: report.File,
+				Classes: classes, From: input.From, To: input.To, Windows: windows})
+			b, err = addTimelineWindows(b, windows)
+			if err != nil {
+				http.Error(w, "the detector result could not be linked to the project timeline", http.StatusConflict)
+				return
+			}
 		}
 		_, _ = w.Write(b)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+type mosaicWindowProvider interface {
+	MosaicWindows(s *server.Session, revision, file string, from, to float64) []server.MosaicWindow
+}
+
+func detectionClassNames(classes string) []string {
+	var names []string
+	for _, item := range strings.Split(classes, ",") {
+		name, _, ok := strings.Cut(strings.TrimSpace(item), ":")
+		if ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func addTimelineWindows(data []byte, windows []server.MosaicWindow) ([]byte, error) {
+	var report map[string]any
+	if err := json.Unmarshal(data, &report); err != nil {
+		return nil, err
+	}
+	report["timeline_windows"] = windows
+	return json.Marshal(report)
 }

@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +36,7 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use preview to render the full current project when asked. " +
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
-	"A plan request is not a plan card: the user must choose Create review plan, then review the resulting card and choose Apply. " +
+	"A plan request is not a plan card: the user must choose Prepare mosaic plan, then review the resulting card and choose Apply. " +
 	"Once detection starts, do not use direct Edit or Write; use propose_plan for any edit so the user can review it."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
@@ -95,11 +97,18 @@ type run struct {
 	revision        string
 	edited          bool
 	corrections     int
-	matteRequested  bool
-	matteFiles      map[string]bool
 	planCreated     bool
 	noPlanNoticed   bool
 	codex           *codexRun
+}
+
+type mosaicDetection struct {
+	MatteFile string                `json:"matte_file,omitempty"`
+	Source    string                `json:"source"`
+	Classes   []string              `json:"classes"`
+	From      float64               `json:"from"`
+	To        float64               `json:"to"`
+	Windows   []server.MosaicWindow `json:"windows"`
 }
 
 // conv is one browser session's conversation. Its Claude process starts with the first message and again, resumed,
@@ -108,18 +117,20 @@ type conv struct {
 	app *App
 	s   *server.Session
 
-	mu              sync.Mutex
-	editMu          sync.Mutex
-	st              State
-	run             *run
-	stopping        <-chan struct{} // the previous agent has not exited
-	history         map[string]conversation
-	claudeID        string
-	detectionReview bool
-	ended           bool
-	sent            [2]int64 // the page token and number of the last message taken
-	saveFailed      bool     // the notice that saving failed was shown
-	noSave          bool     // the state directory failed the mount check at start: this run neither loads nor saves
+	mu               sync.Mutex
+	editMu           sync.Mutex
+	st               State
+	run              *run
+	stopping         <-chan struct{} // the previous agent has not exited
+	history          map[string]conversation
+	claudeID         string
+	detectionReview  bool
+	mosaicTarget     string
+	mosaicDetections []mosaicDetection
+	ended            bool
+	sent             [2]int64 // the page token and number of the last message taken
+	saveFailed       bool     // the notice that saving failed was shown
+	noSave           bool     // the state directory failed the mount check at start: this run neither loads nor saves
 }
 
 func (c *conv) publish() {
@@ -197,7 +208,10 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
-	r.matteRequested, r.matteFiles, r.planCreated, r.noPlanNoticed = false, nil, false, false
+	r.planCreated, r.noPlanNoticed = false, false
+	if target := mosaicTargetForText(text); target != "" {
+		c.mosaicTarget = target
+	}
 	if r.editDir != "" {
 		path := filepath.Join(r.editDir, sandbox.ProjectFile)
 		if revision == "" {
@@ -315,11 +329,11 @@ func (c *conv) prompt(edit bool) string {
 	if supportsMosaic(c.app.cfg.Guide) && c.app.cfg.DetectorConfigured {
 		text += "The installed dalcy guide supports the mosaic effect. For each eligible clip, use its detector matte as " +
 			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: 24}`; never substitute blur. Read the project " +
-			"and selection, then prepare one review plan covering the requested clips and ranges that can be aligned to " +
-			"their detection mattes. Do not require one selected clip to fill the frame. If a clip's crop, transform, " +
-			"speed, frame rate or timing prevents a sound matte alignment, name that clip and limitation, and continue " +
-			"with the others. Explain exactly which clips and intervals were analyzed or left uncovered. After detection, " +
-			"call propose_plan so dalcy-ui presents a Create review plan action; do not edit the project file directly. " +
+			"and selection. The detector result includes timeline_windows. Match every layer's from/to exactly to those " +
+			"program-frame ranges. Never reuse a matte on another source or time range. For an uncovered or unsupported " +
+			"window, include an omissions entry with its matte_file, exact clip path, from_frame, to_frame and reason. " +
+			"Do not omit a supported window silently. Do not require one selected clip to fill the frame. After detection, " +
+			"call propose_plan so dalcy-ui presents a Prepare mosaic plan action; do not edit the project file directly. " +
 			"The approved request creates a review card; only the user's Apply changes the project. If you cannot build " +
 			"the plan, state that no plan was created and no change was made. "
 	} else if supportsMosaic(c.app.cfg.Guide) {
@@ -496,7 +510,7 @@ func (c *conv) handle(r *run, m *line) {
 		if m.IsError {
 			c.notice(c.st.Agent + "'s turn failed: " + m.Result)
 		}
-		if r.matteRequested && !r.planCreated && !r.noPlanNoticed {
+		if len(c.mosaicDetections) > 0 && !r.planCreated && !r.noPlanNoticed {
 			c.notice(c.noMosaicPlanNotice())
 			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
 			r.noPlanNoticed = true
@@ -532,7 +546,7 @@ func (c *conv) finishEdit(r *run) bool {
 	if c.detectionReview {
 		if r.planCreated {
 			c.notice("No direct edit was published after object detection. A review plan is available; inspect its preview before applying it.")
-		} else if r.matteRequested {
+		} else if len(c.mosaicDetections) > 0 {
 			c.notice(c.noMosaicPlanNotice())
 			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
 		} else {
@@ -578,61 +592,107 @@ func (c *conv) requirePlanReview() {
 	c.save()
 }
 
-func (c *conv) markMatteRequested(r *run, report []byte) {
-	var result struct {
-		MatteFile string `json:"matte_file"`
-	}
-	_ = json.Unmarshal(report, &result)
+func (c *conv) markMatteRequested(r *run, detection mosaicDetection) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if r != nil && c.run == r && c.st.Status == "working" {
-		r.matteRequested = true
-		if result.MatteFile != "" {
-			if r.matteFiles == nil {
-				r.matteFiles = make(map[string]bool)
-			}
-			r.matteFiles[filepath.ToSlash(filepath.Clean(result.MatteFile))] = true
-		}
+	if r != nil && c.run == r && c.st.Status == "working" && c.mosaicTarget != "" {
+		detection.MatteFile = filepath.ToSlash(filepath.Clean(detection.MatteFile))
+		detection.Source = filepath.ToSlash(filepath.Clean(detection.Source))
+		c.mosaicDetections = append(c.mosaicDetections, detection)
 	}
 }
 
 func (c *conv) mosaicPlanRequired(r *run) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return r != nil && c.run == r && r.matteRequested
+	return r != nil && c.run == r && (c.mosaicTarget != "" || len(c.mosaicDetections) > 0)
 }
 
-func (c *conv) mosaicPlanValid(r *run, ops []json.RawMessage) bool {
+func (c *conv) mosaicPlanPending() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return r != nil && c.run == r && mosaicOpsUseMattes(ops, r.matteFiles)
+	return c.mosaicTarget != "" || len(c.mosaicDetections) > 0
 }
 
-func (c *conv) markPlanCreated(r *run, ops []json.RawMessage) {
+func (c *conv) requestedMosaicTarget() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mosaicTarget
+}
+
+func (c *conv) mosaicPlanValidation(r *run, ops []json.RawMessage, omissions []mosaicOmission) (bool, []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r == nil || c.run != r || c.mosaicTarget == "" || len(c.mosaicDetections) == 0 {
+		return false, nil
+	}
+	return mosaicOpsCoverDetections(ops, c.mosaicDetections, c.mosaicTarget, omissions)
+}
+
+func (c *conv) markPlanCreated(r *run, warnings []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r != nil && c.run == r && c.st.Status == "working" {
-		if !r.matteRequested || mosaicOpsUseMattes(ops, r.matteFiles) {
-			r.planCreated = true
-			c.st.MosaicNeedsPlan = false
+		mosaicRequest := c.mosaicTarget != "" || len(c.mosaicDetections) > 0
+		r.planCreated = true
+		c.st.MosaicNeedsPlan = false
+		c.mosaicDetections = nil
+		c.mosaicTarget = ""
+		for _, warning := range warnings {
+			c.notice(warning)
+		}
+		if mosaicRequest {
+			c.notice("This plan uses sampled detector boxes, not full person silhouettes. People can be missed between samples or by the model, and boxes can cover background. Review every clip in the plan preview before applying it.")
 		}
 	}
 }
 
-func mosaicOpsUseMattes(ops []json.RawMessage, matteFiles map[string]bool) bool {
-	if len(matteFiles) == 0 {
-		return false
+type mosaicOmission struct {
+	MatteFile string `json:"matte_file"`
+	Clip      string `json:"clip"`
+	FromFrame int    `json:"from_frame"`
+	ToFrame   int    `json:"to_frame"`
+	Reason    string `json:"reason"`
+}
+
+func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetection, target string,
+	omissions []mosaicOmission) (bool, []string) {
+	if len(detections) == 0 {
+		return false, nil
 	}
-	used := make(map[string]bool, len(matteFiles))
+	byMatte := make(map[string]mosaicDetection, len(detections))
+	for _, detection := range detections {
+		if detection.MatteFile != "" {
+			byMatte[detection.MatteFile] = detection
+		}
+	}
+	used := make(map[string]bool, len(detections))
+	windows := make(map[string]server.MosaicWindow)
+	for _, detection := range detections {
+		file := filepath.ToSlash(filepath.Clean(detection.MatteFile))
+		if file == "." {
+			file = ""
+		}
+		for _, window := range detection.Windows {
+			key := mosaicWindowKey(file, window)
+			windows[key] = window
+		}
+	}
+	var mosaicOps []mosaicLayer
 	for _, raw := range ops {
 		var op struct {
 			Name    string                       `json:"op"`
+			From    json.RawMessage              `json:"from"`
+			To      json.RawMessage              `json:"to"`
 			Effects []map[string]json.RawMessage `json:"effects"`
 		}
 		if json.Unmarshal(raw, &op) != nil || op.Name != "layer.add" {
 			continue
 		}
 		for _, effect := range op.Effects {
+			if _, ok := effect["blur"]; ok {
+				return false, nil
+			}
 			mosaic, ok := effect["mosaic"]
 			if !ok {
 				continue
@@ -645,15 +705,127 @@ func mosaicOpsUseMattes(ops []json.RawMessage, matteFiles map[string]bool) bool 
 				} `json:"mask"`
 			}
 			if json.Unmarshal(mosaic, &value) != nil || value.Mask.Matte.File == "" {
-				continue
+				return false, nil
 			}
 			file := filepath.ToSlash(filepath.Clean(value.Mask.Matte.File))
-			if matteFiles[file] {
-				used[file] = true
+			detection, ok := byMatte[file]
+			if !ok {
+				return false, nil
+			}
+			from, fromOK := planFrame(op.From, detection.Windows)
+			to, toOK := planFrame(op.To, detection.Windows)
+			if !fromOK || !toOK || to <= from {
+				return false, nil
+			}
+			matched := false
+			for _, window := range detection.Windows {
+				if window.Reason == "" && from == window.FromFrame && to == window.ToFrame {
+					matched = true
+				}
+			}
+			if !matched {
+				return false, nil
+			}
+			mosaicOps = append(mosaicOps, mosaicLayer{matte: file, from: from, to: to})
+		}
+	}
+	if len(mosaicOps) == 0 {
+		return false, nil
+	}
+	omitted := make(map[string]bool, len(omissions))
+	var warnings []string
+	for _, omission := range omissions {
+		file := filepath.ToSlash(filepath.Clean(omission.MatteFile))
+		window := server.MosaicWindow{Clip: omission.Clip, FromFrame: omission.FromFrame, ToFrame: omission.ToFrame}
+		key := mosaicWindowKey(file, window)
+		known, ok := windows[key]
+		if !ok || omission.Clip == "" || strings.TrimSpace(omission.Reason) == "" || omitted[key] ||
+			(known.Reason == "" && (omission.FromFrame < 0 || omission.ToFrame <= omission.FromFrame)) {
+			return false, nil
+		}
+		omitted[key] = true
+		warnings = append(warnings, fmt.Sprintf("Mosaic plan omits %s (%s): %s", omission.Clip, file,
+			strings.TrimSpace(omission.Reason)))
+	}
+	for _, detection := range detections {
+		if target != "" && !slices.Contains(detection.Classes, target) {
+			return false, nil
+		}
+		for _, window := range detection.Windows {
+			key := mosaicWindowKey(detection.MatteFile, window)
+			if window.Reason != "" || detection.MatteFile == "" {
+				if !omitted[key] {
+					return false, nil
+				}
+				continue
+			}
+			for _, layer := range mosaicOps {
+				if layer.matte == detection.MatteFile && layer.from == window.FromFrame && layer.to == window.ToFrame {
+					used[mosaicWindowKey(detection.MatteFile, window)] = true
+				}
+			}
+			if !used[key] && !omitted[key] {
+				return false, nil
 			}
 		}
 	}
-	return len(used) == len(matteFiles)
+	for key := range omitted {
+		for _, detection := range detections {
+			for _, window := range detection.Windows {
+				if mosaicWindowKey(detection.MatteFile, window) == key && used[key] {
+					return false, nil
+				}
+			}
+		}
+	}
+	return true, warnings
+}
+
+func mosaicWindowKey(matte string, window server.MosaicWindow) string {
+	return fmt.Sprintf("%s\x00%s\x00%d\x00%d", filepath.ToSlash(filepath.Clean(matte)), window.Clip,
+		window.FromFrame, window.ToFrame)
+}
+
+type mosaicLayer struct {
+	matte string
+	from  int
+	to    int
+}
+
+func planFrame(raw json.RawMessage, windows []server.MosaicWindow) (int, bool) {
+	if len(windows) == 0 {
+		return 0, false
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return 0, false
+	}
+	if strings.HasSuffix(value, "f") {
+		frame, err := strconv.Atoi(strings.TrimSuffix(value, "f"))
+		return frame, err == nil
+	}
+	if strings.HasSuffix(value, "s") {
+		seconds, err := strconv.ParseFloat(strings.TrimSuffix(value, "s"), 64)
+		if err != nil {
+			return 0, false
+		}
+		return int(math.Round(seconds * float64(windows[0].FPS))), true
+	}
+	return 0, false
+}
+
+func mosaicTargetForText(text string) string {
+	text = strings.ToLower(text)
+	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") {
+		return ""
+	}
+	if strings.Contains(text, "person") || strings.Contains(text, "people") || strings.Contains(text, "persons") {
+		return "person"
+	}
+	if strings.Contains(text, "face") {
+		return "face"
+	}
+	return ""
 }
 
 func (c *conv) noMosaicPlanNotice() string {
