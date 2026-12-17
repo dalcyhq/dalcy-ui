@@ -33,6 +33,7 @@ type Project struct {
 	Applied          []string         `json:"applied,omitempty"`
 	AppliedOps       []int            `json:"applied_ops,omitempty"`
 	AppliedSummaries []string         `json:"applied_summaries,omitempty"`
+	AppliedGroups    []int            `json:"applied_groups,omitempty"`
 
 	revision    string // the revision in Check
 	observed    string // checked revision, or file state before a failed check
@@ -134,7 +135,7 @@ func (a *App) project(s *server.Session, out checkedProject, check []byte) Proje
 	files, ops := readProject(a.folder, out.Revision)
 	p.Ops = ops
 	_ = a.inRoot(func(root *os.Root) error {
-		p.Applied, p.AppliedOps, p.AppliedSummaries = appliedAt(root, out.Revision)
+		p.Applied, p.AppliedOps, p.AppliedSummaries, p.AppliedGroups = appliedAt(root, out.Revision)
 		return nil
 	})
 	for _, c := range out.Clips {

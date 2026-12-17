@@ -25,22 +25,42 @@ type appliedHistory struct {
 	AddedOps         []int    `json:"added_ops"`
 	EarlierSummaries []string `json:"earlier_summaries,omitempty"`
 	AddedSummaries   []string `json:"added_summaries,omitempty"`
+	EarlierGroups    []int    `json:"earlier_groups,omitempty"`
+	AddedGroups      []int    `json:"added_groups,omitempty"`
 }
 
 // appliedAt accepts either side of an interrupted project replacement.
-func appliedAt(root *os.Root, revision string) ([]string, []int, []string) {
+func appliedAt(root *os.Root, revision string) ([]string, []int, []string, []int) {
 	b, err := root.ReadFile(appliedFile)
 	var h appliedHistory
 	if err != nil || json.Unmarshal(b, &h) != nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if revision == h.Revision || h.Committed {
-		return append(h.Earlier, h.Added...), append(h.EarlierOps, h.AddedOps...), append(padSummaries(h.EarlierSummaries, len(h.Earlier)), h.AddedSummaries...)
+		groups := append(historyGroups(h.EarlierGroups, len(h.Earlier), 0),
+			historyGroups(h.AddedGroups, len(h.Added), len(h.Earlier))...)
+		return append(h.Earlier, h.Added...), append(h.EarlierOps, h.AddedOps...),
+			append(padSummaries(h.EarlierSummaries, len(h.Earlier)), h.AddedSummaries...), groups
 	}
 	if revision == h.Base {
-		return h.Earlier, h.EarlierOps, h.EarlierSummaries
+		return h.Earlier, h.EarlierOps, h.EarlierSummaries, historyGroups(h.EarlierGroups, len(h.Earlier), 0)
 	}
-	return nil, nil, nil
+	return nil, nil, nil, nil
+}
+
+// historyGroups gives old history entries distinct groups because their apply boundaries were not recorded.
+func historyGroups(groups []int, n, start int) []int {
+	out := make([]int, n)
+	copy(out, groups)
+	next := start
+	for _, group := range out[:min(len(groups), n)] {
+		next = max(next, group+1)
+	}
+	for i := len(groups); i < n; i++ {
+		out[i] = next
+		next++
+	}
+	return out
 }
 
 func padSummaries(s []string, n int) []string {
@@ -51,7 +71,7 @@ func padSummaries(s []string, n int) []string {
 
 func saveApplied(root *os.Root, before, after []byte) error {
 	base, revision := projectRevision(before), projectRevision(after)
-	earlier, earlierOps, earlierSummaries := appliedAt(root, base)
+	earlier, earlierOps, earlierSummaries, earlierGroups := appliedAt(root, base)
 	added, summaries := projectChanges(before, after)
 	var doc struct {
 		Ops []yaml.Node `yaml:"ops"`
@@ -61,8 +81,17 @@ func saveApplied(root *os.Root, before, after []byte) error {
 	for i := range addedOps {
 		addedOps[i] = len(doc.Ops)
 	}
+	group := 0
+	for _, prior := range earlierGroups {
+		group = max(group, prior+1)
+	}
+	addedGroups := make([]int, len(added))
+	for i := range addedGroups {
+		addedGroups[i] = group
+	}
 	h := appliedHistory{Base: base, Revision: revision, Earlier: earlier, EarlierOps: earlierOps, Added: added, AddedOps: addedOps,
-		EarlierSummaries: padSummaries(earlierSummaries, len(earlier)), AddedSummaries: summaries}
+		EarlierSummaries: padSummaries(earlierSummaries, len(earlier)), AddedSummaries: summaries,
+		EarlierGroups: earlierGroups, AddedGroups: addedGroups}
 	return writeApplied(root, h)
 }
 
@@ -430,6 +459,17 @@ func projectFPS(root *yaml.Node) float64 {
 
 func summarizeChange(path string, old, next, oldRoot, root *yaml.Node) string {
 	fps := projectFPS(root)
+	if strings.HasPrefix(path, "media, ") {
+		key := strings.TrimPrefix(path, "media, ")
+		switch {
+		case old == nil && next != nil:
+			return "Added media " + key
+		case old != nil && next == nil:
+			return "Removed media " + key
+		default:
+			return "Changed media " + key
+		}
+	}
 	var track, clip int
 	trackFields, _ := fmt.Sscanf(path, "track %d", &track)
 	if old == nil && next != nil && trackFields == 1 && !strings.Contains(path, ",") {
@@ -483,6 +523,17 @@ func summarizeChange(path string, old, next, oldRoot, root *yaml.Node) string {
 				if value := nodeValue(clips.Content[clip-1], "id"); value != "" {
 					id = value
 				}
+			}
+			if old == nil && next != nil {
+				name := nodeValue(tracks.Content[track-1], "name")
+				summary := "Added clip " + id
+				if media := nodeValue(next, "media"); media != "" {
+					summary += " from media " + media
+				}
+				if name != "" {
+					summary += " on track " + name
+				}
+				return summary
 			}
 		}
 		if next != nil && old != nil {
