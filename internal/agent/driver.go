@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
@@ -827,11 +828,32 @@ func mosaicTargetForText(text string) string {
 	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") {
 		return ""
 	}
-	if strings.Contains(text, "person") || strings.Contains(text, "people") || strings.Contains(text, "persons") {
-		return "person"
+	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	faceRequested := slices.Contains(words, "face") || slices.Contains(words, "faces")
+	personRequested := slices.Contains(words, "person") || slices.Contains(words, "people") || slices.Contains(words, "persons")
+	if faceRequested && personRequested {
+		for i, word := range words {
+			if word == "person" || word == "people" || word == "persons" {
+				j := i + 1
+				if j < len(words) && words[j] == "s" {
+					j++
+				}
+				if j < len(words) && (words[j] == "face" || words[j] == "faces") {
+					return "face"
+				}
+			}
+			if (word == "face" || word == "faces") && i+2 < len(words) && words[i+1] == "of" &&
+				(words[i+2] == "person" || words[i+2] == "people" || words[i+2] == "persons") {
+				return "face"
+			}
+		}
+		return "person" // Whole-person boxes also cover faces when both are requested independently.
 	}
-	if strings.Contains(text, "face") {
+	if faceRequested {
 		return "face"
+	}
+	if personRequested {
+		return "person"
 	}
 	return ""
 }
