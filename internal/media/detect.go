@@ -53,9 +53,9 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	if !ok {
 		return nil, errors.New("object detection is unavailable; configure dalcy-ui with --detect-model model.xml")
 	}
-	args := []string{"--from", fmt.Sprintf("%.6f", from), "--to", fmt.Sprintf("%.6f", to),
-		"--every", fmt.Sprintf("%.6f", every), "--min", fmt.Sprintf("%.6f", minDuration),
-		"--confidence", fmt.Sprintf("%.3f", confidence)}
+	args := []string{"--from", strconv.FormatFloat(from, 'f', -1, 64), "--to", strconv.FormatFloat(to, 'f', -1, 64),
+		"--every", strconv.FormatFloat(every, 'f', -1, 64), "--min", strconv.FormatFloat(minDuration, 'f', -1, 64),
+		"--confidence", strconv.FormatFloat(confidence, 'f', -1, 64)}
 	if classes != "" {
 		args = append(args, "--classes", classes)
 	}
