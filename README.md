@@ -98,6 +98,9 @@ people between samples or during fast movement. The report names uncovered inter
 uncovered. Review the coverage and preview before applying the plan. The plan does not change the project until you
 choose Apply.
 
+The bundled face-detection model is configured as `face:0`. Renaming that label to `person:0` does not turn it into a
+person detector. Whole-person mosaics require a model that detects people.
+
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
 current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@dd19dfbc4cc0bb09c7e9e73e2dd3f5e0a2ceab5b`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
