@@ -258,13 +258,6 @@ func (a *App) copyCachedDraft(ctx context.Context, jobDir string, manifest draft
 		return "", err
 	}
 	defer func() { _ = unix.Close(jobFD) }()
-	digest, err := hashFileContext(ctx, f)
-	if err != nil {
-		return "", err
-	}
-	if digest != manifest.SHA256 {
-		return "", errors.New("cached draft failed its integrity check")
-	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -273,6 +266,12 @@ func (a *App) copyCachedDraft(ctx context.Context, jobDir string, manifest draft
 		if err != nil {
 			_ = unix.Unlinkat(jobFD, "draft.mp4", 0)
 			return "", err
+		}
+		linkedInfo, statErr := linked.Stat()
+		if statErr != nil || !linkedInfo.Mode().IsRegular() || linkedInfo.Size() != manifest.Size {
+			_ = linked.Close()
+			_ = unix.Unlinkat(jobFD, "draft.mp4", 0)
+			return "", errors.New("invalid linked cached draft artifact")
 		}
 		linkedDigest, hashErr := hashFileContext(ctx, linked)
 		_ = linked.Close()
