@@ -137,6 +137,10 @@ const ACTIONS = [
   { name: "new-conversation", run: () => newConversation(dw.confirm) },
   { name: "answer", run: (b) =>
     chatWrite(() => post("/api/chat/answer", { id: b.dataset.id, allow: b.dataset.allow === "true" })) },
+  { name: "prepare-mosaic", run: () => sendChat(
+    "Prepare the pixelated mosaic review plan using the detection mattes already created in this conversation. " +
+      "Use the person detector class, not face boxes, and do not substitute blur. If a clip or interval cannot be " +
+      "aligned safely, name it and leave it out; do not claim complete coverage.", $("drawer-text")) },
   { name: "drop-chip", run: () => { dw.point = null; showDrawerChips(); } },
   { name: "plan-apply", run: (b) => planAction(b) },
   { name: "plan-draft", run: (b) => planAction(b) },

@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,12 +35,9 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use propose_plan with dalcy ops at the active revision when the user wants to preview and apply a plan. " +
 	"Use preview to render the full current project when asked. " +
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
-	"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
-	"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
-	"When the user asks to mosaic faces, use detect_objects with the configured face model class, every=0.5, confidence=0.2 and matte=true. Split longer clips into source-time segments that fit the 300-sample cap. The matte covers padded detection rectangles, not segmented faces; it leaves uncovered intervals black and reports interpolated intervals as uncertain. Lower confidence may add false positives. Track IDs are heuristic. " +
-	"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
-	"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
-	"Never apply a detection-based edit without the user's review."
+	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
+	"A plan request is not a plan card: the user must choose Prepare mosaic plan, then review the resulting card and choose Apply. " +
+	"Once detection starts, do not use direct Edit or Write; use propose_plan for any edit so the user can review it."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
@@ -74,14 +73,15 @@ func (q *Request) respond(allow bool, why string) {
 // messages trimmed off Messages. Lost is set when the saved conversation could not be read or Claude could not resume
 // it; only New conversation goes on from there.
 type State struct {
-	Unavailable map[string]string `json:"unavailable"`
-	Agent       string            `json:"agent"`
-	Rev         int               `json:"rev"`
-	Status      string            `json:"status"`
-	Messages    []Message         `json:"messages"`
-	Requests    []*Request        `json:"requests"`
-	Hidden      int               `json:"hidden"`
-	Lost        bool              `json:"lost,omitempty"`
+	Unavailable     map[string]string `json:"unavailable"`
+	Agent           string            `json:"agent"`
+	Rev             int               `json:"rev"`
+	Status          string            `json:"status"`
+	Messages        []Message         `json:"messages"`
+	Requests        []*Request        `json:"requests"`
+	Hidden          int               `json:"hidden"`
+	Lost            bool              `json:"lost,omitempty"`
+	MosaicNeedsPlan bool              `json:"mosaic_needs_plan,omitempty"`
 }
 
 // run is one Claude process. in carries the lines for its stdin to the one goroutine that writes them, so a Claude
@@ -97,7 +97,18 @@ type run struct {
 	revision        string
 	edited          bool
 	corrections     int
+	planCreated     bool
+	noPlanNoticed   bool
 	codex           *codexRun
+}
+
+type mosaicDetection struct {
+	MatteFile string                `json:"matte_file,omitempty"`
+	Source    string                `json:"source"`
+	Classes   []string              `json:"classes"`
+	From      float64               `json:"from"`
+	To        float64               `json:"to"`
+	Windows   []server.MosaicWindow `json:"windows"`
 }
 
 // conv is one browser session's conversation. Its Claude process starts with the first message and again, resumed,
@@ -106,18 +117,20 @@ type conv struct {
 	app *App
 	s   *server.Session
 
-	mu              sync.Mutex
-	editMu          sync.Mutex
-	st              State
-	run             *run
-	stopping        <-chan struct{} // the previous agent has not exited
-	history         map[string]conversation
-	claudeID        string
-	detectionReview bool
-	ended           bool
-	sent            [2]int64 // the page token and number of the last message taken
-	saveFailed      bool     // the notice that saving failed was shown
-	noSave          bool     // the state directory failed the mount check at start: this run neither loads nor saves
+	mu               sync.Mutex
+	editMu           sync.Mutex
+	st               State
+	run              *run
+	stopping         <-chan struct{} // the previous agent has not exited
+	history          map[string]conversation
+	claudeID         string
+	detectionReview  bool
+	mosaicTarget     string
+	mosaicDetections []mosaicDetection
+	ended            bool
+	sent             [2]int64 // the page token and number of the last message taken
+	saveFailed       bool     // the notice that saving failed was shown
+	noSave           bool     // the state directory failed the mount check at start: this run neither loads nor saves
 }
 
 func (c *conv) publish() {
@@ -195,6 +208,10 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
+	r.planCreated, r.noPlanNoticed = false, false
+	if target := mosaicTargetForText(text); target != "" {
+		c.mosaicTarget = target
+	}
 	if r.editDir != "" {
 		path := filepath.Join(r.editDir, sandbox.ProjectFile)
 		if revision == "" {
@@ -292,15 +309,43 @@ func (c *conv) prompt(edit bool) string {
 		"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 		"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
 		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
-		"When the user asks to mosaic faces, use detect_objects with the configured face model class, every=0.5, confidence=0.2 and matte=true. Split longer clips into source-time segments that fit the 300-sample cap. The matte covers padded detection rectangles, not segmented faces; it leaves uncovered intervals black and reports interpolated intervals as uncertain. Lower confidence may add false positives. Track IDs are heuristic. " +
-		"Only propose a mosaic layer when the selected clip fills the frame and plays at normal speed over the exact analyzed range; explain any uncovered intervals and preview the plan. " +
+		"When the user requests detection or a mosaic, use the matching configured model class. A person model is required for whole-person coverage; a face model only detects faces. Split longer clips into source-time segments that fit the detector's sample cap and explain uncovered intervals. " +
 		"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
 		"Never apply a detection-based edit without the user's review."
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
 	}
+	text += "\n\nDetector and privacy edits:\n"
+	if !c.app.cfg.DetectorConfigured {
+		text += "No local object detector is configured. If the user requests automatic detection or masking, say so and do not claim that you checked footage. "
+	} else {
+		classes := c.app.cfg.DetectorClasses
+		if classes == "" {
+			classes = "person:0"
+		}
+		text += fmt.Sprintf("The configured detector models and classes are %q. Use a person model for requests about people, and a face model only for requests about faces. The detector tool selects the model by requested class. never treat face boxes as whole-person coverage. If the requested class is not configured, do not run a different class as a substitute; explain that a matching detector is required. ", classes)
+		text += "For a mosaic request, detect the requested class with source-relative times, every=0.5, confidence=0.2 and matte=true. Split ranges to stay within the 300-sample limit. A matte is padded detection boxes, not segmentation; sampled gaps, missed detections, fast movement and objects outside the detector's view can remain uncovered. Track IDs are heuristic. Do not promise complete anonymization. "
+	}
+	if supportsMosaic(c.app.cfg.Guide) && c.app.cfg.DetectorConfigured {
+		text += "The installed dalcy guide supports the mosaic effect. For each eligible clip, use its detector matte as " +
+			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: 24}`; never substitute blur. Read the project " +
+			"and selection. The detector result includes timeline_windows. Match every layer's from/to exactly to those " +
+			"program-frame ranges. Never reuse a matte on another source or time range. For an uncovered or unsupported " +
+			"window. Include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
+			"to_frame and reason. " +
+			"Do not omit a supported window silently. Do not require one selected clip to fill the frame. After detection, " +
+			"call propose_plan so dalcy-ui presents a Prepare mosaic plan action; do not edit the project file directly. " +
+			"The approved request creates a review card; only the user's Apply changes the project. If you cannot build " +
+			"the plan, state that no plan was created and no change was made. "
+	} else if supportsMosaic(c.app.cfg.Guide) {
+		text += "The installed dalcy guide supports the mosaic effect, but no local detector is configured. If the user asks for automatic mosaic masking, explain that no analysis or edit can be prepared until a detector is configured. Never substitute blur or claim a mosaic was applied. "
+	} else {
+		text += "The installed dalcy guide does not support a mosaic effect. If the user requests pixelation, do not substitute blur or claim a mosaic was applied. Explain that no change was made and that dalcy must be updated before this edit can be prepared. "
+	}
 	return text + "\n\nDalcy project guide:\n" + c.app.cfg.Guide
 }
+
+func supportsMosaic(guide string) bool { return strings.Contains(guide, "- `mosaic`:") }
 
 func (c *conv) launch(args []string, state string, codex *codexRun) error {
 	cfg := c.app.profile(c.st.Agent)
@@ -464,7 +509,12 @@ func (c *conv) handle(r *run, m *line) {
 		}
 		c.st.Status = "ready"
 		if m.IsError {
-			c.notice("Claude's turn failed: " + m.Result)
+			c.notice(c.st.Agent + "'s turn failed: " + m.Result)
+		}
+		if len(c.mosaicDetections) > 0 && !r.planCreated && !r.noPlanNoticed {
+			c.notice(c.noMosaicPlanNotice())
+			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
+			r.noPlanNoticed = true
 		}
 		c.save()
 	case "control_request":
@@ -495,7 +545,15 @@ func (c *conv) finishEdit(r *run) bool {
 		return true
 	}
 	if c.detectionReview {
-		c.notice("dalcy-ui did not publish a direct edit after object detection. Use a plan card and review it before applying.")
+		if r.planCreated {
+			c.notice("No direct edit was published after object detection. A review plan is available; inspect its preview before applying it.")
+		} else if len(c.mosaicDetections) > 0 {
+			c.notice(c.noMosaicPlanNotice())
+			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
+		} else {
+			c.notice("No direct edit was published after object detection. No review plan exists yet. Ask the agent to prepare one, then review its preview before applying it.")
+		}
+		r.noPlanNoticed = true
 		c.editMu.Unlock()
 		return false
 	}
@@ -533,6 +591,256 @@ func (c *conv) requirePlanReview() {
 	}
 	c.detectionReview = true
 	c.save()
+}
+
+func (c *conv) markMatteRequested(r *run, detection mosaicDetection) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r != nil && c.run == r && c.st.Status == "working" && c.mosaicTarget != "" {
+		detection.MatteFile = filepath.ToSlash(filepath.Clean(detection.MatteFile))
+		detection.Source = filepath.ToSlash(filepath.Clean(detection.Source))
+		c.mosaicDetections = append(c.mosaicDetections, detection)
+	}
+}
+
+func (c *conv) mosaicPlanRequired(r *run) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return r != nil && c.run == r && (c.mosaicTarget != "" || len(c.mosaicDetections) > 0)
+}
+
+func (c *conv) requestedMosaicTarget() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mosaicTarget
+}
+
+func (c *conv) mosaicPlanValidation(r *run, ops []json.RawMessage, omissions []mosaicOmission) (bool, []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r == nil || c.run != r || c.mosaicTarget == "" || len(c.mosaicDetections) == 0 {
+		return false, nil
+	}
+	return mosaicOpsCoverDetections(ops, c.mosaicDetections, c.mosaicTarget, omissions)
+}
+
+func (c *conv) markPlanCreated(r *run, warnings []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r != nil && c.run == r && c.st.Status == "working" {
+		mosaicRequest := c.mosaicTarget != "" || len(c.mosaicDetections) > 0
+		r.planCreated = true
+		c.st.MosaicNeedsPlan = false
+		c.mosaicDetections = nil
+		c.mosaicTarget = ""
+		for _, warning := range warnings {
+			c.notice(warning)
+		}
+		if mosaicRequest {
+			c.notice("This plan uses sampled detector boxes, not full person silhouettes. People can be missed between samples or by the model, and boxes can cover background. Review every clip in the plan preview before applying it.")
+		}
+	}
+}
+
+type mosaicOmission struct {
+	MatteFile string `json:"matte_file"`
+	Source    string `json:"source"`
+	Clip      string `json:"clip"`
+	FromFrame int    `json:"from_frame"`
+	ToFrame   int    `json:"to_frame"`
+	Reason    string `json:"reason"`
+}
+
+func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetection, target string,
+	omissions []mosaicOmission) (bool, []string) {
+	if len(detections) == 0 {
+		return false, nil
+	}
+	byMatte := make(map[string]mosaicDetection, len(detections))
+	for _, detection := range detections {
+		detection.MatteFile = filepath.ToSlash(filepath.Clean(detection.MatteFile))
+		detection.Source = filepath.ToSlash(filepath.Clean(detection.Source))
+		if detection.MatteFile != "" && detection.MatteFile != "." && detection.Source != "" && detection.Source != "." {
+			byMatte[detection.MatteFile] = detection
+		}
+	}
+	used := make(map[string]bool, len(detections))
+	windows := make(map[string]server.MosaicWindow)
+	for _, detection := range detections {
+		file := filepath.ToSlash(filepath.Clean(detection.MatteFile))
+		if file == "." {
+			file = ""
+		}
+		for _, window := range detection.Windows {
+			if window.Source != detection.Source {
+				return false, nil
+			}
+			key := mosaicWindowKey(file, window)
+			windows[key] = window
+		}
+	}
+	var mosaicOps []mosaicLayer
+	for _, raw := range ops {
+		var op struct {
+			Name    string                       `json:"op"`
+			From    json.RawMessage              `json:"from"`
+			To      json.RawMessage              `json:"to"`
+			Effects []map[string]json.RawMessage `json:"effects"`
+		}
+		if json.Unmarshal(raw, &op) != nil || op.Name != "layer.add" {
+			continue
+		}
+		for _, effect := range op.Effects {
+			if _, ok := effect["blur"]; ok {
+				return false, nil
+			}
+			mosaic, ok := effect["mosaic"]
+			if !ok {
+				continue
+			}
+			var value struct {
+				Mask struct {
+					Matte struct {
+						File string `json:"file"`
+					} `json:"matte"`
+				} `json:"mask"`
+			}
+			if json.Unmarshal(mosaic, &value) != nil || value.Mask.Matte.File == "" {
+				return false, nil
+			}
+			file := filepath.ToSlash(filepath.Clean(value.Mask.Matte.File))
+			detection, ok := byMatte[file]
+			if !ok {
+				return false, nil
+			}
+			from, fromOK := planFrame(op.From, detection.Windows)
+			to, toOK := planFrame(op.To, detection.Windows)
+			if !fromOK || !toOK || to <= from {
+				return false, nil
+			}
+			var matchedWindow server.MosaicWindow
+			for _, window := range detection.Windows {
+				if window.Reason == "" && window.Source == detection.Source && from == window.FromFrame && to == window.ToFrame {
+					matchedWindow = window
+				}
+			}
+			if matchedWindow.Clip == "" {
+				return false, nil
+			}
+			mosaicOps = append(mosaicOps, mosaicLayer{matte: file, source: detection.Source, clip: matchedWindow.Clip,
+				from: from, to: to})
+		}
+	}
+	if len(mosaicOps) == 0 {
+		return false, nil
+	}
+	omitted := make(map[string]bool, len(omissions))
+	var warnings []string
+	for _, omission := range omissions {
+		file := filepath.ToSlash(filepath.Clean(omission.MatteFile))
+		source := filepath.ToSlash(filepath.Clean(omission.Source))
+		window := server.MosaicWindow{Clip: omission.Clip, Source: source, FromFrame: omission.FromFrame,
+			ToFrame: omission.ToFrame}
+		key := mosaicWindowKey(file, window)
+		known, ok := windows[key]
+		if !ok || source == "" || source == "." || omission.Clip == "" || strings.TrimSpace(omission.Reason) == "" || omitted[key] ||
+			(known.Reason == "" && (omission.FromFrame < 0 || omission.ToFrame <= omission.FromFrame)) {
+			return false, nil
+		}
+		omitted[key] = true
+		warnings = append(warnings, fmt.Sprintf("Mosaic plan omits %s from %s (%s): %s", omission.Clip, source, file,
+			strings.TrimSpace(omission.Reason)))
+	}
+	for _, detection := range detections {
+		if detection.Source == "" || detection.Source == "." || target != "" && !slices.Contains(detection.Classes, target) {
+			return false, nil
+		}
+		for _, window := range detection.Windows {
+			key := mosaicWindowKey(detection.MatteFile, window)
+			if window.Reason != "" || detection.MatteFile == "" {
+				if !omitted[key] {
+					return false, nil
+				}
+				continue
+			}
+			for _, layer := range mosaicOps {
+				if layer.matte == detection.MatteFile && layer.source == detection.Source && layer.clip == window.Clip &&
+					layer.from == window.FromFrame && layer.to == window.ToFrame {
+					used[key] = true
+				}
+			}
+			if !used[key] && !omitted[key] {
+				return false, nil
+			}
+		}
+	}
+	for key := range omitted {
+		for _, detection := range detections {
+			for _, window := range detection.Windows {
+				if mosaicWindowKey(detection.MatteFile, window) == key && used[key] {
+					return false, nil
+				}
+			}
+		}
+	}
+	return true, warnings
+}
+
+func mosaicWindowKey(matte string, window server.MosaicWindow) string {
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", filepath.ToSlash(filepath.Clean(matte)),
+		filepath.ToSlash(filepath.Clean(window.Source)), window.Clip,
+		window.FromFrame, window.ToFrame)
+}
+
+type mosaicLayer struct {
+	matte  string
+	source string
+	clip   string
+	from   int
+	to     int
+}
+
+func planFrame(raw json.RawMessage, windows []server.MosaicWindow) (int, bool) {
+	if len(windows) == 0 {
+		return 0, false
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return 0, false
+	}
+	if strings.HasSuffix(value, "f") {
+		frame, err := strconv.Atoi(strings.TrimSuffix(value, "f"))
+		return frame, err == nil
+	}
+	if strings.HasSuffix(value, "s") {
+		seconds, err := strconv.ParseFloat(strings.TrimSuffix(value, "s"), 64)
+		if err != nil {
+			return 0, false
+		}
+		return int(math.Round(seconds * float64(windows[0].FPS))), true
+	}
+	return 0, false
+}
+
+func mosaicTargetForText(text string) string {
+	text = strings.ToLower(text)
+	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") {
+		return ""
+	}
+	if strings.Contains(text, "person") || strings.Contains(text, "people") || strings.Contains(text, "persons") {
+		return "person"
+	}
+	if strings.Contains(text, "face") {
+		return "face"
+	}
+	return ""
+}
+
+func (c *conv) noMosaicPlanNotice() string {
+	if !supportsMosaic(c.app.cfg.Guide) {
+		return "No mosaic plan was prepared and no project change was made. The installed Dalcy guide lacks the mosaic effect; update Dalcy before preparing this edit."
+	}
+	return "No mosaic plan was prepared, so no project change was made. You can ask the agent to prepare one, then review its preview before applying it."
 }
 
 // beginDetectionReview waits for any direct publish already in progress, then latches review before detection starts.

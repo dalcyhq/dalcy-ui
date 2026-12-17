@@ -29,12 +29,15 @@ const cutLine = "[The start of this message is kept by Claude but not shown here
 
 // saved is the file that keeps the conversation for a later dalcy-ui on the same folder.
 type saved struct {
-	ClaudeID        string    `json:"claude_id,omitempty"`
-	CodexID         string    `json:"codex_id,omitempty"`
-	Time            string    `json:"time"`
-	Hidden          int       `json:"hidden"`
-	Messages        []Message `json:"messages"`
-	DetectionReview bool      `json:"detection_review,omitempty"`
+	ClaudeID         string            `json:"claude_id,omitempty"`
+	CodexID          string            `json:"codex_id,omitempty"`
+	Time             string            `json:"time"`
+	Hidden           int               `json:"hidden"`
+	Messages         []Message         `json:"messages"`
+	DetectionReview  bool              `json:"detection_review,omitempty"`
+	MosaicTarget     string            `json:"mosaic_target,omitempty"`
+	MosaicDetections []mosaicDetection `json:"mosaic_detections,omitempty"`
+	MosaicNeedsPlan  bool              `json:"mosaic_needs_plan,omitempty"`
 }
 
 // claudeIDs are the session IDs dalcy-ui passes to --resume: never empty and never an option.
@@ -122,6 +125,8 @@ func (c *conv) load() {
 		return
 	}
 	c.claudeID, c.st.Hidden, c.st.Messages, c.detectionReview = id, sv.Hidden, sv.Messages, sv.DetectionReview
+	c.mosaicTarget, c.mosaicDetections = sv.MosaicTarget, sv.MosaicDetections
+	c.st.MosaicNeedsPlan = sv.MosaicNeedsPlan
 	if c.st.Messages == nil {
 		c.st.Messages = []Message{}
 	}
@@ -174,6 +179,8 @@ func (c *conv) clear(w http.ResponseWriter, agent string, confirmed bool) (int, 
 	c.st = c.newState(c.st.Agent)
 	c.claudeID = ""
 	c.detectionReview = false
+	c.mosaicTarget = ""
+	c.mosaicDetections = nil
 	c.notice("New conversation: " + c.st.Agent + " starts without the earlier messages.")
 	c.publish()
 	return http.StatusNoContent, ""
@@ -205,7 +212,8 @@ func (c *conv) save() {
 	}
 	c.trim()
 	sv := saved{Time: time.Now().Format("2006-01-02 15:04"), Hidden: c.st.Hidden,
-		Messages: c.st.Messages, DetectionReview: c.detectionReview}
+		Messages: c.st.Messages, DetectionReview: c.detectionReview, MosaicTarget: c.mosaicTarget,
+		MosaicDetections: c.mosaicDetections, MosaicNeedsPlan: c.st.MosaicNeedsPlan}
 	if c.st.Agent == "Codex" {
 		sv.CodexID = c.claudeID
 	} else {

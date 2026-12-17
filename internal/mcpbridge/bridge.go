@@ -17,22 +17,28 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`"inputSchema":{"type":"object","required":["revision"],"properties":{"revision":{"type":"string"}}}},` +
 	`{"name": "get_selection", "description": "Return what the user has selected in the ` +
 	`dalcy-ui timeline.", "inputSchema": {"type": "object", "properties": {}}}, {"name": "propose_plan", ` +
-	`"description": "Propose any dalcy ops at the selection's revision; see the dalcy project guide for ops and ` +
-	`effects. Times like 84f or 3.5s are program times at each step. dalcy-ui runs dalcy edit plan and shows the plan as a card; only the user ` +
-	`applies it.", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
-	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}}}}, ` +
+	`"description": "Ask the user to prepare a review plan with dalcy ops at the selection's revision; see the dalcy project guide for ops and ` +
+	`effects. Times like 84f or 3.5s are program times at each step. After the user approves, dalcy-ui checks the edits and creates a review card. ` +
+	`Only the user can Apply that card to change the project. For a detector mosaic, include one omission for each ` +
+	`analyzed clip/range you cannot safely cover; use its matte_file and exact clip path, with a clear reason. ` +
+	`", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
+	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}, ` +
+	`"omissions":{"type":"array","items":{"type":"object","required":["matte_file","clip","reason"],` +
+	`"properties":{"matte_file":{"type":"string"},"source":{"type":"string"},"clip":{"type":"string"},"from_frame":{"type":"integer"},` +
+	`"to_frame":{"type":"integer"},"reason":{"type":"string"}}}}}}}, ` +
 	`{"name":"tighten", "description":"Find filler words and long silences in one clip and propose cuts for review. ` +
 	`Use the clip ID and project revision from get_selection. Tell the user if the result says silence-only.", ` +
 	`"inputSchema":{"type":"object", "required":["revision","clip","language"], "properties":{` +
 	`"revision":{"type":"string"},"clip":{"type":"string"},"language":{"type":"string"}}}},` +
 	`{"name":"detect_objects","description":"Analyze a project-relative video file at source-relative times for selected object classes using the configured local detector. ` +
 	`Set classes as name:id pairs for the model, such as person:0,car:2. Returns sampled detections, heuristic track IDs, candidate ranges with no selected-class detections and visible coverage warnings. ` +
-	`Set matte=true to also write a padded rectangle matte for mosaic masking; it does not segment faces and leaves missing or long-gap frames uncovered. ` +
+	`Set matte=true to write a padded rectangle matte for mosaic masking; it does not segment objects and leaves missing or long-gap frames uncovered. ` +
+	`For a pixelated mosaic, use Dalcy's mosaic effect with this matte; do not substitute blur. ` +
 	`Use candidate ranges as suggestions, then use propose_plan to show an edit for user review. Only the user applies it.",` +
 	`"inputSchema":{"type":"object","required":["revision","file","from","to"],"properties":{"revision":{"type":"string"},` +
 	`"file":{"type":"string","description":"Media path relative to the opened project folder"},"classes":{"type":"string","description":"Comma-separated model labels and class IDs, for example person:0,car:2"},` +
-	`"from":{"type":"number","description":"Source time in seconds"},"to":{"type":"number","description":"Source time in seconds"},"every":{"type":"number","minimum":0.2,"maximum":60,"default":2,"description":"Sample spacing in seconds; use 0.5 for face mosaics when broader coverage is needed"},` +
-	`"confidence":{"type":"number","minimum":0,"maximum":1,"default":0.4,"description":"Minimum detector confidence; lower values can find more faces but may add false positives"},` +
+	`"from":{"type":"number","description":"Source time in seconds"},"to":{"type":"number","description":"Source time in seconds"},"every":{"type":"number","minimum":0.2,"maximum":60,"default":2,"description":"Sample spacing in seconds; use 0.5 when broader object coverage is needed"},` +
+	`"confidence":{"type":"number","minimum":0,"maximum":1,"default":0.4,"description":"Minimum detector confidence; lower values can find more objects but may add false positives"},` +
 	`"min":{"type":"number","description":"Minimum candidate span in seconds; default 10"},"matte":{"type":"boolean","description":"Also write an analysis-only moving box matte for review"},` +
 	`"matte_padding":{"type":"number","description":"Box expansion fraction from 0 to 1; default 0.25"}}}}]`)
 

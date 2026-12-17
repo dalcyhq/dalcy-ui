@@ -1,11 +1,14 @@
 package media
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -137,6 +140,244 @@ func (a *App) project(s *server.Session, out checkedProject, check []byte) Proje
 		p.Media[c.Media] = src
 	}
 	return p
+}
+
+// MosaicWindows maps a detected source-time range to each active clip occurrence in the loaded project. It keeps
+// retimed clips unsupported until their matte playback can be proven frame-aligned.
+func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to float64) []server.MosaicWindow {
+	a.mu.Lock()
+	p := a.projects[s]
+	a.mu.Unlock()
+	if p.State != "ready" || p.revision != revision {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project revision changed before the detector range could be aligned"}}
+	}
+	var checked struct {
+		FPS    int `json:"fps"`
+		Width  int `json:"width"`
+		Height int `json:"height"`
+		Clips  []struct {
+			Path  string `json:"path"`
+			Kind  string `json:"kind"`
+			Media string `json:"media"`
+			In    int    `json:"in_frame"`
+			Out   int    `json:"out_frame"`
+			Start int    `json:"start_frame"`
+			End   int    `json:"end_frame"`
+			Speed string `json:"speed"`
+		} `json:"clips"`
+	}
+	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 || checked.Width <= 0 || checked.Height <= 0 {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current project does not expose frame-accurate clip timing"}}
+	}
+	file = filepath.ToSlash(filepath.Clean(file))
+	if hasTimelineCut(p.Ops) {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "earlier cuts move clip frames; this matte cannot be aligned safely"}}
+	}
+	var windows []server.MosaicWindow
+	for _, clip := range checked.Clips {
+		if clip.Media == "" || clip.Kind != "video" || filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
+			continue
+		}
+		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS}
+		sourceFile := p.Media[clip.Media].File
+		sourceAspect, probeErr := a.videoDisplayAspect(s.Context(), sourceFile)
+		if probeErr != "" {
+			window.Reason = "the source dimensions could not be checked against the timeline"
+			windows = append(windows, window)
+			continue
+		}
+		timelineAspect := float64(checked.Width) / float64(checked.Height)
+		if math.Abs(sourceAspect/timelineAspect-1) > 1e-9 {
+			window.Reason = "the source and timeline have different aspect ratios, so the matte would not follow Dalcy's fitted picture"
+			windows = append(windows, window)
+			continue
+		}
+		if reason := a.clipSpatialReason(clip.Path); reason != "" {
+			window.Reason = reason
+			windows = append(windows, window)
+			continue
+		}
+		if clip.Speed != "" && clip.Speed != "1/1" {
+			window.Reason = "the clip is retimed, so the detector matte cannot be aligned safely"
+			windows = append(windows, window)
+			continue
+		}
+		clipFrom, clipTo := float64(clip.In)/float64(checked.FPS), float64(clip.Out)/float64(checked.FPS)
+		requestedFromFrame := math.Round(from * float64(checked.FPS))
+		if math.Abs(from*float64(checked.FPS)-requestedFromFrame) > 1e-6 || float64(clip.In) > requestedFromFrame {
+			window.Reason = "the clip starts after the matte's first frame, so the mask would be shifted in time"
+			windows = append(windows, window)
+			continue
+		}
+		mappedFrom, mappedTo := math.Max(from, clipFrom), math.Min(to, clipTo)
+		if to <= from || mappedTo <= mappedFrom {
+			window.Reason = "the detected range does not cover this clip occurrence"
+			windows = append(windows, window)
+			continue
+		}
+		window.FromFrame = clip.Start + int(math.Round((mappedFrom-clipFrom)*float64(checked.FPS)))
+		window.ToFrame = clip.Start + int(math.Ceil((mappedTo-clipFrom)*float64(checked.FPS)-1e-9))
+		if window.FromFrame < clip.Start || window.ToFrame > clip.End || window.ToFrame <= window.FromFrame {
+			window.FromFrame, window.ToFrame = 0, 0
+			window.Reason = "the detected range falls outside the active clip frames"
+		}
+		if window.Reason == "" && overlapsOtherVideo(checked.Clips, clip.Path, window.FromFrame, window.ToFrame) {
+			window.FromFrame, window.ToFrame = 0, 0
+			window.Reason = "another video clip overlaps this time range, so source coordinates are ambiguous"
+		}
+		windows = append(windows, window)
+	}
+	if len(windows) == 0 {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the detected source is not used by an active video clip in this project"}}
+	}
+	return windows
+}
+
+func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, string) {
+	if file == "" {
+		return 0, "source file is missing"
+	}
+	probe, err := a.probe(ctx, file)
+	if err != "" {
+		return 0, err
+	}
+	var out struct {
+		Video *struct {
+			Width    int    `json:"width"`
+			Height   int    `json:"height"`
+			Rotation int    `json:"rotation"`
+			SAR      string `json:"sample_aspect_ratio"`
+		} `json:"video"`
+	}
+	if json.Unmarshal(probe, &out) != nil || out.Video == nil || out.Video.Width <= 0 || out.Video.Height <= 0 {
+		return 0, "source dimensions are missing"
+	}
+	rotation := out.Video.Rotation % 360
+	if rotation < 0 {
+		rotation += 360
+	}
+	if rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270 {
+		return 0, "source rotation is not a right angle"
+	}
+	sarWidth, sarHeight := 1, 1
+	if sar := strings.TrimSpace(out.Video.SAR); sar != "" && sar != "N/A" {
+		parts := strings.Split(sar, ":")
+		if len(parts) != 2 {
+			return 0, "source pixel aspect ratio is invalid"
+		}
+		var parseErr error
+		sarWidth, parseErr = strconv.Atoi(parts[0])
+		if parseErr != nil || sarWidth <= 0 {
+			return 0, "source pixel aspect ratio is invalid"
+		}
+		sarHeight, parseErr = strconv.Atoi(parts[1])
+		if parseErr != nil || sarHeight <= 0 {
+			return 0, "source pixel aspect ratio is invalid"
+		}
+	}
+	aspect := float64(out.Video.Width) / float64(out.Video.Height)
+	pixelAspect := float64(sarWidth) / float64(sarHeight)
+	// probe --json has already swapped width and height for quarter-turns. The stored pixel aspect ratio still runs
+	// along the unrotated axes, so its contribution is inverted for the displayed picture.
+	if rotation == 90 || rotation == 270 {
+		aspect /= pixelAspect
+	} else {
+		aspect *= pixelAspect
+	}
+	return aspect, ""
+}
+
+func hasTimelineCut(ops []map[string]any) bool {
+	for _, op := range ops {
+		if op["op"] == "range.cut" {
+			return true
+		}
+		if op["op"] == "layer.add" {
+			if _, ok := op["rect"]; ok {
+				return true
+			}
+			if hasSpatialKey(op["effects"]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasSpatialKey(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for key, nested := range value {
+			if key == "transform" || key == "crop" || hasSpatialKey(nested) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if hasSpatialKey(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func overlapsOtherVideo(clips []struct {
+	Path  string `json:"path"`
+	Kind  string `json:"kind"`
+	Media string `json:"media"`
+	In    int    `json:"in_frame"`
+	Out   int    `json:"out_frame"`
+	Start int    `json:"start_frame"`
+	End   int    `json:"end_frame"`
+	Speed string `json:"speed"`
+}, target string, from, to int) bool {
+	for _, clip := range clips {
+		if clip.Path != target && clip.Kind == "video" && clip.Start < to && from < clip.End {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) clipSpatialReason(path string) string {
+	root, err := os.OpenRoot(a.folder)
+	if err != nil {
+		return "the clip's spatial effects could not be checked"
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile(projectFile)
+	if err != nil {
+		return "the clip's spatial effects could not be checked"
+	}
+	var doc struct {
+		Tracks []struct {
+			Clips []struct {
+				Effects []map[string]any `yaml:"effects"`
+			} `yaml:"clips"`
+		} `yaml:"tracks"`
+	}
+	if yaml.Unmarshal(data, &doc) != nil {
+		return "the clip's spatial effects could not be checked"
+	}
+	trackText, rest, ok := strings.Cut(strings.TrimPrefix(path, "tracks["), "].clips[")
+	indexText, suffixOK := strings.CutSuffix(rest, "]")
+	track, trackErr := strconv.Atoi(trackText)
+	index, indexErr := strconv.Atoi(indexText)
+	if !strings.HasPrefix(path, "tracks[") || !ok || !suffixOK || trackErr != nil || indexErr != nil || track < 0 ||
+		track >= len(doc.Tracks) ||
+		index < 0 || index >= len(doc.Tracks[track].Clips) {
+		return "the clip's spatial effects could not be checked"
+	}
+	for _, effect := range doc.Tracks[track].Clips[index].Effects {
+		for name := range effect {
+			switch strings.ToLower(name) {
+			case "transform", "crop":
+				return "the clip is cropped or transformed, so source-space detector boxes cannot be aligned safely"
+			}
+		}
+	}
+	return ""
 }
 
 // readProject reads the project file for display: the media map (a file name per key), and the ops when the file's

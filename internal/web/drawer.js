@@ -17,9 +17,16 @@ function showBusy() {
   row.hidden = !working;
   if (!working) return;
   const now = Date.now(), agent = dw.st?.agent || "Claude";
-  let text = agent + " is working… " + busyTime(now - busy.since);
+  const lastUser = dw.st?.messages.map((m) => m.role).lastIndexOf("user") ?? -1;
+  const latestTool = dw.st?.messages.slice(lastUser + 1).reverse().find((m) => m.role === "tool");
+  let text = (latestTool ? agent + " is working: " + toolStep(latestTool.text) : agent + " is working…") +
+    " " + busyTime(now - busy.since);
   if (!busy.connected) text = "Connection lost. Reconnecting; use Restart " + agent + " if needed.";
-  else if (now - busy.output >= 15000) text = "Still working, no output for " + busyTime(now - busy.output);
+  else if (now - busy.output >= 15000) {
+    const activity = latestTool ? agent + " is working: " + toolStep(latestTool.text).replace(/…$/, "") :
+      "Still " + agent + " is working";
+    text = activity + " " + busyTime(now - busy.since);
+  }
   row.textContent = text;
 }
 
@@ -57,13 +64,16 @@ function tag(name, cls, text) {
 
 function toolStep(text) {
   const name = text.split(/\s/)[0];
+  if (/^dalcy check/.test(text)) return "Checking the project…";
+  if (/^dalcy probe/.test(text)) return "Reading clip details…";
   if (/(^|__)preview$/.test(name)) return "Rendering preview…";
-  if (/propose_plan/.test(name)) return "Preparing a preview…";
+  if (/propose_plan/.test(name)) return "Waiting for your choice to prepare a plan preview…";
   if (/tighten/.test(name)) return "Finding pauses…";
-  if (/get_selection/.test(name)) return "Checking the selection…";
+  if (/get_selection/.test(name)) return "Checking the selected clips…";
+  if (/detect_objects/.test(name)) return "Analyzing video frames for the requested objects…";
   if (/^(Edit|Write)$/.test(name)) return "Editing the project…";
   if (/^(Read|Glob|Grep)$/.test(name)) return "Reading the project…";
-  return "Using " + name + "…";
+  return "Working on your request…";
 }
 
 function selected() {
@@ -117,20 +127,22 @@ function showChat(st) {
     stoppedNotice.text + " Send a message to start it again." :
     (chatStatus[st.lost ? "lost" : st.status] || st.status).replace("Claude", agent);
   $("drawer-hidden").textContent = st.hidden ? st.hidden + " older messages are kept by " + agent + " but not shown here." : "";
-  $("drawer-log").replaceChildren(...st.messages.filter((m) => m !== stoppedNotice || st.lost).map((m) => {
+  $("drawer-log").replaceChildren(...st.messages.filter((m) => m.role !== "tool" && (m !== stoppedNotice || st.lost)).map((m) => {
     const li = tag("li", "msg " + m.role + (m.partial ? " partial" : ""));
     if (m.chips) li.append(tag("span", "turn-chips", m.chips.join(" · ")));
-    li.append(m.role === "tool" ? toolStep(m.text) : m.text);
+    li.append(m.text);
     return li;
   }));
   dw.cards = [];
   $("drawer-requests").replaceChildren(...st.requests.map((q) => {
     const li = tag("li", "card why-scope " + q.state);
-    li.append(tag("h2", "", agent + " proposes a plan"), tag("pre", "", JSON.stringify(q.input, null, 2)),
-      tag("p", "why note-line"));
+    const plan = /propose_plan/.test(q.tool);
+    li.append(tag("h2", "", plan ? "Prepare a review plan" : agent + " proposes a plan"),
+      tag("pre", "", JSON.stringify(q.input, null, 2)), tag("p", "why note-line",
+        plan ? "This checks the proposed edit and creates a review card. It does not change your project." : ""));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
-      const b = tag("button", "", allow ? "Prepare preview" : "Decline");
+      const b = tag("button", "", allow ? (plan ? "Create review plan" : "Prepare preview") : "Decline");
       b.type = "button";
       Object.assign(b.dataset, { action: "answer", id: q.id, allow: String(allow) });
       dw.cards.push(b);
@@ -138,6 +150,17 @@ function showChat(st) {
     }
     return li;
   }));
+  if (st.mosaic_needs_plan && st.status === "ready") {
+    const li = tag("li", "card why-scope pending");
+    li.append(tag("h2", "", "Prepare the mosaic review plan"),
+      tag("p", "why note-line", "Detection finished, but no plan exists and the project is unchanged."));
+    const button = tag("button", "", "Prepare mosaic plan");
+    button.type = "button";
+    button.dataset.action = "prepare-mosaic";
+    li.append(button);
+    $("drawer-requests").append(li);
+    dw.cards.push(button);
+  }
   controls(); // first: it fills the drawer's reason lines, which the scroll must include
   for (const e of follow) e.scrollTop = 1e9;
 }
