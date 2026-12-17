@@ -277,6 +277,8 @@ func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, str
 	}
 	aspect := float64(out.Video.Width) / float64(out.Video.Height)
 	pixelAspect := float64(sarWidth) / float64(sarHeight)
+	// probe --json has already swapped width and height for quarter-turns. The stored pixel aspect ratio still runs
+	// along the unrotated axes, so its contribution is inverted for the displayed picture.
 	if rotation == 90 || rotation == 270 {
 		aspect /= pixelAspect
 	} else {
