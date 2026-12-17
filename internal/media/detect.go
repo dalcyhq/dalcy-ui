@@ -2,6 +2,8 @@ package media
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +28,8 @@ type detectorRunner interface {
 
 // DetectObjects samples a local media file and reports stretches where the configured classes were not detected.
 // It never makes or applies an edit plan.
-func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every, minDuration float64) ([]byte, error) {
+func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every,
+	minDuration float64, matte bool, mattePadding float64) ([]byte, error) {
 	if revision == "" || a.Revision(s) != revision {
 		return nil, errors.New("the project changed; get_selection gives the new revision")
 	}
@@ -35,6 +38,9 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	}
 	if classes != "" && !validDetectionClasses(classes) {
 		return nil, errors.New("detector classes must use unique name:id pairs, for example person:0,car:2")
+	}
+	if matte && (math.IsNaN(mattePadding) || math.IsInf(mattePadding, 0) || mattePadding < 0 || mattePadding > 1) {
+		return nil, errors.New("matte padding must be between 0 and 1")
 	}
 	path, err := detectionFile(a.folder, file)
 	if err != nil {
@@ -48,6 +54,14 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 		"--every", fmt.Sprintf("%.6f", every), "--min", fmt.Sprintf("%.6f", minDuration)}
 	if classes != "" {
 		args = append(args, "--classes", classes)
+	}
+	if matte {
+		var nonce [12]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return nil, fmt.Errorf("make a unique matte name: %w", err)
+		}
+		args = append(args, "--matte-out", "analysis/face-matte-"+hex.EncodeToString(nonce[:])+".mkv",
+			"--matte-padding", fmt.Sprintf("%.3f", mattePadding))
 	}
 	args = append(args, "--json", path)
 	res, err := func() (sandbox.Result, error) {
@@ -95,6 +109,10 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	}
 	// The command receives an absolute path for sandbox file access. Keep the model's result project-relative.
 	report["file"] = filepath.ToSlash(file)
+	if matteFile, ok := report["matte_file"].(string); ok {
+		report["matte_file"] = filepath.ToSlash(filepath.Join(".dalcy", "ui", matteFile))
+		report["matte_warning"] = "The matte uses padded detector rectangles, not face segmentation. It only covers interpolated boxes between adjacent observed samples; uncovered intervals stay black. Review the preview before applying a mosaic plan."
+	}
 	report["review_required"] = true
 	report["warning"] = "These ranges had no selected-class detections at sampled timestamps. Objects may appear between samples or be missed by the model. Review any proposed edit plan before applying it. Only the user can apply a plan."
 	b, err := json.Marshal(report)
