@@ -180,13 +180,14 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		}
 		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS}
 		sourceFile := p.Media[clip.Media].File
-		sourceWidth, sourceHeight, probeErr := a.videoDimensions(s.Context(), sourceFile)
+		sourceAspect, probeErr := a.videoDisplayAspect(s.Context(), sourceFile)
 		if probeErr != "" {
 			window.Reason = "the source dimensions could not be checked against the timeline"
 			windows = append(windows, window)
 			continue
 		}
-		if int64(sourceWidth)*int64(checked.Height) != int64(sourceHeight)*int64(checked.Width) {
+		timelineAspect := float64(checked.Width) / float64(checked.Height)
+		if math.Abs(sourceAspect/timelineAspect-1) > 1e-9 {
 			window.Reason = "the source and timeline have different aspect ratios, so the matte would not follow Dalcy's fitted picture"
 			windows = append(windows, window)
 			continue
@@ -215,7 +216,7 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			continue
 		}
 		window.FromFrame = clip.Start + int(math.Round((mappedFrom-clipFrom)*float64(checked.FPS)))
-		window.ToFrame = clip.Start + int(math.Round((mappedTo-clipFrom)*float64(checked.FPS)))
+		window.ToFrame = clip.Start + int(math.Ceil((mappedTo-clipFrom)*float64(checked.FPS)-1e-9))
 		if window.FromFrame < clip.Start || window.ToFrame > clip.End || window.ToFrame <= window.FromFrame {
 			window.FromFrame, window.ToFrame = 0, 0
 			window.Reason = "the detected range falls outside the active clip frames"
@@ -232,24 +233,56 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 	return windows
 }
 
-func (a *App) videoDimensions(ctx context.Context, file string) (int, int, string) {
+func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, string) {
 	if file == "" {
-		return 0, 0, "source file is missing"
+		return 0, "source file is missing"
 	}
 	probe, err := a.probe(ctx, file)
 	if err != "" {
-		return 0, 0, err
+		return 0, err
 	}
 	var out struct {
 		Video *struct {
-			Width  int `json:"width"`
-			Height int `json:"height"`
+			Width    int    `json:"width"`
+			Height   int    `json:"height"`
+			Rotation int    `json:"rotation"`
+			SAR      string `json:"sample_aspect_ratio"`
 		} `json:"video"`
 	}
 	if json.Unmarshal(probe, &out) != nil || out.Video == nil || out.Video.Width <= 0 || out.Video.Height <= 0 {
-		return 0, 0, "source dimensions are missing"
+		return 0, "source dimensions are missing"
 	}
-	return out.Video.Width, out.Video.Height, ""
+	rotation := out.Video.Rotation % 360
+	if rotation < 0 {
+		rotation += 360
+	}
+	if rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270 {
+		return 0, "source rotation is not a right angle"
+	}
+	sarWidth, sarHeight := 1, 1
+	if sar := strings.TrimSpace(out.Video.SAR); sar != "" && sar != "N/A" {
+		parts := strings.Split(sar, ":")
+		if len(parts) != 2 {
+			return 0, "source pixel aspect ratio is invalid"
+		}
+		var parseErr error
+		sarWidth, parseErr = strconv.Atoi(parts[0])
+		if parseErr != nil || sarWidth <= 0 {
+			return 0, "source pixel aspect ratio is invalid"
+		}
+		sarHeight, parseErr = strconv.Atoi(parts[1])
+		if parseErr != nil || sarHeight <= 0 {
+			return 0, "source pixel aspect ratio is invalid"
+		}
+	}
+	aspect := float64(out.Video.Width) / float64(out.Video.Height)
+	pixelAspect := float64(sarWidth) / float64(sarHeight)
+	if rotation == 90 || rotation == 270 {
+		aspect /= pixelAspect
+	} else {
+		aspect *= pixelAspect
+	}
+	return aspect, ""
 }
 
 func hasTimelineCut(ops []map[string]any) bool {
