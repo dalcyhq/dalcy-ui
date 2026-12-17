@@ -31,7 +31,8 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`Use candidate ranges as suggestions, then use propose_plan to show an edit for user review. Only the user applies it.",` +
 	`"inputSchema":{"type":"object","required":["revision","file","from","to"],"properties":{"revision":{"type":"string"},` +
 	`"file":{"type":"string","description":"Media path relative to the opened project folder"},"classes":{"type":"string","description":"Comma-separated model labels and class IDs, for example person:0,car:2"},` +
-	`"from":{"type":"number","description":"Source time in seconds"},"to":{"type":"number","description":"Source time in seconds"},"every":{"type":"number","description":"Sample spacing in seconds, at least 1; default 2"},` +
+	`"from":{"type":"number","description":"Source time in seconds"},"to":{"type":"number","description":"Source time in seconds"},"every":{"type":"number","minimum":0.2,"maximum":60,"default":2,"description":"Sample spacing in seconds; use 0.5 for face mosaics when broader coverage is needed"},` +
+	`"confidence":{"type":"number","minimum":0,"maximum":1,"default":0.4,"description":"Minimum detector confidence; lower values can find more faces but may add false positives"},` +
 	`"min":{"type":"number","description":"Minimum candidate span in seconds; default 10"},"matte":{"type":"boolean","description":"Also write an analysis-only moving box matte for review"},` +
 	`"matte_padding":{"type":"number","description":"Box expansion fraction from 0 to 1; default 0.25"}}}}]`)
 

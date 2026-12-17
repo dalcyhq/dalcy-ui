@@ -29,12 +29,15 @@ type detectorRunner interface {
 // DetectObjects samples a local media file and reports stretches where the configured classes were not detected.
 // It never makes or applies an edit plan.
 func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every,
-	minDuration float64, matte bool, mattePadding float64) ([]byte, error) {
+	minDuration, confidence float64, matte bool, mattePadding float64) ([]byte, error) {
 	if revision == "" || a.Revision(s) != revision {
 		return nil, errors.New("the project changed; get_selection gives the new revision")
 	}
 	if !validDetectionRange(from, to, every, minDuration) {
-		return nil, errors.New("object detection needs a valid source-time range, at least one-second sample spacing, and no more than 300 samples")
+		return nil, errors.New("object detection needs a valid source-time range, sample spacing from 0.2 to 60 seconds, and no more than 300 samples")
+	}
+	if math.IsNaN(confidence) || math.IsInf(confidence, 0) || confidence < 0 || confidence > 1 {
+		return nil, errors.New("detector confidence must be from 0 to 1")
 	}
 	if classes != "" && !validDetectionClasses(classes) {
 		return nil, errors.New("detector classes must use unique name:id pairs, for example person:0,car:2")
@@ -51,7 +54,8 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 		return nil, errors.New("object detection is unavailable; configure dalcy-ui with --detect-model model.xml")
 	}
 	args := []string{"--from", fmt.Sprintf("%.6f", from), "--to", fmt.Sprintf("%.6f", to),
-		"--every", fmt.Sprintf("%.6f", every), "--min", fmt.Sprintf("%.6f", minDuration)}
+		"--every", fmt.Sprintf("%.6f", every), "--min", fmt.Sprintf("%.6f", minDuration),
+		"--confidence", fmt.Sprintf("%.3f", confidence)}
 	if classes != "" {
 		args = append(args, "--classes", classes)
 	}
@@ -111,7 +115,7 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	report["file"] = filepath.ToSlash(file)
 	if matteFile, ok := report["matte_file"].(string); ok {
 		report["matte_file"] = filepath.ToSlash(filepath.Join(".dalcy", "ui", matteFile))
-		report["matte_warning"] = "The matte uses padded detector rectangles, not face segmentation. It only covers interpolated boxes between adjacent observed samples; uncovered intervals stay black. Review the preview before applying a mosaic plan."
+		report["matte_warning"] = "The matte uses padded detector rectangles, not face segmentation. It may interpolate over one missed sample and lists those intervals as uncertain; longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
 	}
 	report["review_required"] = true
 	report["warning"] = "These ranges had no selected-class detections at sampled timestamps. Objects may appear between samples or be missed by the model. Review any proposed edit plan before applying it. Only the user can apply a plan."
@@ -158,7 +162,7 @@ func validDetectionRange(from, to, every, minDuration float64) bool {
 			return false
 		}
 	}
-	if from < 0 || to <= from || every < 1 || every > 60 || minDuration < 0 || minDuration > to-from {
+	if from < 0 || to <= from || every < 0.2 || every > 60 || minDuration < 0 || minDuration > to-from {
 		return false
 	}
 	return math.Ceil((to-from)/every)+1 <= maxDetectionSamples

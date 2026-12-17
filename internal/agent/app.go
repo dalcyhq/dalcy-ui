@@ -49,7 +49,7 @@ type tightener interface {
 
 type objectDetector interface {
 	DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every, min float64,
-		matte bool, padding float64) ([]byte, error)
+		confidence float64, matte bool, padding float64) ([]byte, error)
 }
 
 type previewer interface {
@@ -302,26 +302,30 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		_, _ = w.Write(b)
 	case "/agent/tool/detect_objects":
 		var input struct {
-			Revision string   `json:"revision"`
-			File     string   `json:"file"`
-			Classes  string   `json:"classes"`
-			From     float64  `json:"from"`
-			To       float64  `json:"to"`
-			Every    *float64 `json:"every"`
-			Min      *float64 `json:"min"`
-			Matte    bool     `json:"matte"`
-			Padding  *float64 `json:"matte_padding"`
+			Revision   string   `json:"revision"`
+			File       string   `json:"file"`
+			Classes    string   `json:"classes"`
+			From       float64  `json:"from"`
+			To         float64  `json:"to"`
+			Every      *float64 `json:"every"`
+			Min        *float64 `json:"min"`
+			Confidence *float64 `json:"confidence"`
+			Matte      bool     `json:"matte"`
+			Padding    *float64 `json:"matte_padding"`
 		}
 		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Revision == "" || input.File == "" || input.To == 0 {
 			http.Error(w, "detect_objects takes revision, project-relative file, from and to", http.StatusBadRequest)
 			return
 		}
-		every, minDuration := 2.0, 10.0
+		every, minDuration, confidence := 2.0, 10.0, 0.4
 		if input.Every != nil {
 			every = *input.Every
 		}
 		if input.Min != nil {
 			minDuration = *input.Min
+		}
+		if input.Confidence != nil {
+			confidence = *input.Confidence
 		}
 		padding := 0.25
 		if input.Padding != nil {
@@ -340,7 +344,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		stop := context.AfterFunc(s.Context(), cancel)
 		defer stop()
 		b, err := d.DetectObjects(ctx, s, input.Revision, input.File, input.Classes, input.From, input.To,
-			every, minDuration, input.Matte, padding)
+			every, minDuration, confidence, input.Matte, padding)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
