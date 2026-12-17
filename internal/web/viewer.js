@@ -55,7 +55,29 @@ V.applied = (c, ops) => (c.steps || []).map((s) => {
   return { title: name, detail: name + (effects ? ": " + effects : "") + " · Applied to " + range };
 });
 
-V.mergeApplied = (steps, edits, positions, summaries = []) => {
+V.mergeApplied = (steps, edits, positions, summaries = [], groups = []) => {
+  const entries = edits.map((detail, i) => ({ title: appliedSummary(detail, summaries[i]), detail }));
+  const additions = new Map(), grouped = new Set();
+  entries.forEach((entry, i) => {
+    const media = /^media, ([^:]+): added\b/.exec(entry.detail);
+    if (media && Number.isInteger(groups[i])) additions.set(groups[i] + ":" + media[1], i);
+  });
+  entries.forEach((entry, i) => {
+    const clip = /^track \d+, clip \d+: added\b/.test(entry.detail) &&
+      /\bmedia ([^,\s]+)/.exec(entry.detail);
+    if (!clip || !Number.isInteger(groups[i])) return;
+    const source = groups[i] + ":" + clip[1], mediaIndex = additions.get(source);
+    if (mediaIndex === undefined) return;
+    const mediaEntry = entries[mediaIndex];
+    const clipID = /\bid ([^,\s]+)/.exec(entry.detail)?.[1];
+    if (!mediaEntry.clipIDs) mediaEntry.clipIDs = [];
+    if (clipID) mediaEntry.clipIDs.push(clipID);
+    mediaEntry.detail += "; " + entry.detail;
+    grouped.add(i);
+  });
+  for (const entry of entries) {
+    if (entry.clipIDs) entry.title += " and " + entry.clipIDs.map((id) => "clip " + id).join(", ");
+  }
   const result = [], slots = [];
   let last = 0;
   edits.forEach((_, i) => { last = Math.max(last, Math.min(Math.max(positions[i] ?? steps.length, 0), steps.length));
@@ -63,13 +85,25 @@ V.mergeApplied = (steps, edits, positions, summaries = []) => {
   let j = 0;
   for (let i = 0; i <= steps.length; i++) {
     while (j < edits.length && slots[j] === i) {
-      result.push({ title: summaries[j] || edits[j].split("\n")[0], detail: edits[j] });
+      if (!grouped.has(j)) result.push({ title: entries[j].title, detail: entries[j].detail });
       j++;
     }
     if (i < steps.length) result.push(steps[i]);
   }
   return result;
 };
+
+function appliedSummary(detail, summary) {
+  const media = /^media, ([^:]+): added\b/.exec(detail);
+  if (media) return "Added media " + media[1];
+  const clip = /^track (\d+), clip (\d+): added\b/.exec(detail);
+  if (clip) {
+    const id = /\bid ([^,\s]+)/.exec(detail)?.[1] || "clip " + clip[2];
+    const source = /(?:^|, )media ([^,\s]+)/.exec(detail)?.[1];
+    return "Added clip " + id + (source ? " from media " + source : "");
+  }
+  return summary || detail.split("\n")[0];
+}
 
 V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
   if (!clip.transition) return [];
@@ -234,7 +268,7 @@ function previewLive() {
 
 function showApplied() {
   const c = check(), items = c ? V.mergeApplied(V.applied(c, tl.project.ops), tl.project.applied || [],
-    tl.project.applied_ops || [], tl.project.applied_summaries || []) : [];
+    tl.project.applied_ops || [], tl.project.applied_summaries || [], tl.project.applied_groups || []) : [];
   items.push(...V.transitions(c, tl.project.applied || []));
   $("applied-count").textContent = items.length ? "(" + items.length + ")" : "";
   $("applied-empty").hidden = items.length > 0;
