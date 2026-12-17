@@ -807,6 +807,27 @@ func mosaicWindowSummary(matte string, window server.MosaicWindow) string {
 		window.FromFrame, window.ToFrame, matte)
 }
 
+func mosaicOnlyOps(ops []json.RawMessage) bool {
+	if len(ops) == 0 {
+		return false
+	}
+	for _, raw := range ops {
+		var op struct {
+			Name    string                       `json:"op"`
+			Effects []map[string]json.RawMessage `json:"effects"`
+		}
+		if json.Unmarshal(raw, &op) != nil || op.Name != "layer.add" || len(op.Effects) == 0 {
+			return false
+		}
+		for _, effect := range op.Effects {
+			if len(effect) != 1 || effect["mosaic"] == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func mosaicWindowKey(matte string, window server.MosaicWindow) string {
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", filepath.ToSlash(filepath.Clean(matte)),
 		filepath.ToSlash(filepath.Clean(window.Source)), window.Clip,
@@ -929,8 +950,10 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 				r.respond(id, false, nil, reason)
 				return
 			}
-			r.respond(id, true, input, "")
-			return
+			if mosaicOnlyOps(plan.Ops) {
+				r.respond(id, true, input, "")
+				return
+			}
 		}
 		c.st.Requests = append(c.st.Requests, &Request{ID: rand.Text(), Tool: tool, Input: input, State: "pending",
 			run: r, ctrl: id})

@@ -273,7 +273,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			}
 			warnings = omissions
 		}
-		if codex && !mosaicReview {
+		if codex && (!mosaicReview || !mosaicOnlyOps(plan.Ops)) {
 			input, _ := json.Marshal(plan)
 			if c == nil || !c.approveCodexPlan(r.Context(), active, "propose_plan", input) {
 				http.Error(w, "The plan was declined or its request expired.", http.StatusForbidden)
