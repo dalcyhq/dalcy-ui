@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
@@ -827,11 +828,12 @@ func mosaicTargetForText(text string) string {
 	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") {
 		return ""
 	}
-	if strings.Contains(text, "person") || strings.Contains(text, "people") || strings.Contains(text, "persons") {
-		return "person"
-	}
-	if strings.Contains(text, "face") {
+	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	if slices.Contains(words, "face") || slices.Contains(words, "faces") {
 		return "face"
+	}
+	if slices.Contains(words, "person") || slices.Contains(words, "people") || slices.Contains(words, "persons") {
+		return "person"
 	}
 	return ""
 }
