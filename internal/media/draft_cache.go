@@ -258,6 +258,38 @@ func (a *App) copyCachedDraft(ctx context.Context, jobDir string, manifest draft
 		return "", err
 	}
 	defer func() { _ = unix.Close(jobFD) }()
+	digest, err := hashFileContext(ctx, f)
+	if err != nil {
+		return "", err
+	}
+	if digest != manifest.SHA256 {
+		return "", errors.New("cached draft failed its integrity check")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := unix.Linkat(cacheDir, "draft.mp4", jobFD, "draft.mp4", 0); err == nil {
+		linked, err := openAt(jobFD, "draft.mp4", unix.O_RDONLY|unix.O_NONBLOCK, 0)
+		if err != nil {
+			_ = unix.Unlinkat(jobFD, "draft.mp4", 0)
+			return "", err
+		}
+		linkedDigest, hashErr := hashFileContext(ctx, linked)
+		_ = linked.Close()
+		if hashErr != nil || linkedDigest != manifest.SHA256 {
+			_ = unix.Unlinkat(jobFD, "draft.mp4", 0)
+			if hashErr != nil {
+				return "", hashErr
+			}
+			return "", errors.New("cached draft changed while it was linked")
+		}
+		return linkedDigest, nil
+	} else if !errors.Is(err, unix.EXDEV) {
+		return "", err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
 	tmp := "draft-" + randCacheToken() + ".tmp"
 	out, err := createAt(jobFD, tmp)
 	if err != nil {
@@ -282,6 +314,17 @@ func (a *App) copyCachedDraft(ctx context.Context, jobDir string, manifest draft
 		return "", err
 	}
 	if err := unix.Renameat(jobFD, tmp, jobFD, "draft.mp4"); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hashFileContext(ctx context.Context, f *os.File) (string, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, contextReader{ctx: ctx, r: f}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
