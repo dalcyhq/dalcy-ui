@@ -21,7 +21,7 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`effects. Times like 84f or 3.5s are program times at each step. After the user approves, dalcy-ui checks the edits and creates a review card. ` +
 	`Only the user can Apply that card to change the project. For a detector mosaic, include one omission for each ` +
 	`analyzed clip/range you cannot safely cover; use its matte_file and exact clip path, with a clear reason. ` +
-	`"inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
+	`", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
 	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}, ` +
 	`"omissions":{"type":"array","items":{"type":"object","required":["matte_file","clip","reason"],` +
 	`"properties":{"matte_file":{"type":"string"},"source":{"type":"string"},"clip":{"type":"string"},"from_frame":{"type":"integer"},` +
