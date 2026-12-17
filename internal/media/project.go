@@ -39,6 +39,18 @@ type Project struct {
 	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
+type mosaicTimelineClip struct {
+	Track int    `json:"track"`
+	Path  string `json:"path"`
+	Kind  string `json:"kind"`
+	Media string `json:"media"`
+	In    int    `json:"in_frame"`
+	Out   int    `json:"out_frame"`
+	Start int    `json:"start_frame"`
+	End   int    `json:"end_frame"`
+	Speed string `json:"speed"`
+}
+
 // Source is one media key's file. File is empty when the project's media map could not be read; the page then shows
 // the key. URL is empty when the file cannot be served, and Note says why.
 type Source struct {
@@ -152,30 +164,33 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project revision changed before the detector range could be aligned"}}
 	}
 	var checked struct {
-		FPS    int `json:"fps"`
-		Width  int `json:"width"`
-		Height int `json:"height"`
-		Clips  []struct {
-			Path  string `json:"path"`
-			Kind  string `json:"kind"`
-			Media string `json:"media"`
-			In    int    `json:"in_frame"`
-			Out   int    `json:"out_frame"`
-			Start int    `json:"start_frame"`
-			End   int    `json:"end_frame"`
-			Speed string `json:"speed"`
-		} `json:"clips"`
+		FPS    int                  `json:"fps"`
+		Width  int                  `json:"width"`
+		Height int                  `json:"height"`
+		Clips  []mosaicTimelineClip `json:"clips"`
 	}
 	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 || checked.Width <= 0 || checked.Height <= 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current project does not expose frame-accurate clip timing"}}
+	}
+	trackKinds, err := a.timelineTrackKinds()
+	if err != nil {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current video tracks could not be checked"}}
 	}
 	file = filepath.ToSlash(filepath.Clean(file))
 	if hasTimelineCut(p.Ops) {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "earlier cuts move clip frames; this matte cannot be aligned safely"}}
 	}
 	var windows []server.MosaicWindow
+	var videoClips []mosaicTimelineClip
 	for _, clip := range checked.Clips {
-		if clip.Media == "" || clip.Kind != "video" || filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
+		if clip.Track >= 0 && clip.Track < len(trackKinds) && trackKinds[clip.Track] == "video" {
+			videoClips = append(videoClips, clip)
+		}
+	}
+	for _, clip := range checked.Clips {
+		if clip.Track < 0 || clip.Track >= len(trackKinds) || trackKinds[clip.Track] != "video" ||
+			clip.Media == "" || clip.Kind != "media" ||
+			filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
 			continue
 		}
 		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS}
@@ -221,7 +236,7 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			window.FromFrame, window.ToFrame = 0, 0
 			window.Reason = "the detected range falls outside the active clip frames"
 		}
-		if window.Reason == "" && overlapsOtherVideo(checked.Clips, clip.Path, window.FromFrame, window.ToFrame) {
+		if window.Reason == "" && overlapsOtherVideo(videoClips, clip.Path, window.FromFrame, window.ToFrame) {
 			window.FromFrame, window.ToFrame = 0, 0
 			window.Reason = "another video clip overlaps this time range, so source coordinates are ambiguous"
 		}
@@ -231,6 +246,31 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the detected source is not used by an active video clip in this project"}}
 	}
 	return windows
+}
+
+func (a *App) timelineTrackKinds() ([]string, error) {
+	root, err := os.OpenRoot(a.folder)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	b, err := root.ReadFile(projectFile)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Tracks []struct {
+			Kind string `yaml:"kind"`
+		} `yaml:"tracks"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return nil, err
+	}
+	kinds := make([]string, len(doc.Tracks))
+	for i, track := range doc.Tracks {
+		kinds[i] = track.Kind
+	}
+	return kinds, nil
 }
 
 func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, string) {
@@ -322,18 +362,9 @@ func hasSpatialKey(value any) bool {
 	return false
 }
 
-func overlapsOtherVideo(clips []struct {
-	Path  string `json:"path"`
-	Kind  string `json:"kind"`
-	Media string `json:"media"`
-	In    int    `json:"in_frame"`
-	Out   int    `json:"out_frame"`
-	Start int    `json:"start_frame"`
-	End   int    `json:"end_frame"`
-	Speed string `json:"speed"`
-}, target string, from, to int) bool {
+func overlapsOtherVideo(clips []mosaicTimelineClip, target string, from, to int) bool {
 	for _, clip := range clips {
-		if clip.Path != target && clip.Kind == "video" && clip.Start < to && from < clip.End {
+		if clip.Path != target && clip.Kind == "media" && clip.Start < to && from < clip.End {
 			return true
 		}
 	}
