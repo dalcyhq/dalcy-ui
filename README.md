@@ -91,6 +91,10 @@ none of the selected classes were detected; it cannot
 prove that nobody appears between samples. The agent inspects candidate ranges and proposes a plan card. Only Apply
 changes the project.
 
+For face mosaics, the agent can request a detector matte and propose a masked mosaic layer. The matte uses padded
+detector rectangles, not face segmentation. It reports uncovered frames, never fills long gaps, and keeps the source
+clip unchanged. Review the coverage and preview the plan before applying it.
+
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
 every interface. The server accepts only requests whose Host is `127.0.0.1` or `localhost` (when loopback reaches the
 listener), the listen IP, or a name given with `--allow-host name` (repeatable, at most 16, without a port), each with

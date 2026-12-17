@@ -48,7 +48,8 @@ type tightener interface {
 }
 
 type objectDetector interface {
-	DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every, min float64) ([]byte, error)
+	DetectObjects(ctx context.Context, s *server.Session, revision, file, classes string, from, to, every, min float64,
+		matte bool, padding float64) ([]byte, error)
 }
 
 type previewer interface {
@@ -308,6 +309,8 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			To       float64  `json:"to"`
 			Every    *float64 `json:"every"`
 			Min      *float64 `json:"min"`
+			Matte    bool     `json:"matte"`
+			Padding  *float64 `json:"matte_padding"`
 		}
 		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Revision == "" || input.File == "" || input.To == 0 {
 			http.Error(w, "detect_objects takes revision, project-relative file, from and to", http.StatusBadRequest)
@@ -320,22 +323,27 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		if input.Min != nil {
 			minDuration = *input.Min
 		}
+		padding := 0.25
+		if input.Padding != nil {
+			padding = *input.Padding
+		}
 		d, ok := a.next.(objectDetector)
 		if !ok {
 			http.Error(w, "object detection is unavailable", http.StatusNotImplemented)
 			return
 		}
+		if c != nil {
+			c.beginDetectionReview()
+		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		stop := context.AfterFunc(s.Context(), cancel)
 		defer stop()
-		b, err := d.DetectObjects(ctx, s, input.Revision, input.File, input.Classes, input.From, input.To, every, minDuration)
+		b, err := d.DetectObjects(ctx, s, input.Revision, input.File, input.Classes, input.From, input.To,
+			every, minDuration, input.Matte, padding)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
-		}
-		if c != nil {
-			c.requirePlanReview()
 		}
 		_, _ = w.Write(b)
 	default:

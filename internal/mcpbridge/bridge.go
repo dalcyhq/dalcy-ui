@@ -26,12 +26,14 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`"inputSchema":{"type":"object", "required":["revision","clip","language"], "properties":{` +
 	`"revision":{"type":"string"},"clip":{"type":"string"},"language":{"type":"string"}}}},` +
 	`{"name":"detect_objects","description":"Analyze a project-relative video file at source-relative times for selected object classes using the configured local detector. ` +
-	`Set classes as name:id pairs for the model, such as person:0,car:2. Returns sampled detections and candidate ranges with no selected-class detections; sampling can miss objects between frames. ` +
+	`Set classes as name:id pairs for the model, such as person:0,car:2. Returns sampled detections, heuristic track IDs, candidate ranges with no selected-class detections and visible coverage warnings. ` +
+	`Set matte=true to also write a padded rectangle matte for mosaic masking; it does not segment faces and leaves missing or long-gap frames uncovered. ` +
 	`Use candidate ranges as suggestions, then use propose_plan to show an edit for user review. Only the user applies it.",` +
 	`"inputSchema":{"type":"object","required":["revision","file","from","to"],"properties":{"revision":{"type":"string"},` +
 	`"file":{"type":"string","description":"Media path relative to the opened project folder"},"classes":{"type":"string","description":"Comma-separated model labels and class IDs, for example person:0,car:2"},` +
 	`"from":{"type":"number","description":"Source time in seconds"},"to":{"type":"number","description":"Source time in seconds"},"every":{"type":"number","description":"Sample spacing in seconds, at least 1; default 2"},` +
-	`"min":{"type":"number","description":"Minimum candidate span in seconds; default 10"}}}}]`)
+	`"min":{"type":"number","description":"Minimum candidate span in seconds; default 10"},"matte":{"type":"boolean","description":"Also write an analysis-only moving box matte for review"},` +
+	`"matte_padding":{"type":"number","description":"Box expansion fraction from 0 to 1; default 0.25"}}}}]`)
 
 // request is a JSON-RPC request; encoding/json matches the lower-case keys to these names.
 type request struct {
