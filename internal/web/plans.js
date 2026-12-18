@@ -20,7 +20,7 @@ const planStates = {
 
 function planState(c) {
   if (pl.unconfirmed === c.key && c.state === "applying") return "unconfirmed";
-  return pl.applying === c.key && (c.state === "ready" || c.state === "changed") ? "applying" : c.state;
+  return pl.applying?.key === c.key && (c.state === "ready" || c.state === "changed") ? "applying" : c.state;
 }
 
 function applyingPlan() {
@@ -33,6 +33,11 @@ function showPlans(list) {
   const picker = $("review-card"), selected = picker.value;
   const changedKeys = pl.cards.map((c) => c.key).join() !== list.cards.map((c) => c.key).join();
   [pl.cards, pl.rev] = [list.cards, list.rev];
+  if (pl.applying) {
+    const applying = pl.cards.find((c) => c.key === pl.applying.key)?.state === "applying";
+    if (applying) pl.applying.observed = true;
+    else if (pl.applying.observed) pl.applying = null;
+  }
   if (!pl.cards.some((c) => c.key === pl.unconfirmed && c.state === "applying")) pl.unconfirmed = null;
   const keys = new Set(pl.cards.map((c) => c.key));
   for (const [key, parts] of pl.nodes) {
@@ -139,9 +144,7 @@ function split() {
 function planWhy(b, ask, send) {
   const c = pl.cards.find((x) => String(x.key) === b.dataset.key) || {};
   const state = planState(c);
-  if (b.dataset.action === "plan-refresh") {
-    return pl.applying !== null ? "The Apply request is still pending." : pl.refreshing ? "Checking plan status…" : "";
-  }
+  if (b.dataset.action === "plan-refresh") return pl.refreshing ? "Checking plan status…" : "";
   const busy = state === "making" || state === "previewing" || state === "applying" || state === "unconfirmed";
   return ask || {
     "plan-apply": state === "ready" || state === "changed" ? (applyingPlan() ? "Check the other plan’s status first." : "") :
@@ -155,9 +158,10 @@ function planWhy(b, ask, send) {
 // planWrite sends a card request (route "" makes a plan; preview, apply or discard acts on a card) with the next
 // number and shows dalcy-ui's refusal of the newest one.
 async function planWrite(route, body) {
-  if (route === "apply") {
+  const attempt = route === "apply" ? { key: body.key, observed: false } : null;
+  if (attempt) {
     if (applyingPlan()) return;
-    showApplyRequest(body.key, true);
+    showApplyRequest(attempt);
   }
   const seq = pl.last = ids.next();
   let msg = "";
@@ -167,9 +171,9 @@ async function planWrite(route, body) {
   } catch (err) {
     msg = err.message;
   } finally {
-    if (route === "apply") {
+    if (attempt && pl.applying === attempt) {
       msg = [msg, await refreshApplyStatus(body.key)].filter(Boolean).join(" ");
-      showApplyRequest(body.key, false);
+      if (pl.applying === attempt) showApplyRequest(null);
     }
   }
   if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
@@ -190,8 +194,9 @@ function planAction(b) {
     what: act === "draft" ? "draft" : "still" });
 }
 
-function showApplyRequest(key, pending) {
-  pl.applying = pending ? key : null;
+function showApplyRequest(attempt) {
+  const key = (attempt || pl.applying).key;
+  pl.applying = attempt;
   showApplyStatus(key);
 }
 
@@ -203,18 +208,19 @@ function showApplyStatus(key) {
 }
 
 async function refreshApplyStatus(key) {
+  const attempt = pl.applying;
   try {
     if (!await timed(loadPlans)) throw new Error("dalcy-ui did not return the plan list.");
-    if (pl.unconfirmed === key) pl.unconfirmed = null;
+    if (pl.applying === attempt && pl.unconfirmed === key) pl.unconfirmed = null;
     return "";
   } catch (err) {
-    if (pl.nodes.get(key)?.card.state === "applying") pl.unconfirmed = key;
+    if (pl.applying === attempt && pl.nodes.get(key)?.card.state === "applying") pl.unconfirmed = key;
     return "Could not refresh plan status. " + err.message;
   }
 }
 
 async function checkApplyStatus(key) {
-  if (pl.refreshing || pl.applying !== null) return;
+  if (pl.refreshing) return;
   pl.refreshing = true;
   controls();
   const seq = pl.last = ids.next();
