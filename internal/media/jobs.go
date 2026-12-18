@@ -35,6 +35,7 @@ type Job struct {
 	Length   float64           `json:"length_s,omitempty"`
 	From     int               `json:"from"` // program frames: a draft's range [from, to), or the frame
 	To       int               `json:"to"`
+	FPS      int               `json:"fps,omitempty"`
 	State    string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
 	Elapsed  float64           `json:"elapsed_s"` // seconds it has run, as of this answer
 	Error    string            `json:"error,omitempty"`
@@ -42,8 +43,7 @@ type Job struct {
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
-	fps            int
-	deferDone      bool // viewer jobs publish done only after their artifact directory is installed
+	deferDone      bool   // viewer jobs publish done only after their artifact directory is installed
 }
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
@@ -442,7 +442,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	}
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
-	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, fps: p.fps,
+	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, FPS: p.fps,
 		deferDone: true}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {

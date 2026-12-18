@@ -15,10 +15,14 @@ V.previewWarnings = (picture, c) => {
 
 // jobName says what a job makes, in program time.
 V.jobName = (j, fps) => {
-  const tc = (f) => T.timecode(f, fps);
+  const tc = (f) => T.timecode(f, j.fps || fps);
   if (j.kind === "sheet") return "Sheet " + j.name;
   if (j.kind === "final") return "Video " + tc(j.to);
-  if (j.kind === "draft") return "Draft " + tc(j.from) + "–" + tc(j.to) + " · " + (j.to - j.from) + " frames";
+  if (j.kind === "draft") {
+    const frames = j.to - j.from;
+    return "Draft " + tc(j.from) + "–" + tc(j.to) + " · Total duration " + tc(frames) +
+      " · " + frames.toLocaleString("en-US") + " total frames";
+  }
   if (j.kind === "still") return "Still " + tc(j.from);
   return j.kind;
 };
@@ -32,7 +36,8 @@ V.finalState = (r, f, rev) => {
 
 // jobState is the strip's text for a job; elapsed is the job's running time in seconds.
 V.jobState = (j, elapsed) => ({
-  waiting: "waiting for the job before it", running: "running " + elapsed.toFixed(1) + " s",
+  waiting: "waiting for the job before it",
+  running: j.kind === "draft" ? "running (" + elapsed.toFixed(1) + " s elapsed)" : "running " + elapsed.toFixed(1) + " s",
   done: "done in " + j.elapsed_s.toFixed(1) + " s", failed: "failed: " + j.error,
   superseded: "superseded by a newer request", stopped: "stopped: " + j.error,
 }[j.state] || j.state);

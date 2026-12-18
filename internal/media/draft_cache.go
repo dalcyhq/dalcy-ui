@@ -68,7 +68,7 @@ func (a *App) draftSettings(j *Job, args []string) (draftCacheSettings, bool) {
 		return draftCacheSettings{}, false
 	}
 	return draftCacheSettings{Version: draftCacheVersion, Revision: j.Revision, Frames: j.To - j.From,
-		FPS: j.fps, Args: slices.Clone(args), Runner: identity.CacheIdentity()}, true
+		FPS: j.FPS, Args: slices.Clone(args), Runner: identity.CacheIdentity()}, true
 }
 
 func (a *App) loadDraftCache(ctx context.Context, s *server.Session, j *Job, args []string) (string, bool) {
