@@ -19,12 +19,17 @@ const planStates = {
 };
 
 function planState(c) {
-  if (pl.unconfirmed === c.key) return "unconfirmed";
-  return pl.applying?.key === c.key && (c.state === "ready" || c.state === "changed") ? "applying" : c.state;
+  if (pl.unconfirmed && pl.unconfirmed.key === c.key) return "unconfirmed";
+  return pl.applying && pl.applying.key === c.key ? "applying" : c.state;
 }
 
 function applyingPlan() {
   return pl.applying !== null || pl.unconfirmed !== null || pl.cards.some((c) => c.state === "applying");
+}
+
+function applyFinished(attempt) {
+  const c = pl.cards.find((card) => card.key === attempt.key);
+  return c?.apply_request === attempt.id && ["applied", "changed", "failed", "stale"].includes(c?.state);
 }
 
 // showPlans takes a card list from GET /api/plans or a plans event, unless the page already has a newer one.
@@ -33,19 +38,8 @@ function showPlans(list) {
   const picker = $("review-card"), selected = picker.value;
   const changedKeys = pl.cards.map((c) => c.key).join() !== list.cards.map((c) => c.key).join();
   [pl.cards, pl.rev] = [list.cards, list.rev];
-  if (pl.applying) {
-    const state = pl.cards.find((c) => c.key === pl.applying.key)?.state;
-    if (state === "applying") pl.applying.observed = true;
-    else if (state === "applied" || (pl.applying.observed && ["changed", "failed", "stale"].includes(state))) {
-      pl.applying = null;
-    }
-  }
-  if (pl.unconfirmed !== null) {
-    const state = pl.cards.find((c) => c.key === pl.unconfirmed)?.state;
-    if (!state || state === "applied" || (pl.applying?.key !== pl.unconfirmed && state !== "applying")) {
-      pl.unconfirmed = null;
-    }
-  }
+  if (pl.applying && applyFinished(pl.applying)) pl.applying = null;
+  if (pl.unconfirmed && applyFinished(pl.unconfirmed)) pl.unconfirmed = null;
   const keys = new Set(pl.cards.map((c) => c.key));
   for (const [key, parts] of pl.nodes) {
     if (keys.has(key)) continue;
@@ -165,15 +159,17 @@ function planWhy(b, ask, send) {
 // planWrite sends a card request (route "" makes a plan; preview, apply or discard acts on a card) with the next
 // number and shows dalcy-ui's refusal of the newest one.
 async function planWrite(route, body) {
-  const attempt = route === "apply" ? { key: body.key, observed: false } : null;
-  if (attempt) {
+  let attempt = null;
+  if (route === "apply") {
     if (applyingPlan()) return;
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
+    attempt = { key: body.key, id };
     showApplyRequest(attempt);
   }
   const seq = pl.last = ids.next();
   let msg = "";
   try {
-    const r = await post("/api/plan" + (route && "/" + route), { ...body, seq });
+    const r = await post("/api/plan" + (route && "/" + route), { ...body, seq, apply_request: attempt?.id });
     if (!r.ok && !refused(r)) msg = (await r.text()).trim();
   } catch (err) {
     msg = err.message;
@@ -218,14 +214,16 @@ async function refreshApplyStatus(key) {
   const attempt = pl.applying;
   try {
     if (!await timed(loadPlans)) throw new Error("dalcy-ui did not return the plan list.");
-    const state = pl.nodes.get(key)?.card.state;
-    if (pl.applying === attempt && pl.unconfirmed === key && (!attempt || state === "applying")) {
+    const c = pl.nodes.get(key)?.card;
+    if (pl.applying === attempt && pl.unconfirmed?.key === key &&
+        (!attempt || (c?.state === "applying" && c.apply_request === attempt.id))) {
       pl.unconfirmed = null;
     }
     return "";
   } catch (err) {
-    if (pl.applying === attempt && (attempt?.key === key || pl.nodes.get(key)?.card.state === "applying")) {
-      pl.unconfirmed = key;
+    const c = pl.nodes.get(key)?.card;
+    if (pl.applying === attempt && (attempt?.key === key || c?.state === "applying")) {
+      pl.unconfirmed = attempt?.key === key ? attempt : { key, id: c.apply_request };
     }
     return "Could not refresh plan status. " + err.message;
   }

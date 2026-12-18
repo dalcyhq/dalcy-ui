@@ -34,8 +34,9 @@ type Card struct {
 	Gen       int64           `json:"gen"` // the preview generation the stills and the draft are of
 	// State is making, previewing, ready (Apply may run), discarded (the preview was thrown away), changed (files
 	// changed since the preview), applying, applied, stale (the project changed) or failed.
-	State string `json:"state"`
-	Note  string `json:"note,omitempty"`
+	State        string `json:"state"`
+	Note         string `json:"note,omitempty"`
+	ApplyRequest string `json:"apply_request,omitempty"` // the browser request that produced this Apply state
 
 	records []record  // what each preview of the card read; Apply needs every one to still hold
 	atOp    bool      // use the first proposed step when the user supplied no program frame
@@ -251,7 +252,7 @@ func (c *Card) settle(gen int64, kind string, before, j *Job, rec record, ok boo
 // apply runs Apply for the card: the candidate must be the one the card showed, and every preview's read set and
 // the folder's link table must still give the recorded digest. Then `dalcy edit apply` runs in dalcy-write. It
 // returns the HTTP status and, when it refused, the reason the card also shows.
-func (a *App) apply(s *server.Session, c *Card, candidate string) (int, string) {
+func (a *App) apply(s *server.Session, c *Card, candidate, requestID string) (int, string) {
 	a.mu.Lock()
 	switch {
 	case c.Candidate == "" || c.Candidate != candidate:
@@ -264,7 +265,7 @@ func (a *App) apply(s *server.Session, c *Card, candidate string) (int, string) 
 		a.mu.Unlock()
 		return http.StatusConflict, "another plan is applying"
 	}
-	c.State, c.Note = "applying", ""
+	c.State, c.Note, c.ApplyRequest = "applying", "", requestID
 	recs := c.records
 	a.publishCardsLocked(s)
 	a.mu.Unlock()
@@ -333,9 +334,14 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		Candidate, What string // What: still or draft, for a preview
 		Frame           int
 		Ops             []json.RawMessage
+		ApplyRequest    string `json:"apply_request"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil {
 		http.Error(w, "a plan request takes token and seq", http.StatusBadRequest)
+		return
+	}
+	if kind == "apply" && len(req.ApplyRequest) > 64 {
+		http.Error(w, "apply request ID is too long", http.StatusBadRequest)
 		return
 	}
 	a.mu.Lock()
@@ -359,7 +365,7 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	case c == nil:
 		code, msg = http.StatusNotFound, "this session made no such plan"
 	case kind == "apply":
-		code, msg = a.apply(s, c, req.Candidate)
+		code, msg = a.apply(s, c, req.Candidate, req.ApplyRequest)
 	case kind == "preview":
 		code, msg = a.previewAgain(s, c, req.What)
 	case kind == "discard":
@@ -383,7 +389,7 @@ func (a *App) previewAgain(s *server.Session, c *Card, what string) (int, string
 		c.State == "applied" || c.State == "stale":
 		return http.StatusConflict, "this plan cannot be previewed now"
 	}
-	c.State = "previewing"
+	c.State, c.ApplyRequest = "previewing", ""
 	a.planRev[s]++
 	a.work.Go(func() {
 		a.setCards(s, func() {})
