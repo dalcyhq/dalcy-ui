@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
 )
@@ -40,6 +42,7 @@ type Card struct {
 
 	records []record  // what each preview of the card read; Apply needs every one to still hold
 	atOp    bool      // use the first proposed step when the user supplied no program frame
+	fps     int       // the saved candidate's program frame rate
 	next    int64     // the generation of the newest preview asked for: only it may replace the one shown
 	dirs    [3]string // the folders of the jobs that made Before, After and Draft, which the card owns
 }
@@ -167,9 +170,16 @@ func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result) ([]byte
 	if err != nil {
 		return fail("failed", err.Error())
 	}
+	var candidate struct {
+		Output struct{ FPS int }
+	}
+	if err := yaml.Unmarshal([]byte(texts[1]), &candidate); err != nil || candidate.Output.FPS < 1 {
+		return fail("failed", "the saved plan has no valid output frame rate")
+	}
 	a.setCards(s, func() {
 		c.Plan, c.Candidate, c.Frames, c.Steps, c.Project, c.State = out.Plan, out.Candidate, out.Frames, out.Steps,
 			texts, "previewing"
+		c.fps = candidate.Output.FPS
 		if c.atOp {
 			var steps []struct {
 				From int `json:"from_frame"`
@@ -213,10 +223,11 @@ func (a *App) preview(s *server.Session, c *Card, kind string) {
 	if kind == "still" {
 		c.next++
 	}
-	plan, f, frames, fps, gen := c.Plan, c.Frame, c.Frames, max(a.projects[s].fps, 1), c.next
+	plan, f, frames, fps, gen := c.Plan, c.Frame, c.Frames, c.fps, c.next
+	liveFPS := a.projects[s].fps
 	a.mu.Unlock()
 	f = min(f, frames-1)
-	before := &Job{Kind: "still", From: f, To: f + 1, FPS: fps}
+	before := &Job{Kind: "still", From: f, To: f + 1, FPS: liveFPS}
 	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1, FPS: fps}
 	args := []string{"still", "--plan", plan, "--at", fmt.Sprintf("%df", f), "--json"}
 	ok := true
