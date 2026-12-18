@@ -38,6 +38,12 @@ function showPlans(list) {
   const picker = $("review-card"), selected = picker.value;
   const changedKeys = pl.cards.map((c) => c.key).join() !== list.cards.map((c) => c.key).join();
   [pl.cards, pl.rev] = [list.cards, list.rev];
+  const refusal = list.apply_refusal;
+  if (refusal && [pl.applying, pl.unconfirmed].some((attempt) => attempt?.id === refusal.request)) {
+    if (pl.applying?.id === refusal.request) pl.applying = null;
+    if (pl.unconfirmed?.id === refusal.request) pl.unconfirmed = null;
+    showPlanNote(refusal.note);
+  }
   if (pl.applying && applyFinished(pl.applying)) pl.applying = null;
   if (pl.unconfirmed && applyFinished(pl.unconfirmed)) pl.unconfirmed = null;
   const keys = new Set(pl.cards.map((c) => c.key));
@@ -145,7 +151,10 @@ function split() {
 function planWhy(b, ask, send) {
   const c = pl.cards.find((x) => String(x.key) === b.dataset.key) || {};
   const state = planState(c);
-  if (b.dataset.action === "plan-refresh") return pl.refreshing ? "Checking plan status…" : "";
+  if (b.dataset.action === "plan-refresh") {
+    if (pl.applying && !pl.applying.sent) return "Preparing the Apply request…";
+    return pl.refreshing ? "Checking plan status…" : "";
+  }
   const busy = state === "making" || state === "previewing" || state === "applying" || state === "unconfirmed";
   return ask || {
     "plan-apply": state === "ready" || state === "changed" ? (applyingPlan() ? "Check the other plan’s status first." : "") :
@@ -159,27 +168,33 @@ function planWhy(b, ask, send) {
 // planWrite sends a card request (route "" makes a plan; preview, apply or discard acts on a card) with the next
 // number and shows dalcy-ui's refusal of the newest one.
 async function planWrite(route, body) {
+  if (route === "apply" && applyingPlan()) return;
+  const seq = pl.last = ids.next();
   let attempt = null;
   if (route === "apply") {
-    if (applyingPlan()) return;
     const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
-    attempt = { key: body.key, id };
+    attempt = { key: body.key, id, seq, sent: false };
     showApplyRequest(attempt);
   }
-  const seq = pl.last = ids.next();
   let msg = "";
   try {
-    const r = await post("/api/plan" + (route && "/" + route), { ...body, seq, apply_request: attempt?.id });
+    const onSend = attempt && (() => { attempt.sent = true; controls(); });
+    const r = await post("/api/plan" + (route && "/" + route), { ...body, seq, apply_request: attempt?.id },
+      undefined, onSend);
     if (!r.ok && !refused(r)) msg = (await r.text()).trim();
   } catch (err) {
     msg = err.message;
   } finally {
     if (attempt && pl.applying === attempt) {
-      msg = [msg, await refreshApplyStatus(body.key)].filter(Boolean).join(" ");
+      if (attempt.sent) msg = (await refreshApplyStatus(body.key)) || msg;
       if (pl.applying === attempt) showApplyRequest(null);
     }
   }
-  if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
+  if (seq === pl.last) showPlanNote(msg);
+}
+
+function showPlanNote(msg) {
+  $("plans-note").textContent = $("review-note").textContent = msg;
 }
 
 // planAction runs a card button: the request goes with the card's key, and Apply with the candidate the card shows.
@@ -211,18 +226,28 @@ function showApplyStatus(key) {
 }
 
 async function refreshApplyStatus(key) {
-  const attempt = pl.applying;
+  const pending = pl.applying;
+  const attempt = pending?.key === key ? pending : pl.unconfirmed;
   try {
-    if (!await timed(loadPlans)) throw new Error("dalcy-ui did not return the plan list.");
+    const note = await timed(async (signal) => {
+      if (attempt?.sent) {
+        const r = await post("/api/plan/apply-status", { key, seq: attempt.seq, apply_request: attempt.id }, signal);
+        if (!r.ok) throw new Error((await r.text()).trim() || "dalcy-ui did not return the Apply status.");
+        const list = await r.json();
+        showPlans(list);
+        return list.apply_refusal?.request === attempt.id ? list.apply_refusal.note : "";
+      }
+      if (!await loadPlans(signal)) throw new Error("dalcy-ui did not return the plan list.");
+      return "";
+    });
     const c = pl.nodes.get(key)?.card;
-    if (pl.applying === attempt && pl.unconfirmed?.key === key &&
-        (!attempt || (c?.state === "applying" && c.apply_request === attempt.id))) {
+    if (pl.applying === pending && pl.unconfirmed?.key === key && c?.state === "applying") {
       pl.unconfirmed = null;
     }
-    return "";
+    return note;
   } catch (err) {
     const c = pl.nodes.get(key)?.card;
-    if (pl.applying === attempt && (attempt?.key === key || c?.state === "applying")) {
+    if (pl.applying === pending && (attempt?.key === key || c?.state === "applying")) {
       pl.unconfirmed = attempt?.key === key ? attempt : { key, id: c.apply_request };
     }
     return "Could not refresh plan status. " + err.message;
@@ -237,7 +262,7 @@ async function checkApplyStatus(key) {
   const msg = await refreshApplyStatus(key);
   pl.refreshing = false;
   showApplyStatus(key);
-  if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
+  if (seq === pl.last) showPlanNote(msg);
 }
 
 async function loadPlans(signal) {

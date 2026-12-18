@@ -46,8 +46,14 @@ type Card struct {
 
 // cardList is the session's cards; rev grows with every change, as for jobs.
 type cardList struct {
-	Rev   int64  `json:"rev"`
-	Cards []Card `json:"cards"`
+	Rev     int64         `json:"rev"`
+	Cards   []Card        `json:"cards"`
+	Refusal *applyRefusal `json:"apply_refusal,omitempty"`
+}
+
+type applyRefusal struct {
+	Request string `json:"request"`
+	Note    string `json:"note"`
 }
 
 // planID is the form of dalcy's plan IDs.
@@ -73,7 +79,11 @@ func (a *App) cardsLocked(s *server.Session) cardList {
 	for _, c := range a.plans[s] {
 		out = append(out, *c)
 	}
-	return cardList{a.planRev[s], out}
+	list := cardList{Rev: a.planRev[s], Cards: out}
+	if refusal, ok := a.applyRefusals[s]; ok {
+		list.Refusal = &refusal
+	}
+	return list
 }
 
 // card finds a card of the session. a.mu is held.
@@ -252,23 +262,24 @@ func (c *Card) settle(gen int64, kind string, before, j *Job, rec record, ok boo
 // apply runs Apply for the card: the candidate must be the one the card showed, and every preview's read set and
 // the folder's link table must still give the recorded digest. Then `dalcy edit apply` runs in dalcy-write. It
 // returns the HTTP status and, when it refused, the reason the card also shows.
-func (a *App) apply(s *server.Session, c *Card, candidate, requestID string) (int, string) {
-	a.mu.Lock()
+func (a *App) startApplyLocked(s *server.Session, c *Card, candidate, requestID string) (int, string) {
 	switch {
+	case c == nil:
+		return http.StatusNotFound, "this session made no such plan"
 	case c.Candidate == "" || c.Candidate != candidate:
-		a.mu.Unlock()
 		return http.StatusConflict, "the card shows another candidate"
 	case c.State != "ready" && c.State != "changed":
-		a.mu.Unlock()
 		return http.StatusConflict, "this plan is " + c.State
 	case slices.ContainsFunc(a.plans[s], func(card *Card) bool { return card.State == "applying" }):
-		a.mu.Unlock()
 		return http.StatusConflict, "another plan is applying"
 	}
 	c.State, c.Note, c.ApplyRequest = "applying", "", requestID
-	recs := c.records
 	a.publishCardsLocked(s)
-	a.mu.Unlock()
+	return http.StatusNoContent, ""
+}
+
+func (a *App) apply(s *server.Session, c *Card) (int, string) {
+	recs := c.records
 	end := func(code int, state, note string) (int, string) {
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return code, note
@@ -340,8 +351,8 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, "a plan request takes token and seq", http.StatusBadRequest)
 		return
 	}
-	if kind == "apply" && len(req.ApplyRequest) > 64 {
-		http.Error(w, "apply request ID is too long", http.StatusBadRequest)
+	if len(req.ApplyRequest) > 64 || kind == "apply-status" && req.ApplyRequest == "" {
+		http.Error(w, "invalid apply request ID", http.StatusBadRequest)
 		return
 	}
 	a.mu.Lock()
@@ -350,11 +361,32 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		return
 	}
 	c := a.card(s, req.Key)
+	if kind == "apply-status" {
+		list, ok := a.applyStatusLocked(s, c, req.Token, req.Seq, req.ApplyRequest)
+		a.mu.Unlock()
+		if !ok {
+			http.Error(w, "the apply outcome is unavailable", http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(list)
+		return
+	}
 	_, newer := a.take(s, kind, req.Token, req.Seq)
-	a.mu.Unlock()
 	code, msg := http.StatusNoContent, ""
+	if kind == "apply" && newer {
+		code, msg = a.startApplyLocked(s, c, req.Candidate, req.ApplyRequest)
+		if msg != "" && req.ApplyRequest != "" {
+			a.refuseApplyLocked(s, req.ApplyRequest, msg)
+		}
+	}
+	a.mu.Unlock()
 	switch {
 	case !newer: // a resend: its outcome is already on the card
+	case kind == "apply":
+		if code == http.StatusNoContent {
+			code, msg = a.apply(s, c)
+		}
 	case kind == "plan":
 		var c *Card
 		if c, code, msg = a.newCard(s, "user", req.Name, req.Revision, req.Ops, req.Frame, true); c != nil {
@@ -364,8 +396,6 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		}
 	case c == nil:
 		code, msg = http.StatusNotFound, "this session made no such plan"
-	case kind == "apply":
-		code, msg = a.apply(s, c, req.Candidate, req.ApplyRequest)
 	case kind == "preview":
 		code, msg = a.previewAgain(s, c, req.What)
 	case kind == "discard":
@@ -376,6 +406,22 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		return
 	}
 	w.WriteHeader(code)
+}
+
+func (a *App) refuseApplyLocked(s *server.Session, request, note string) {
+	a.applyRefusals[s] = applyRefusal{Request: request, Note: note}
+	a.publishCardsLocked(s)
+}
+
+// applyStatusLocked reads a known outcome or consumes the sequence of a request that has yet to arrive.
+func (a *App) applyStatusLocked(s *server.Session, c *Card, token, seq int64, request string) (cardList, bool) {
+	if (c == nil || c.ApplyRequest != request) && a.applyRefusals[s].Request != request {
+		if _, newer := a.take(s, "apply", token, seq); !newer {
+			return cardList{}, false
+		}
+		a.refuseApplyLocked(s, request, "Apply did not reach the server and can be tried again.")
+	}
+	return a.cardsLocked(s), true
 }
 
 // previewAgain starts a preview of a card that has a plan and is not applying or applied.
