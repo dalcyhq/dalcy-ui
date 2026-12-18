@@ -27,24 +27,27 @@ function applyingPlan() {
   return pl.applying !== null || pl.unconfirmed !== null || pl.cards.some((c) => c.state === "applying");
 }
 
-function applyFinished(list, attempt) {
-  if (!attempt) return false;
-  if (list.apply_refusal && list.apply_refusal.request === attempt.id) return true;
-  const c = list.cards.find((card) => card.key === attempt.key);
+function applyFinished(cards, attempt) {
+  const c = cards.find((card) => card.key === attempt.key);
   return c?.apply_request === attempt.id && ["applied", "changed", "failed", "stale"].includes(c?.state);
 }
 
 // showPlans takes a card list from GET /api/plans or a plans event, unless the page already has a newer one.
 function showPlans(list) {
-  if (!list || list.rev < pl.rev) return;
-  const finished = [pl.applying, pl.unconfirmed].filter((attempt) => applyFinished(list, attempt));
-  if (list.rev === pl.rev && !finished.length) return;
+  if (!list) return;
+  const older = list.rev < pl.rev, cards = older ? pl.cards : list.cards, refusal = list.apply_refusal;
+  const finished = [pl.applying, pl.unconfirmed].filter((attempt) => attempt &&
+    (applyFinished(cards, attempt) || (refusal && refusal.request === attempt.id)));
   if (finished.length) {
     if (finished.includes(pl.applying)) pl.applying = null;
     if (finished.includes(pl.unconfirmed)) pl.unconfirmed = null;
-    const refusal = list.apply_refusal;
-    showPlanNote(finished.some((attempt) => attempt.id === refusal?.request) ? refusal?.note || "" : "");
+    showPlanNote(refusal && finished.some((a) => a.id === refusal.request && !applyFinished(cards, a)) ? refusal.note : "");
   }
+  if (older) {
+    for (const { key } of finished) showApplyStatus(key);
+    return;
+  }
+  if (list.rev === pl.rev && !finished.length) return;
   const picker = $("review-card"), selected = picker.value;
   const changedKeys = pl.cards.map((c) => c.key).join() !== list.cards.map((c) => c.key).join();
   [pl.cards, pl.rev] = [list.cards, list.rev];
