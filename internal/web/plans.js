@@ -187,7 +187,9 @@ async function planWrite(route, body) {
   } catch (err) {
     msg = err.message;
   } finally {
-    if (attempt && pl.applying === attempt) {
+    if (attempt && pl.applying !== attempt) {
+      msg = null;
+    } else if (attempt) {
       if (attempt.sent) {
         const status = await refreshApplyStatus(body.key);
         msg = status === null ? null : status || msg;
@@ -256,7 +258,9 @@ async function refreshApplyStatus(key) {
     const c = pl.nodes.get(key)?.card;
     if (active() !== attempt || !attempt && (prior?.state !== "applying" ||
         c?.state !== "applying" || c.apply_request !== prior.apply_request)) return null;
-    pl.unconfirmed = attempt || { key, id: c.apply_request };
+    if (!pl.unconfirmed || pl.unconfirmed.key === key) {
+      pl.unconfirmed = attempt || { key, id: c.apply_request };
+    }
     return "Could not refresh plan status. " + err.message;
   }
 }
