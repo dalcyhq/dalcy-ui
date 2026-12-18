@@ -216,8 +216,8 @@ func (a *App) preview(s *server.Session, c *Card, kind string) {
 	plan, f, frames, fps, gen := c.Plan, c.Frame, c.Frames, max(a.projects[s].fps, 1), c.next
 	a.mu.Unlock()
 	f = min(f, frames-1)
-	before := &Job{Kind: "still", From: f, To: f + 1}
-	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1}
+	before := &Job{Kind: "still", From: f, To: f + 1, FPS: fps}
+	j := &Job{Kind: kind, Plan: plan, From: f, To: f + 1, FPS: fps}
 	args := []string{"still", "--plan", plan, "--at", fmt.Sprintf("%df", f), "--json"}
 	ok := true
 	if kind == "draft" { // from one second before the frame to four after it, as the viewer's drafts

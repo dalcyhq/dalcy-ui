@@ -15,7 +15,7 @@ V.previewWarnings = (picture, c) => {
 
 // jobName says what a job makes, in program time.
 V.jobName = (j, fps) => {
-  const tc = (f) => T.timecode(f, fps);
+  const tc = (f) => T.timecode(f, j.fps || fps);
   if (j.kind === "sheet") return "Sheet " + j.name;
   if (j.kind === "final") return "Video " + tc(j.to);
   if (j.kind === "draft") {
