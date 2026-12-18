@@ -141,11 +141,13 @@ function showTime() {
 function show() {
   const c = check(), video = $("viewer-video"), image = $("viewer-still");
   const seq = vw.send.latest();
-  const active = !!c && vw.revision === c.revision && seq > 0;
+  const currentRevision = !!c && vw.revision === c.revision;
+  const active = currentRevision && seq > 0;
   // The Jobs list holds only the session's recent jobs; vw.preview is the session's newest preview job, in any state.
   const mine = (j) => !!j && j.token === tl.token && j.id === seq && j.kind === vw.kind;
-  const job = active && (vw.agentID !== null && vw.preview?.id === vw.agentID ? vw.preview :
-    ([vw.preview, ...vw.jobs].find(mine) || null));
+  const retained = currentRevision && !seq && !vw.requestsPaused && vw.previous?.revision === c.revision ? vw.previous : null;
+  const job = active ? (vw.agentID !== null && vw.preview?.id === vw.agentID ? vw.preview :
+    ([vw.preview, ...vw.jobs].find(mine) || null)) : retained;
   vw.shown = job?.state === "done" && (job.files?.video || job.files?.image) ? job : null;
   if (vw.shown) vw.previous = vw.shown;
   const missing = active && !job && (vw.agentID !== null || vw.previewChecked >= seq);
