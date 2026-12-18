@@ -40,20 +40,21 @@ T.counter = (n = 0) => ({ next: () => ++n });
 // and after a wait that doubles up to 8 s after a failure. report gets each failure's message, and null after an answer.
 T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000,
   next = T.counter().next) => {
-  let want = null, seq = 0, acked = 0, busy = false, t = 0, wait = delay;
-  const attempt = (w) => new Promise((done) => {
-    const ctl = new AbortController();
-    const stop = timer(() => { ctl.abort(); done("no answer within " + limit / 1000 + " s"); }, limit);
-    Promise.resolve().then(() => post(w.body, w.seq, ctl.signal))
+  let want = null, seq = 0, acked = 0, inFlight = null, t = 0, wait = delay;
+  const attempt = (w, ctl) => new Promise((done) => {
+    const stop = timer(() => { done("no answer within " + limit / 1000 + " s"); ctl.abort(); }, limit);
+    ctl.signal.addEventListener("abort", () => { cancel(stop); done("the post was canceled"); }, { once: true });
+    Promise.resolve().then(() => { ctl.signal.throwIfAborted(); return post(w.body, w.seq, ctl.signal); })
       .then(() => done(null), (e) => done((e && e.message) || String(e) || "the post failed"))
       .finally(() => cancel(stop));
   });
   const flush = async () => {
-    if (busy || !want || acked >= want.seq) return;
-    busy = true;
+    if (inFlight || !want || acked >= want.seq) return;
+    const ctl = inFlight = new AbortController();
     const w = want;
-    const err = await attempt(w);
-    busy = false;
+    const err = await attempt(w, ctl);
+    if (inFlight !== ctl) return;
+    inFlight = null;
     report(err);
     cancel(t);
     if (err === null) {
@@ -74,6 +75,13 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     t = timer(flush, delay);
   };
   send.latest = () => (want ? want.seq : 0);
+  send.reset = () => {
+    cancel(t);
+    want = null;
+    wait = delay;
+    inFlight?.abort();
+    inFlight = null;
+  };
   return send;
 };
 
@@ -220,6 +228,7 @@ function controls() {
   const noProject = ready ? "" : !p ? loading : p.state === "none" ? "Add clips to start." :
     "The folder has no project dalcy check accepts.";
   const shown = typeof vw === "object" && vw.shown;
+  const rendering = typeof vw === "object" && vw.jobsLive && pendingJob(vw.render) ? "dalcy is rendering the video." : "";
   const projectAction = ask || (tl.projectChanging ? "Updating projects…" :
     typeof im === "object" && im.busy ? "Files are being added." : "");
   const picker = typeof projectPicker === "object" ? projectPicker : null;
@@ -235,12 +244,10 @@ function controls() {
     "draft-here": ask || noProject,
     "next-preview": ask || noProject ||
       (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
-    "final-render": ask || noProject || (typeof vw === "object" && V.finalState(vw.render, null, "").busy ?
-      "dalcy is rendering the video." : ""),
+    "final-render": ask || noProject || rendering,
     "youtube-signin": ask || (typeof yt === "object" ? yt.off : "The page is still loading."),
     "youtube-signout": ask || (typeof yt === "object" && yt.up?.state === "uploading" ? "An upload is running." : ""),
-    "youtube-render": ask || noProject || (typeof vw === "object" && V.finalState(vw.render, null, "").busy ?
-      "dalcy is rendering the video." : ""),
+    "youtube-render": ask || noProject || rendering,
     "youtube-upload": ask || (typeof yt === "object" ? yt.upOff : "The page is still loading."),
     "add-clips": ask || (typeof im === "object" && im.busy ? "Files are being added." : ""),
   };
@@ -434,12 +441,15 @@ async function post(path, body, signal, onSend) {
     }
   }
   for (let n = 0; ; n++) {
+    signal?.throwIfAborted();
     const token = tl.csrf && tl.token ? tl.token : await renew();
+    signal?.throwIfAborted();
     onSend?.();
     const r = await fetch(path, {
       method: "POST", cache: "no-store", body: JSON.stringify({ ...body, token }), signal,
       headers: { "Content-Type": "application/json", "X-Dalcy-CSRF": tl.csrf, "X-Dalcy-Project": tl.projectVersion },
     });
+    signal?.throwIfAborted();
     if (path === "/api/projects/copy-demo" && r.ok) return r;
     if (path === "/api/plan/apply") return r; // the status request can fence this delivery
     if (n === 2 || !refused(r) || tl.stale) return r; // a later page took over: never sent again

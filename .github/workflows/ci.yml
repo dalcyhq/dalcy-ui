@@ -50,7 +50,10 @@ jobs:
       # The web tests start Chrome; they run after the rest, apart from the sandbox tests' hundreds of bubblewrap runs.
       # Beside them, Chrome's start has waited on the kernel for over 10 s.
       - run: go test -race -timeout 15m $(go list ./... | grep -v '/internal/web$')
-      - run: go test -race -timeout 15m ./internal/web
+      - name: Verify browser and H.264 draft playback
+        env:
+          DALCY_UI_REQUIRE_H264: "1"
+        run: go test -race -v -timeout 15m ./internal/web
 
   # The one check to require: it passes only when every test job passed.
   test:
