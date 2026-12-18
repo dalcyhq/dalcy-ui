@@ -37,7 +37,7 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use preview to render the full current project when asked. " +
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
-	"A plan request is not a plan card: the user must choose Prepare mosaic plan, then review the resulting card and choose Apply. " +
+	"Ordinary plan requests require user approval before a review card appears. A validated mosaic request creates a review card automatically, but only the user can choose Apply. " +
 	"Once detection starts, do not use direct Edit or Write; use propose_plan for any edit so the user can review it."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
@@ -332,11 +332,11 @@ func (c *conv) prompt(edit bool) string {
 			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: 24}`; never substitute blur. Read the project " +
 			"and selection. The detector result includes timeline_windows. Match every layer's from/to exactly to those " +
 			"program-frame ranges. Never reuse a matte on another source or time range. For an uncovered or unsupported " +
-			"window. Include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
-			"to_frame and reason. " +
+			"detector window, include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
+			"to_frame and reason. Use only exact windows returned in timeline_windows; do not invent frame ranges for failed scans. " +
 			"Do not omit a supported window silently. Do not require one selected clip to fill the frame. After detection, " +
-			"call propose_plan so dalcy-ui presents a Prepare mosaic plan action; do not edit the project file directly. " +
-			"The approved request creates a review card; only the user's Apply changes the project. If you cannot build " +
+			"call propose_plan; a valid mosaic plan creates a review card directly. Report failed source-time ranges " +
+			"separately as uncovered. Do not edit the project file directly. Only the user's Apply changes the project. If you cannot build " +
 			"the plan, state that no plan was created and no change was made. "
 	} else if supportsMosaic(c.app.cfg.Guide) {
 		text += "The installed dalcy guide supports the mosaic effect, but no local detector is configured. If the user asks for automatic mosaic masking, explain that no analysis or edit can be prepared until a detector is configured. Never substitute blur or claim a mosaic was applied. "
@@ -616,11 +616,11 @@ func (c *conv) requestedMosaicTarget() string {
 	return c.mosaicTarget
 }
 
-func (c *conv) mosaicPlanValidation(r *run, ops []json.RawMessage, omissions []mosaicOmission) (bool, []string) {
+func (c *conv) mosaicPlanValidation(r *run, ops []json.RawMessage, omissions []mosaicOmission) (bool, []string, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r == nil || c.run != r || c.mosaicTarget == "" || len(c.mosaicDetections) == 0 {
-		return false, nil
+		return false, nil, "No successful detector result is available for this mosaic request."
 	}
 	return mosaicOpsCoverDetections(ops, c.mosaicDetections, c.mosaicTarget, omissions)
 }
@@ -652,10 +652,16 @@ type mosaicOmission struct {
 	Reason    string `json:"reason"`
 }
 
+type mosaicPlanInput struct {
+	Revision  string            `json:"revision"`
+	Ops       []json.RawMessage `json:"ops"`
+	Omissions []mosaicOmission  `json:"omissions"`
+}
+
 func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetection, target string,
-	omissions []mosaicOmission) (bool, []string) {
+	omissions []mosaicOmission) (bool, []string, string) {
 	if len(detections) == 0 {
-		return false, nil
+		return false, nil, "No successful detector result is available for this mosaic request."
 	}
 	byMatte := make(map[string]mosaicDetection, len(detections))
 	for _, detection := range detections {
@@ -674,7 +680,8 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 		}
 		for _, window := range detection.Windows {
 			if window.Source != detection.Source {
-				return false, nil
+				return false, nil, fmt.Sprintf("Detector window %q names source %q, but its detector result names %q. "+
+					"Use the exact source value from timeline_windows.", window.Clip, window.Source, detection.Source)
 			}
 			key := mosaicWindowKey(file, window)
 			windows[key] = window
@@ -693,7 +700,7 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 		}
 		for _, effect := range op.Effects {
 			if _, ok := effect["blur"]; ok {
-				return false, nil
+				return false, nil, "A mosaic request requires the pixelated mosaic effect. Blur cannot fulfill this request."
 			}
 			mosaic, ok := effect["mosaic"]
 			if !ok {
@@ -707,17 +714,17 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 				} `json:"mask"`
 			}
 			if json.Unmarshal(mosaic, &value) != nil || value.Mask.Matte.File == "" {
-				return false, nil
+				return false, nil, "A mosaic layer is missing its detector matte. Use the exact matte_file returned by detect_objects."
 			}
 			file := filepath.ToSlash(filepath.Clean(value.Mask.Matte.File))
 			detection, ok := byMatte[file]
 			if !ok {
-				return false, nil
+				return false, nil, fmt.Sprintf("Mosaic layer uses unknown matte %q. Use a matte_file returned by detect_objects.", file)
 			}
 			from, fromOK := planFrame(op.From, detection.Windows)
 			to, toOK := planFrame(op.To, detection.Windows)
 			if !fromOK || !toOK || to <= from {
-				return false, nil
+				return false, nil, fmt.Sprintf("Mosaic layer with matte %q must use an exact program-frame range from timeline_windows; received %q to %q.", file, string(op.From), string(op.To))
 			}
 			var matchedWindow server.MosaicWindow
 			for _, window := range detection.Windows {
@@ -726,14 +733,15 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 				}
 			}
 			if matchedWindow.Clip == "" {
-				return false, nil
+				return false, nil, fmt.Sprintf("Mosaic layer with matte %q uses frames %d–%d, which do not exactly match a "+
+					"supported window in timeline_windows. Use the exact clip and frame range returned by detect_objects.", file, from, to)
 			}
 			mosaicOps = append(mosaicOps, mosaicLayer{matte: file, source: detection.Source, clip: matchedWindow.Clip,
 				from: from, to: to})
 		}
 	}
 	if len(mosaicOps) == 0 {
-		return false, nil
+		return false, nil, "The mosaic proposal has no mosaic layer. Add one layer for each supported timeline window, or explicitly omit a known window."
 	}
 	omitted := make(map[string]bool, len(omissions))
 	var warnings []string
@@ -746,7 +754,10 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 		known, ok := windows[key]
 		if !ok || source == "" || source == "." || omission.Clip == "" || strings.TrimSpace(omission.Reason) == "" || omitted[key] ||
 			(known.Reason == "" && (omission.FromFrame < 0 || omission.ToFrame <= omission.FromFrame)) {
-			return false, nil
+			return false, nil, fmt.Sprintf("Omission for clip %q, source %q, frames %d–%d, matte %q does not exactly "+
+				"match a window returned by detect_objects. Use the exact clip, source, frame range, and matte_file from "+
+				"timeline_windows. Report failed scans as uncovered source-time ranges instead of inventing frame windows.",
+				omission.Clip, source, omission.FromFrame, omission.ToFrame, file)
 		}
 		omitted[key] = true
 		warnings = append(warnings, fmt.Sprintf("Mosaic plan omits %s from %s (%s): %s", omission.Clip, source, file,
@@ -754,13 +765,15 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 	}
 	for _, detection := range detections {
 		if detection.Source == "" || detection.Source == "." || target != "" && !slices.Contains(detection.Classes, target) {
-			return false, nil
+			return false, nil, fmt.Sprintf("Detector result for %q does not match the requested %q class. Use only matching detector results.", detection.Source, target)
 		}
 		for _, window := range detection.Windows {
 			key := mosaicWindowKey(detection.MatteFile, window)
 			if window.Reason != "" || detection.MatteFile == "" {
 				if !omitted[key] {
-					return false, nil
+					return false, nil, fmt.Sprintf("Mosaic coverage is incomplete for %s. Add an omission with its exact source, "+
+						"clip, frame range, matte_file, and reason from timeline_windows.",
+						mosaicWindowSummary(detection.MatteFile, window))
 				}
 				continue
 			}
@@ -771,7 +784,9 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 				}
 			}
 			if !used[key] && !omitted[key] {
-				return false, nil
+				return false, nil, fmt.Sprintf("Mosaic coverage is incomplete for %s. Add a mosaic layer with that matte and "+
+					"exact frame range, or explicitly omit this known window.",
+					mosaicWindowSummary(detection.MatteFile, window))
 			}
 		}
 	}
@@ -779,12 +794,38 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 		for _, detection := range detections {
 			for _, window := range detection.Windows {
 				if mosaicWindowKey(detection.MatteFile, window) == key && used[key] {
-					return false, nil
+					return false, nil, fmt.Sprintf("Window %s cannot be both covered by a mosaic layer and listed as omitted.", mosaicWindowSummary(detection.MatteFile, window))
 				}
 			}
 		}
 	}
-	return true, warnings
+	return true, warnings, ""
+}
+
+func mosaicWindowSummary(matte string, window server.MosaicWindow) string {
+	return fmt.Sprintf("clip %q from %q, frames %d–%d, matte %q", window.Clip, window.Source,
+		window.FromFrame, window.ToFrame, matte)
+}
+
+func mosaicOnlyOps(ops []json.RawMessage) bool {
+	if len(ops) == 0 {
+		return false
+	}
+	for _, raw := range ops {
+		var op struct {
+			Name    string                       `json:"op"`
+			Effects []map[string]json.RawMessage `json:"effects"`
+		}
+		if json.Unmarshal(raw, &op) != nil || op.Name != "layer.add" || len(op.Effects) == 0 {
+			return false
+		}
+		for _, effect := range op.Effects {
+			if len(effect) != 1 || effect["mosaic"] == nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func mosaicWindowKey(matte string, window server.MosaicWindow) string {
@@ -872,7 +913,8 @@ func (c *conv) beginDetectionReview() {
 	c.requirePlanReview()
 }
 
-// permit answers tool requests. Plans wait for the user, and file writes target the private project copy.
+// permit answers tool requests. Valid mosaic plans pass through for review; other plans wait for the user.
+// File writes target the private project copy.
 func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 	switch tool {
 	case "mcp__dalcy__preview":
@@ -896,7 +938,26 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 		}
 		r.edited = true
 		r.respond(id, true, input, "")
-	case "mcp__dalcy__propose_plan", "mcp__dalcy__tighten":
+	case "mcp__dalcy__propose_plan":
+		if c.detectionReview && (c.mosaicTarget != "" || len(c.mosaicDetections) > 0) {
+			var plan mosaicPlanInput
+			if err := json.Unmarshal(input, &plan); err != nil {
+				r.respond(id, false, nil, "A mosaic review plan needs valid JSON. Use the exact detector windows and mattes returned by detect_objects.")
+				return
+			}
+			valid, _, reason := mosaicOpsCoverDetections(plan.Ops, c.mosaicDetections, c.mosaicTarget, plan.Omissions)
+			if !valid {
+				r.respond(id, false, nil, reason)
+				return
+			}
+			if mosaicOnlyOps(plan.Ops) {
+				r.respond(id, true, input, "")
+				return
+			}
+		}
+		c.st.Requests = append(c.st.Requests, &Request{ID: rand.Text(), Tool: tool, Input: input, State: "pending",
+			run: r, ctrl: id})
+	case "mcp__dalcy__tighten":
 		c.st.Requests = append(c.st.Requests, &Request{ID: rand.Text(), Tool: tool, Input: input, State: "pending",
 			run: r, ctrl: id})
 	default:

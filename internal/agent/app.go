@@ -255,25 +255,25 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 		_, _ = w.Write(sel)
 	case "/agent/tool/propose_plan":
-		var plan struct {
-			Revision  string            `json:"revision"`
-			Ops       []json.RawMessage `json:"ops"`
-			Omissions []mosaicOmission  `json:"omissions"`
-		}
+		var plan mosaicPlanInput
 		if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
 			return
 		}
 		var warnings []string
-		if c != nil && c.mosaicPlanRequired(active) {
-			valid, omissions := c.mosaicPlanValidation(active, plan.Ops, plan.Omissions)
+		mosaicReview := c != nil && c.mosaicPlanRequired(active)
+		if mosaicReview {
+			valid, omissions, reason := c.mosaicPlanValidation(active, plan.Ops, plan.Omissions)
 			if !valid {
-				http.Error(w, "The review plan must apply the pixelated mosaic effect with the matching detector matte and frame range for each analyzed clip, or name that clip as an omission. Blur cannot fulfill a mosaic request.", http.StatusUnprocessableEntity)
+				if reason == "" {
+					reason = "The review plan must apply pixelated mosaic with each matching detector matte and exact frame range, or name that known window as an omission. Blur cannot fulfill a mosaic request."
+				}
+				http.Error(w, reason, http.StatusUnprocessableEntity)
 				return
 			}
 			warnings = omissions
 		}
-		if codex {
+		if codex && (!mosaicReview || !mosaicOnlyOps(plan.Ops)) {
 			input, _ := json.Marshal(plan)
 			if c == nil || !c.approveCodexPlan(r.Context(), active, "propose_plan", input) {
 				http.Error(w, "The plan was declined or its request expired.", http.StatusForbidden)
