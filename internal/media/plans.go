@@ -351,13 +351,14 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, "a plan request takes token and seq", http.StatusBadRequest)
 		return
 	}
-	if len(req.ApplyRequest) > 64 || kind == "apply-status" && req.ApplyRequest == "" {
-		http.Error(w, "invalid apply request ID", http.StatusBadRequest)
-		return
-	}
 	a.mu.Lock()
 	if !a.current(w, s, req.Token) {
 		a.mu.Unlock()
+		return
+	}
+	if len(req.ApplyRequest) > 64 || kind == "apply-status" && req.ApplyRequest == "" {
+		a.mu.Unlock()
+		http.Error(w, "invalid apply request ID", http.StatusBadRequest)
 		return
 	}
 	c := a.card(s, req.Key)

@@ -27,25 +27,27 @@ function applyingPlan() {
   return pl.applying !== null || pl.unconfirmed !== null || pl.cards.some((c) => c.state === "applying");
 }
 
-function applyFinished(attempt) {
-  const c = pl.cards.find((card) => card.key === attempt.key);
+function applyFinished(list, attempt) {
+  if (!attempt) return false;
+  if (list.apply_refusal && list.apply_refusal.request === attempt.id) return true;
+  const c = list.cards.find((card) => card.key === attempt.key);
   return c?.apply_request === attempt.id && ["applied", "changed", "failed", "stale"].includes(c?.state);
 }
 
 // showPlans takes a card list from GET /api/plans or a plans event, unless the page already has a newer one.
 function showPlans(list) {
-  if (!list || list.rev <= pl.rev) return;
+  if (!list || list.rev < pl.rev) return;
+  const finished = [pl.applying, pl.unconfirmed].filter((attempt) => applyFinished(list, attempt));
+  if (list.rev === pl.rev && !finished.length) return;
+  if (finished.length) {
+    if (finished.includes(pl.applying)) pl.applying = null;
+    if (finished.includes(pl.unconfirmed)) pl.unconfirmed = null;
+    const refusal = list.apply_refusal;
+    showPlanNote(finished.some((attempt) => attempt.id === refusal?.request) ? refusal?.note || "" : "");
+  }
   const picker = $("review-card"), selected = picker.value;
   const changedKeys = pl.cards.map((c) => c.key).join() !== list.cards.map((c) => c.key).join();
   [pl.cards, pl.rev] = [list.cards, list.rev];
-  const refusal = list.apply_refusal;
-  if (refusal && [pl.applying, pl.unconfirmed].some((attempt) => attempt?.id === refusal.request)) {
-    if (pl.applying?.id === refusal.request) pl.applying = null;
-    if (pl.unconfirmed?.id === refusal.request) pl.unconfirmed = null;
-    showPlanNote(refusal.note);
-  }
-  if (pl.applying && applyFinished(pl.applying)) pl.applying = null;
-  if (pl.unconfirmed && applyFinished(pl.unconfirmed)) pl.unconfirmed = null;
   const keys = new Set(pl.cards.map((c) => c.key));
   for (const [key, parts] of pl.nodes) {
     if (keys.has(key)) continue;
@@ -186,11 +188,14 @@ async function planWrite(route, body) {
     msg = err.message;
   } finally {
     if (attempt && pl.applying === attempt) {
-      if (attempt.sent) msg = (await refreshApplyStatus(body.key)) || msg;
+      if (attempt.sent) {
+        const status = await refreshApplyStatus(body.key);
+        msg = status === null ? null : status || msg;
+      }
       if (pl.applying === attempt) showApplyRequest(null);
     }
   }
-  if (seq === pl.last) showPlanNote(msg);
+  if (msg !== null && seq === pl.last) showPlanNote(msg);
 }
 
 function showPlanNote(msg) {
@@ -226,8 +231,9 @@ function showApplyStatus(key) {
 }
 
 async function refreshApplyStatus(key) {
-  const pending = pl.applying;
-  const attempt = pending?.key === key ? pending : pl.unconfirmed;
+  const active = () => [pl.applying, pl.unconfirmed].find((attempt) => attempt?.key === key);
+  const attempt = active();
+  const prior = pl.nodes.get(key)?.card;
   try {
     const note = await timed(async (signal) => {
       if (attempt?.sent) {
@@ -240,16 +246,17 @@ async function refreshApplyStatus(key) {
       if (!await loadPlans(signal)) throw new Error("dalcy-ui did not return the plan list.");
       return "";
     });
+    if (attempt && active() !== attempt) return null;
     const c = pl.nodes.get(key)?.card;
-    if (pl.applying === pending && pl.unconfirmed?.key === key && c?.state === "applying") {
+    if (pl.unconfirmed === attempt && attempt && c?.state === "applying") {
       pl.unconfirmed = null;
     }
     return note;
   } catch (err) {
     const c = pl.nodes.get(key)?.card;
-    if (pl.applying === pending && (attempt?.key === key || c?.state === "applying")) {
-      pl.unconfirmed = attempt?.key === key ? attempt : { key, id: c.apply_request };
-    }
+    if (active() !== attempt || !attempt && (prior?.state !== "applying" ||
+        c?.state !== "applying" || c.apply_request !== prior.apply_request)) return null;
+    pl.unconfirmed = attempt || { key, id: c.apply_request };
     return "Could not refresh plan status. " + err.message;
   }
 }
@@ -262,7 +269,7 @@ async function checkApplyStatus(key) {
   const msg = await refreshApplyStatus(key);
   pl.refreshing = false;
   showApplyStatus(key);
-  if (seq === pl.last) showPlanNote(msg);
+  if (msg !== null && seq === pl.last) showPlanNote(msg);
 }
 
 async function loadPlans(signal) {
