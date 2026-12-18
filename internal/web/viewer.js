@@ -317,6 +317,7 @@ function startViewer() {
   }, 2000);
   setInterval(() => { if (vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);
   loadJobs();
+  previewLive();
 }
 
 if (typeof module === "object") module.exports = { V };
