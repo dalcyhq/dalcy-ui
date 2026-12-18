@@ -122,7 +122,10 @@ V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
 
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
-  shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "" };
+  shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
+  jobsLive: true, jobsConnection: 0, previewAck: 0, previewChecked: 0 };
+
+function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
 
 function program() {
   const c = check(), job = vw.shown;
@@ -145,9 +148,10 @@ function show() {
     ([vw.preview, ...vw.jobs].find(mine) || null));
   vw.shown = job?.state === "done" && (job.files?.video || job.files?.image) ? job : null;
   if (vw.shown) vw.previous = vw.shown;
-  const updating = !!c && ((active && (!job || job.state === "waiting" || job.state === "running")) ||
-    V.finalState(vw.render, null, c.revision).busy);
-  const out = (vw.shown || (updating && vw.previous))?.files || {};
+  const missing = active && !job && (vw.agentID !== null || vw.previewChecked >= seq);
+  const updating = !!c && vw.jobsLive && ((active && !missing && (!job || pendingJob(job))) || pendingJob(vw.render));
+  const picture = vw.shown || ((updating || !vw.jobsLive || missing) && vw.previous);
+  const out = picture?.files || {};
   if (out.video && video.getAttribute("src") !== out.video) video.src = out.video;
   if (out.image && image.getAttribute("src") !== out.image) image.src = out.image;
   video.hidden = !out.video;
@@ -155,9 +159,10 @@ function show() {
   if ((video.hidden || updating) && !video.paused) video.pause();
   $("viewer-updating").hidden = !updating;
   $("result-picture").classList.toggle("updating-empty", updating && !out.video && !out.image);
-  const status = job ? V.jobName(job, c.fps) + " · " + V.jobState(job, elapsed(job, performance.now())) :
-    active ? "Preview pending…" : "Render a preview of the current project.";
-  const picture = vw.shown || (updating && vw.previous);
+  const status = !vw.jobsLive ? "Preview status unavailable." :
+    missing ? "Preview job is no longer available." :
+    job ? V.jobName(job, c.fps) + " · " + V.jobState(job, elapsed(job, performance.now())) :
+      active ? "Preview pending…" : "Render a preview of the current project.";
   const warnings = V.previewWarnings(picture, c);
   $("viewer-label").textContent = [status, ...warnings, active && vw.err ? vw.err : ""].filter(Boolean).join(" ");
   showTime();
@@ -173,27 +178,29 @@ function showJobs(times) {
   if (!times) {
     $("activity").hidden = !jobs.length;
     $("job-status").textContent = ["waiting", "running", "failed"].flatMap((state) => {
-      const count = jobs.filter((j) => j.state === state).length;
+      const count = jobs.filter((j) => j.state === state && (vw.jobsLive || !pendingJob(j))).length;
       return count ? [count + " " + state] : [];
     }).join(" · ");
     list.replaceChildren(...jobs.map((j) => {
       const li = document.createElement("li");
-      li.className = "job " + j.state;
+      li.className = "job " + (!vw.jobsLive && pendingJob(j) ? "" : j.state);
       li.append(document.createElement("span"));
       if (j.state === "running") li.append(Object.assign(document.createElement("span"), { className: "bar" }));
       return li;
     }));
   }
   jobs.forEach((j, i) => {
-    list.children[i].firstChild.textContent = V.jobName(j, fps) + " · " + V.jobState(j, elapsed(j, now));
+    const state = !vw.jobsLive && pendingJob(j) ? "status unavailable" : V.jobState(j, elapsed(j, now));
+    list.children[i].firstChild.textContent = V.jobName(j, fps) + " · " + state;
   });
 }
 
 function elapsed(j, now) { return j.elapsed_s + (j.state === "running" ? (now - vw.at) / 1000 : 0); }
 
 // setJobs takes a job list from GET /api/jobs or a jobs event, unless the page already has a newer one.
-function setJobs(list) {
-  if (!list || list.rev <= vw.jobsRev) return;
+function setJobs(list, refresh = false) {
+  if (!list || tl.ended || tl.stale || list.rev < vw.jobsRev || (list.rev === vw.jobsRev && !refresh)) return;
+  vw.jobsLive = true;
   [vw.jobs, vw.jobsRev, vw.final, vw.render] = [list.jobs || [], list.rev, list.final || null, list.render || null];
   vw.preview = list.preview || null;
   if (vw.preview?.token === 0 && vw.preview.id < 0 && vw.preview.revision === check()?.revision &&
@@ -219,7 +226,7 @@ function renderFinal() {
 // showFinal shows Render video's state from the session's newest render, whichever page asked for it, and the newest
 // done render as a link that saves it, with its own length, marked older when the project changed since.
 function showFinal() {
-  const c = check(), f = vw.final, st = V.finalState(vw.render, f, c ? c.revision : "");
+  const c = check(), f = vw.final, st = V.finalState(vw.jobsLive ? vw.render : null, f, c ? c.revision : "");
   controls(); // Render video waits while the session renders
   $("final-state").textContent = vw.finalErr || [st.busy ? "Rendering the video; this takes minutes." : st.failed,
     f ? (st.older ? "Older render, from before the last change: " : "Ready: ") + size(f.size) + ", " +
@@ -234,14 +241,38 @@ function showFinal() {
 }
 
 async function loadJobs() {
-  const r = await fetch("/api/jobs", { cache: "no-store" });
-  if (r.ok) setJobs(await r.json());
+  const connection = vw.jobsConnection, ack = vw.previewAck;
+  try {
+    const [r, list] = await timed(async (signal) => {
+      const r = await fetch("/api/jobs", { cache: "no-store", signal });
+      return [r, r.ok ? await r.json() : null];
+    });
+    if (connection !== vw.jobsConnection || tl.ended || tl.stale || !r.ok || !projectResponse(r)) return;
+    vw.previewChecked = Math.max(vw.previewChecked, ack);
+    if (list.rev > vw.jobsRev || !vw.jobsLive) setJobs(list, true);
+    else show();
+  } catch {
+    // The next refresh can reconcile the jobs once the connection recovers.
+  }
+}
+
+function loseJobStatus() {
+  vw.jobsConnection++;
+  vw.jobsLive = false;
+  showJobs();
+  show();
+  showFinal();
 }
 
 // viewerSender is the one queue of preview requests; set gets the reason the latest one has not reached dalcy-ui.
-function viewerSender(set) {
+function viewerSender(set, preview = false) {
   return T.sender(async (body, seq, signal) => {
-    if (!tl.stale) await answer(await post("/api/view", { ...JSON.parse(body), seq }, signal));
+    if (tl.stale || tl.ended) return;
+    await answer(await post("/api/view", { ...JSON.parse(body), seq }, signal));
+    if (preview && !signal.aborted && !tl.stale && !tl.ended) {
+      vw.previewAck = Math.max(vw.previewAck, seq);
+      void loadJobs();
+    }
   }, 250, setTimeout, clearTimeout, (err) => { set(err ? "the request did not reach dalcy-ui; retrying. " + err : ""); },
   WAIT_MS, ids.next);
 }
@@ -266,7 +297,7 @@ function nextPreview() { requestPreview("draft", vw.shown.to); }
 // and when the event stream opens. It reports whether it asked.
 function previewLive() {
   const c = check();
-  if (!c || vw.revision === c.revision || tl.stale || !tl.online || tl.link === "failed") return false;
+  if (!c || vw.revision === c.revision || tl.stale || tl.ended || !tl.online || tl.link === "failed") return false;
   draft();
   return true;
 }
@@ -295,7 +326,7 @@ function startViewer() {
   if (globalThis.matchMedia?.("(max-width: 760px)").matches) $("applied").open = false; // a phone opens it when asked
   document.addEventListener("project", showApplied);
   if (check()) showApplied();
-  vw.send = viewerSender((e) => { vw.err = e; show(); });
+  vw.send = viewerSender((e) => { vw.err = e; show(); }, true);
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
   const video = $("viewer-video");
   video.addEventListener("error", () => {
@@ -309,13 +340,17 @@ function startViewer() {
   events.addEventListener("open", previewLive); // a project may arrive before the event stream opens
   events.addEventListener("jobs", (e) => setJobs(JSON.parse(e.data)));
   events.addEventListener("open", loadJobs);
+  events.addEventListener("error", loseJobStatus);
+  events.addEventListener("ended", loseJobStatus);
   let checking = false;
   setInterval(() => {
     if (checking || !tl.online || tl.stale || tl.ended) return;
     checking = true;
-    loadProject().catch(() => {}).finally(() => { checking = false; });
+    const jobs = !vw.jobsLive || vw.previewAck > vw.previewChecked || vw.jobs.some(pendingJob) ||
+      pendingJob(vw.preview) || pendingJob(vw.render);
+    Promise.all([loadProject().catch(() => {}), jobs && loadJobs()]).finally(() => { checking = false; });
   }, 2000);
-  setInterval(() => { if (vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);
+  setInterval(() => { if (vw.jobsLive && vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);
   loadJobs();
   previewLive();
 }
