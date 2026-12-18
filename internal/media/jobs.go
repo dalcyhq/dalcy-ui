@@ -452,9 +452,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 			// Browser previews cover one second before the requested frame and four seconds after it.
 			fps := max(p.fps, 1)
 			j.From, j.To = max(frame-fps, 0), min(frame+4*fps, p.frames)
-			if j.From != 0 || j.To != p.frames {
-				args = append(args, "--range", fmt.Sprintf("%df-%df", j.From, j.To))
-			}
+			args = append(args, "--range", fmt.Sprintf("%df-%df", j.From, j.To))
 		}
 	}
 	if kind == "final" { // the whole program, saved as <folder>-<date>.mp4
