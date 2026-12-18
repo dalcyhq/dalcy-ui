@@ -186,7 +186,8 @@ func (a *App) registerJobLocked(s *server.Session, j *Job) {
 	a.jobRev[s]++
 }
 
-// runJob runs the job's dalcy command once the folder's queue is free and registers the files it wrote under out
+// runJob serves a verified cached draft or runs the job's dalcy command once the folder's queue is free.
+// It registers the files the command wrote under out
 // ("" for .dalcy/preview/). It returns dalcy's output when the job is done. When ctx ends first the job is
 // "superseded" (by a newer request of its viewer) or "stopped" (its session ended), and a job that ends while waiting
 // never runs. A plan's preview (out set) runs under the read-set recorder and returns its record; a preview whose read
@@ -206,10 +207,30 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return nil, record{}, false
 	}
 	stopped := func() ([]byte, record, bool) {
-		if s.Context().Err() != nil {
-			return end("stopped", "the session ended")
+		state, msg := stoppedJob(s)
+		return end(state, msg)
+	}
+	useCache := func(sheet uint64) bool {
+		url, ok := a.loadDraftCache(ctx, s, j, args, sheet)
+		if !ok {
+			return false
 		}
-		return end("superseded", "a newer request replaced it")
+		served := false
+		a.setJob(s, j, func() {
+			if ctx.Err() != nil {
+				return
+			}
+			j.Files = map[string]string{"video": url}
+			if !j.deferDone {
+				j.State, j.ended = "done", time.Now()
+			}
+			served = true
+		})
+		return served
+	}
+	_, cacheable := a.draftSettings(j, args)
+	if sheet := a.sheetEpoch.Load(); cacheable && sheet%2 != 0 && useCache(sheet) {
+		return nil, record{}, true
 	}
 	select {
 	case a.queue <- struct{}{}:
@@ -220,18 +241,12 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	if ctx.Err() != nil {
 		return stopped()
 	}
-	_, cacheable := a.draftSettings(j, args)
+	if j.Kind == "sheet" {
+		a.sheetEpoch.Add(1)
+		defer a.sheetEpoch.Add(1)
+	}
 	if cacheable {
-		if url, ok := a.loadDraftCache(ctx, s, j, args); ok {
-			if ctx.Err() != nil {
-				return stopped()
-			}
-			files := map[string]string{"video": url}
-			if !j.deferDone {
-				a.setJob(s, j, func() { j.State, j.Files, j.ended = "done", files, time.Now() })
-			} else {
-				a.setJob(s, j, func() { j.Files = files })
-			}
+		if useCache(0) {
 			return nil, record{}, true
 		}
 		if ctx.Err() != nil {
@@ -311,6 +326,13 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	return res.Stdout, r, true
 }
 
+func stoppedJob(s *server.Session) (string, string) {
+	if s.Context().Err() != nil {
+		return "stopped", "the session ended"
+	}
+	return "superseded", "a newer request replaced it"
+}
+
 func (a *App) jobProjectChanged(j *Job) bool {
 	return (j.Kind == "final" || j.Kind == "draft" || j.Kind == "still") && j.Revision != "" && !a.holds(j.Revision)
 }
@@ -352,11 +374,14 @@ func (a *App) jobDir(s *server.Session) string {
 		root := ".dalcy/ui/jobs/" + rand.Text()
 		a.jobDirs[s] = root
 		a.cleanup.Add(1)
-		context.AfterFunc(s.Context(), func() { // once the job holding the queue ends, no job of the session runs
+		context.AfterFunc(s.Context(), func() {
 			defer a.cleanup.Done()
 			a.queue <- struct{}{}
+			defer func() { <-a.queue }()
+			// Cache hits can materialize a job directory without the command queue.
+			unlock, _ := lockDraftCache(context.Background(), a.folder)
+			defer unlock()
 			_ = a.remove(root)
-			<-a.queue
 		})
 	}
 	a.jobN++
@@ -469,7 +494,13 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {
 			old := j.dir
 			a.setJob(s, j, func() {
-				j.State, j.ended = "done", time.Now()
+				j.ended = time.Now()
+				if ctx.Err() != nil {
+					j.State, j.Error = stoppedJob(s)
+					j.Files = nil
+					return
+				}
+				j.State = "done"
 				if v.cur == j {
 					old, v.dirs[j.Kind], v.done = v.dirs[j.Kind], j.dir, j
 				}

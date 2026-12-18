@@ -55,13 +55,14 @@ type Listing struct {
 
 // App serves one folder's media page.
 type App struct {
-	folder  string
-	run     Runner
-	web     fs.FS
-	queue   chan struct{} // holds the one job that runs (or applies a plan) at a time
-	work    projectWork   // every goroutine that runs dalcy
-	cleanup sync.WaitGroup
-	hashes  hashCache // the SHA-256 of the files previews read
+	folder     string
+	run        Runner
+	web        fs.FS
+	queue      chan struct{} // holds the one job that runs (or applies a plan) at a time
+	sheetEpoch atomic.Uint64 // odd while a sheet owns queue; changes when it releases queue
+	work       projectWork   // every goroutine that runs dalcy
+	cleanup    sync.WaitGroup
+	hashes     hashCache // the SHA-256 of the files previews read
 	// uploading is held while a file is added to the folder: one upload at a time.
 	uploading sync.Mutex
 
