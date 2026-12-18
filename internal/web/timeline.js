@@ -143,6 +143,7 @@ const ACTIONS = [
       "aligned safely, name it and leave it out; do not claim complete coverage.", $("drawer-text")) },
   { name: "drop-chip", run: () => { dw.point = null; showDrawerChips(); } },
   { name: "plan-apply", run: (b) => planAction(b) },
+  { name: "plan-refresh", local: true, run: (b) => planAction(b) },
   { name: "plan-draft", run: (b) => planAction(b) },
   { name: "plan-preview", run: (b) => planAction(b) },
   { name: "plan-discard", run: (b) => planAction(b) },

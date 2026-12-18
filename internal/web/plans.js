@@ -7,16 +7,19 @@
 
 // pl is the cards shown, the buttons of the cards (controls() sets them), and the number of the newest card request,
 // whose refusal, if any, the plans line shows.
-const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map(), applying: null };
+const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map(), applying: null, unconfirmed: null,
+  refreshing: false };
 
 const planStates = {
   making: "dalcy is making the plan…", previewing: "dalcy is making the preview…",
   ready: "Apply changes the project. It cannot be undone yet.",
   discarded: "This preview was thrown away; preview again.", changed: "Files changed since this preview; preview again.",
   applying: "Applying…", applied: "Applied.", stale: "The project changed; rebuild this plan.", failed: "dalcy failed.",
+  unconfirmed: "Apply outcome is unknown. Check its status.",
 };
 
 function planState(c) {
+  if (pl.unconfirmed === c.key && c.state === "applying") return "unconfirmed";
   return pl.applying === c.key && (c.state === "ready" || c.state === "changed") ? "applying" : c.state;
 }
 
@@ -30,6 +33,7 @@ function showPlans(list) {
   const picker = $("review-card"), selected = picker.value;
   const changedKeys = pl.cards.map((c) => c.key).join() !== list.cards.map((c) => c.key).join();
   [pl.cards, pl.rev] = [list.cards, list.rev];
+  if (!pl.cards.some((c) => c.key === pl.unconfirmed && c.state === "applying")) pl.unconfirmed = null;
   const keys = new Set(pl.cards.map((c) => c.key));
   for (const [key, parts] of pl.nodes) {
     if (keys.has(key)) continue;
@@ -58,7 +62,7 @@ function showProposal() {
   $("chat-proposal-title").textContent = latest?.name || "";
   const state = latest && planState(latest);
   $("chat-proposal").querySelector("button").textContent = {
-    applying: "View apply progress", applied: "View applied plan",
+    applying: "View apply progress", applied: "View applied plan", unconfirmed: "Review apply status",
   }[state] || "Review plans";
 }
 
@@ -70,7 +74,7 @@ function makeCard(key) {
   diff.append(tag("summary", "", "Project file changes"), tag("pre", "diff"));
   const buttons = tag("div", "tools plan-actions");
   for (const [action, text] of [["plan-apply", "Apply"], ["plan-draft", "Draft"], ["plan-preview", "Preview again"],
-    ["plan-discard", "Discard"], ["plan-rebuild", "Rebuild"]]) {
+    ["plan-discard", "Discard"], ["plan-refresh", "Check apply status"], ["plan-rebuild", "Rebuild"]]) {
     const b = tag("button", "", text);
     b.type = "button";
     Object.assign(b.dataset, { action, key });
@@ -78,14 +82,15 @@ function makeCard(key) {
   }
   li.append(title, status, preview, draft, steps, diff, buttons, tag("p", "why note-line"));
   $("plans").append(li);
-  const parts = { li, title, status, steps, diff, preview, draft, rebuild: buttons.lastChild, card: {} };
+  const parts = { li, title, status, steps, diff, preview, draft, rebuild: buttons.lastChild,
+    refresh: buttons.querySelector('[data-action="plan-refresh"]'), card: {} };
   pl.nodes.set(key, parts);
   return parts;
 }
 
 // Keep the split input, draft and action buttons mounted while server updates change the card's state.
 function updateCard(parts, c) {
-  const { li, title, status, steps, diff, preview, draft, rebuild, card } = parts;
+  const { li, title, status, steps, diff, preview, draft, rebuild, refresh, card } = parts;
   const state = planState(c);
   li.className = "card plan why-scope " + state;
   title.textContent = c.name + (c.origin === "agent" ? " · from chat" : "");
@@ -108,6 +113,7 @@ function updateCard(parts, c) {
   if (c.draft && c.draft !== card.draft) draft.src = c.draft;
   if (!c.draft && card.draft) { draft.removeAttribute("src"); draft.load(); }
   rebuild.hidden = !(c.state === "stale" && c.origin === "agent");
+  refresh.hidden = c.state !== "applying";
   parts.card = c;
 }
 
@@ -133,9 +139,12 @@ function split() {
 function planWhy(b, ask, send) {
   const c = pl.cards.find((x) => String(x.key) === b.dataset.key) || {};
   const state = planState(c);
-  const busy = state === "making" || state === "previewing" || state === "applying";
+  if (b.dataset.action === "plan-refresh") {
+    return pl.applying !== null ? "The Apply request is still pending." : pl.refreshing ? "Checking plan status…" : "";
+  }
+  const busy = state === "making" || state === "previewing" || state === "applying" || state === "unconfirmed";
   return ask || {
-    "plan-apply": state === "ready" || state === "changed" ? (applyingPlan() ? "Another plan is applying." : "") :
+    "plan-apply": state === "ready" || state === "changed" ? (applyingPlan() ? "Check the other plan’s status first." : "") :
       planStates[state],
     "plan-draft": state === "ready" && !c.draft ? "" : c.draft ? "The draft is shown." : planStates[state],
     "plan-preview": busy || state === "applied" || state === "stale" || !c.plan ? planStates[state] : "",
@@ -159,13 +168,8 @@ async function planWrite(route, body) {
     msg = err.message;
   } finally {
     if (route === "apply") {
-      try {
-        if (!await timed(loadPlans)) throw new Error("dalcy-ui did not return the plan list.");
-      } catch (err) {
-        msg = [msg, "Could not refresh plan status. " + err.message].filter(Boolean).join(" ");
-      } finally {
-        showApplyRequest(body.key, false);
-      }
+      msg = [msg, await refreshApplyStatus(body.key)].filter(Boolean).join(" ");
+      showApplyRequest(body.key, false);
     }
   }
   if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
@@ -176,6 +180,7 @@ function planAction(b) {
   const c = pl.cards.find((x) => String(x.key) === b.dataset.key);
   const act = b.dataset.action.slice(5);
   if (!c) return;
+  if (act === "refresh") return checkApplyStatus(c.key);
   if (act === "rebuild") {
     $("plan-review").close();
     $("drawer-text").focus();
@@ -187,10 +192,36 @@ function planAction(b) {
 
 function showApplyRequest(key, pending) {
   pl.applying = pending ? key : null;
+  showApplyStatus(key);
+}
+
+function showApplyStatus(key) {
   const parts = pl.nodes.get(key);
   if (parts) updateCard(parts, parts.card);
   showProposal();
   controls();
+}
+
+async function refreshApplyStatus(key) {
+  try {
+    if (!await timed(loadPlans)) throw new Error("dalcy-ui did not return the plan list.");
+    if (pl.unconfirmed === key) pl.unconfirmed = null;
+    return "";
+  } catch (err) {
+    if (pl.nodes.get(key)?.card.state === "applying") pl.unconfirmed = key;
+    return "Could not refresh plan status. " + err.message;
+  }
+}
+
+async function checkApplyStatus(key) {
+  if (pl.refreshing || pl.applying !== null) return;
+  pl.refreshing = true;
+  controls();
+  const seq = pl.last = ids.next();
+  const msg = await refreshApplyStatus(key);
+  pl.refreshing = false;
+  showApplyStatus(key);
+  if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
 }
 
 async function loadPlans(signal) {
