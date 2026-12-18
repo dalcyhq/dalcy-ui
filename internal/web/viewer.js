@@ -289,7 +289,7 @@ function showApplied() {
 function startViewer() {
   if (globalThis.matchMedia?.("(max-width: 760px)").matches) $("applied").open = false; // a phone opens it when asked
   document.addEventListener("project", showApplied);
-  showApplied();
+  if (check()) showApplied();
   vw.send = viewerSender((e) => { vw.err = e; show(); });
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
   const video = $("viewer-video");

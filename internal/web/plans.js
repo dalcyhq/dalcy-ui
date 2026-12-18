@@ -160,9 +160,9 @@ async function planWrite(route, body) {
   } finally {
     if (route === "apply") {
       try {
-        await loadPlans();
+        if (!await timed(loadPlans)) throw new Error("dalcy-ui did not return the plan list.");
       } catch (err) {
-        msg ||= err.message;
+        msg = [msg, "Could not refresh plan status. " + err.message].filter(Boolean).join(" ");
       } finally {
         showApplyRequest(body.key, false);
       }
@@ -193,9 +193,11 @@ function showApplyRequest(key, pending) {
   controls();
 }
 
-async function loadPlans() {
-  const r = await fetch("/api/plans", { cache: "no-store" });
-  if (r.ok) showPlans(await r.json());
+async function loadPlans(signal) {
+  const r = await fetch("/api/plans", { cache: "no-store", signal });
+  if (!r.ok) return false;
+  showPlans(await r.json());
+  return true;
 }
 
 function startPlans() {
@@ -207,7 +209,7 @@ function startPlans() {
     if (e.target.dataset?.split !== undefined) e.target.parentNode.style.setProperty("--at", e.target.value + "%");
   });
   events.addEventListener("plans", (e) => showPlans(JSON.parse(e.data)));
-  events.addEventListener("open", loadPlans);
+  events.addEventListener("open", () => loadPlans());
   loadPlans();
 }
 
