@@ -410,7 +410,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq)
+	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -430,12 +430,12 @@ func (a *App) Preview(s *server.Session, revision string) error {
 		v = &view{dirs: map[string]string{}}
 		a.views[s]["viewer"] = v
 	}
-	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1)
+	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true)
 	return nil
 }
 
 // startViewLocked starts one viewer job. The caller holds a.mu.
-func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64) {
+func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64, fullDraft bool) {
 	p := a.projects[s]
 	if v.cancel != nil {
 		v.cancel()
@@ -448,6 +448,14 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames
 		args = []string{"render", "--draft", "--json"}
+		if !fullDraft {
+			// Browser previews cover one second before the requested frame and four seconds after it.
+			fps := max(p.fps, 1)
+			j.From, j.To = max(frame-fps, 0), min(frame+4*fps, p.frames)
+			if j.From != 0 || j.To != p.frames {
+				args = append(args, "--range", fmt.Sprintf("%df-%df", j.From, j.To))
+			}
+		}
 	}
 	if kind == "final" { // the whole program, saved as <folder>-<date>.mp4
 		j.From, j.To = 0, p.frames
