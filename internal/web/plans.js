@@ -7,7 +7,7 @@
 
 // pl is the cards shown, the buttons of the cards (controls() sets them), and the number of the newest card request,
 // whose refusal, if any, the plans line shows.
-const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map() };
+const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map(), applying: new Set() };
 
 const planStates = {
   making: "dalcy is making the plan…", previewing: "dalcy is making the preview…",
@@ -15,6 +15,10 @@ const planStates = {
   discarded: "This preview was thrown away; preview again.", changed: "Files changed since this preview; preview again.",
   applying: "Applying…", applied: "Applied.", stale: "The project changed; rebuild this plan.", failed: "dalcy failed.",
 };
+
+function planState(c) {
+  return pl.applying.has(c.key) && (c.state === "ready" || c.state === "changed") ? "applying" : c.state;
+}
 
 // showPlans takes a card list from GET /api/plans or a plans event, unless the page already has a newer one.
 function showPlans(list) {
@@ -39,11 +43,19 @@ function showPlans(list) {
   }
   $("review-picker").hidden = pl.cards.length < 2;
   $("review-empty").hidden = pl.cards.length > 0;
+  showProposal();
+  pl.buttons = [...$("plans").querySelectorAll("button")];
+  selectReviewCard();
+}
+
+function showProposal() {
   const latest = pl.cards.at(-1);
   $("chat-proposal").hidden = !latest;
   $("chat-proposal-title").textContent = latest?.name || "";
-  pl.buttons = [...$("plans").querySelectorAll("button")];
-  selectReviewCard();
+  const state = latest && planState(latest);
+  $("chat-proposal").querySelector("button").textContent = {
+    applying: "View apply progress", applied: "View applied plan",
+  }[state] || "Review plans";
 }
 
 function makeCard(key) {
@@ -70,9 +82,10 @@ function makeCard(key) {
 // Keep the split input, draft and action buttons mounted while server updates change the card's state.
 function updateCard(parts, c) {
   const { li, title, status, steps, diff, preview, draft, rebuild, card } = parts;
-  li.className = "card plan why-scope " + c.state;
+  const state = planState(c);
+  li.className = "card plan why-scope " + state;
   title.textContent = c.name + (c.origin === "agent" ? " · from chat" : "");
-  const text = planStates[c.state] + (c.note ? " " + c.note : "");
+  const text = planStates[state] + (state === c.state && c.note ? " " + c.note : "");
   if (status.textContent !== text) status.textContent = text;
   if (JSON.stringify(card.steps) !== JSON.stringify(c.steps)) {
     steps.replaceChildren(...(c.steps || []).map((s, i) => tag("li", "", T.stepLabel(s, i))));
@@ -115,25 +128,33 @@ function split() {
 // planWhy is the reason a card button is off, or "" when it is on; Rebuild is a chat message, off when sending is.
 function planWhy(b, ask, send) {
   const c = pl.cards.find((x) => String(x.key) === b.dataset.key) || {};
-  const busy = c.state === "making" || c.state === "previewing" || c.state === "applying";
+  const state = planState(c);
+  const busy = state === "making" || state === "previewing" || state === "applying";
   return ask || {
-    "plan-apply": c.state === "ready" || c.state === "changed" ? "" : planStates[c.state],
-    "plan-draft": c.state === "ready" && !c.draft ? "" : c.draft ? "The draft is shown." : planStates[c.state],
-    "plan-preview": busy || c.state === "applied" || c.state === "stale" || !c.plan ? planStates[c.state] : "",
-    "plan-discard": busy ? planStates[c.state] : "", "plan-rebuild": send,
+    "plan-apply": state === "ready" || state === "changed" ? "" : planStates[state],
+    "plan-draft": state === "ready" && !c.draft ? "" : c.draft ? "The draft is shown." : planStates[state],
+    "plan-preview": busy || state === "applied" || state === "stale" || !c.plan ? planStates[state] : "",
+    "plan-discard": busy ? planStates[state] : "", "plan-rebuild": send,
   }[b.dataset.action] || "";
 }
 
 // planWrite sends a card request (route "" makes a plan; preview, apply or discard acts on a card) with the next
 // number and shows dalcy-ui's refusal of the newest one.
 async function planWrite(route, body) {
+  if (route === "apply") {
+    if (pl.applying.has(body.key)) return;
+    showApplyRequest(body.key, true);
+  }
   const seq = pl.last = ids.next();
   let msg = "";
   try {
     const r = await post("/api/plan" + (route && "/" + route), { ...body, seq });
     if (!r.ok && !refused(r)) msg = (await r.text()).trim();
+    if (r.ok && route === "apply" && pl.nodes.get(body.key)?.card.state !== "applied") await loadPlans();
   } catch (err) {
     msg = err.message;
+  } finally {
+    if (route === "apply") showApplyRequest(body.key, false);
   }
   if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
 }
@@ -150,6 +171,15 @@ function planAction(b) {
       { value: "" }); // the drawer's own draft stays
   } else planWrite(act === "draft" ? "preview" : act, { key: c.key, candidate: c.candidate,
     what: act === "draft" ? "draft" : "still" });
+}
+
+function showApplyRequest(key, pending) {
+  if (pending) pl.applying.add(key);
+  else pl.applying.delete(key);
+  const parts = pl.nodes.get(key);
+  if (parts) updateCard(parts, parts.card);
+  showProposal();
+  controls();
 }
 
 async function loadPlans() {

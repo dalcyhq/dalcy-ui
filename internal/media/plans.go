@@ -260,7 +260,9 @@ func (a *App) apply(s *server.Session, c *Card, candidate string) (int, string) 
 	c.State, c.Note = "applying", ""
 	recs := c.records
 	a.planRev[s]++
+	list := a.cardsLocked(s)
 	a.mu.Unlock()
+	_ = s.Publish("plans", list)
 	end := func(code int, state, note string) (int, string) {
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return code, note
