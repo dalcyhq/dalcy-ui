@@ -52,8 +52,9 @@ type cardList struct {
 }
 
 type applyRefusal struct {
-	Request string `json:"request"`
-	Note    string `json:"note"`
+	Request    string `json:"request"`
+	Note       string `json:"note"`
+	Superseded bool   `json:"superseded,omitempty"`
 }
 
 // planID is the form of dalcy's plan IDs.
@@ -363,12 +364,8 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	}
 	c := a.card(s, req.Key)
 	if kind == "apply-status" {
-		list, ok := a.applyStatusLocked(s, c, req.Token, req.Seq, req.ApplyRequest)
+		list := a.applyStatusLocked(s, c, req.Token, req.Seq, req.ApplyRequest)
 		a.mu.Unlock()
-		if !ok {
-			http.Error(w, "the apply outcome is unavailable", http.StatusConflict)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(list)
 		return
@@ -415,14 +412,17 @@ func (a *App) refuseApplyLocked(s *server.Session, request, note string) {
 }
 
 // applyStatusLocked reads a known outcome or consumes the sequence of a request that has yet to arrive.
-func (a *App) applyStatusLocked(s *server.Session, c *Card, token, seq int64, request string) (cardList, bool) {
+func (a *App) applyStatusLocked(s *server.Session, c *Card, token, seq int64, request string) cardList {
 	if (c == nil || c.ApplyRequest != request) && a.applyRefusals[s].Request != request {
 		if _, newer := a.take(s, "apply", token, seq); !newer {
-			return cardList{}, false
+			list := a.cardsLocked(s)
+			list.Refusal = &applyRefusal{Request: request, Superseded: true,
+				Note: "This Apply request can no longer run. Its earlier outcome is unavailable."}
+			return list
 		}
 		a.refuseApplyLocked(s, request, "Apply did not reach the server and can be tried again.")
 	}
-	return a.cardsLocked(s), true
+	return a.cardsLocked(s)
 }
 
 // previewAgain starts a preview of a card that has a plan and is not applying or applied.

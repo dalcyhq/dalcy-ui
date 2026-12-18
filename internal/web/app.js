@@ -193,15 +193,15 @@ async function loadYouTube() {
     "dalcy-ui did not say whether YouTube is set up; the page asks again when it reconnects.";
   // When dalcy-ui does not answer, the last upload seen stays, so the page keeps asking while it runs.
   const st = got || {}, up = yt.up = got ? st.upload : r && r.status === 404 ? null : yt.up;
-  const line = $("youtube-upload-state");
+  const line = document.getElementById("youtube-upload-state");
   yt.upOff = yt.off || (!st.signed_in ? "Sign in to YouTube first." : !st.final ? "Render the video first." :
     up && up.state === "uploading" ? "An upload is running." : "");
   const busy = up && up.state === "uploading";
-  $("youtube-signed-out").hidden = !!st.signed_in;
-  $("youtube-signed-in").hidden = !st.signed_in;
-  $("youtube-needs-render").hidden = !st.signed_in || !!st.final || !!busy;
-  $("youtube-form").hidden = !st.signed_in || !st.final || !!busy;
-  $("youtube-state").textContent = st.problem || (st.signed_in ?
+  document.getElementById("youtube-signed-out").hidden = !!st.signed_in;
+  document.getElementById("youtube-signed-in").hidden = !st.signed_in;
+  document.getElementById("youtube-needs-render").hidden = !st.signed_in || !!st.final || !!busy;
+  document.getElementById("youtube-form").hidden = !st.signed_in || !st.final || !!busy;
+  document.getElementById("youtube-state").textContent = st.problem || (st.signed_in ?
     (st.identity ? "Signed in as " + st.identity : "Signed in (name unavailable)") : "");
   line.textContent = !up ? (yt.starting ? "Waiting for upload status." : st.final ? "Uploads " + st.final + "." : "") : up.state === "uploading" ?
     "Uploading " + up.name + ": " + size(up.sent) + " of " + size(up.total) + "." :
