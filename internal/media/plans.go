@@ -55,11 +55,15 @@ var planID = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 // setCards changes the session's cards under the lock and sends them.
 func (a *App) setCards(s *server.Session, change func()) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	change()
+	a.publishCardsLocked(s)
+}
+
+// publishCardsLocked keeps the session's latest event in revision order.
+func (a *App) publishCardsLocked(s *server.Session) {
 	a.planRev[s]++
-	list := a.cardsLocked(s)
-	a.mu.Unlock()
-	_ = s.Publish("plans", list)
+	_ = s.Publish("plans", a.cardsLocked(s))
 }
 
 // cardsLocked returns the session's cards. a.mu is held.
@@ -256,13 +260,14 @@ func (a *App) apply(s *server.Session, c *Card, candidate string) (int, string) 
 	case c.State != "ready" && c.State != "changed":
 		a.mu.Unlock()
 		return http.StatusConflict, "this plan is " + c.State
+	case slices.ContainsFunc(a.plans[s], func(card *Card) bool { return card.State == "applying" }):
+		a.mu.Unlock()
+		return http.StatusConflict, "another plan is applying"
 	}
 	c.State, c.Note = "applying", ""
 	recs := c.records
-	a.planRev[s]++
-	list := a.cardsLocked(s)
+	a.publishCardsLocked(s)
 	a.mu.Unlock()
-	_ = s.Publish("plans", list)
 	end := func(code int, state, note string) (int, string) {
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return code, note

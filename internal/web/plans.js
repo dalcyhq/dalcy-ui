@@ -7,7 +7,7 @@
 
 // pl is the cards shown, the buttons of the cards (controls() sets them), and the number of the newest card request,
 // whose refusal, if any, the plans line shows.
-const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map(), applying: new Set() };
+const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map(), applying: null };
 
 const planStates = {
   making: "dalcy is making the plan…", previewing: "dalcy is making the preview…",
@@ -17,7 +17,11 @@ const planStates = {
 };
 
 function planState(c) {
-  return pl.applying.has(c.key) && (c.state === "ready" || c.state === "changed") ? "applying" : c.state;
+  return pl.applying === c.key && (c.state === "ready" || c.state === "changed") ? "applying" : c.state;
+}
+
+function applyingPlan() {
+  return pl.applying !== null || pl.cards.some((c) => c.state === "applying");
 }
 
 // showPlans takes a card list from GET /api/plans or a plans event, unless the page already has a newer one.
@@ -131,7 +135,8 @@ function planWhy(b, ask, send) {
   const state = planState(c);
   const busy = state === "making" || state === "previewing" || state === "applying";
   return ask || {
-    "plan-apply": state === "ready" || state === "changed" ? "" : planStates[state],
+    "plan-apply": state === "ready" || state === "changed" ? (applyingPlan() ? "Another plan is applying." : "") :
+      planStates[state],
     "plan-draft": state === "ready" && !c.draft ? "" : c.draft ? "The draft is shown." : planStates[state],
     "plan-preview": busy || state === "applied" || state === "stale" || !c.plan ? planStates[state] : "",
     "plan-discard": busy ? planStates[state] : "", "plan-rebuild": send,
@@ -142,7 +147,7 @@ function planWhy(b, ask, send) {
 // number and shows dalcy-ui's refusal of the newest one.
 async function planWrite(route, body) {
   if (route === "apply") {
-    if (pl.applying.has(body.key)) return;
+    if (applyingPlan()) return;
     showApplyRequest(body.key, true);
   }
   const seq = pl.last = ids.next();
@@ -150,11 +155,18 @@ async function planWrite(route, body) {
   try {
     const r = await post("/api/plan" + (route && "/" + route), { ...body, seq });
     if (!r.ok && !refused(r)) msg = (await r.text()).trim();
-    if (r.ok && route === "apply" && pl.nodes.get(body.key)?.card.state !== "applied") await loadPlans();
   } catch (err) {
     msg = err.message;
   } finally {
-    if (route === "apply") showApplyRequest(body.key, false);
+    if (route === "apply") {
+      try {
+        await loadPlans();
+      } catch (err) {
+        msg ||= err.message;
+      } finally {
+        showApplyRequest(body.key, false);
+      }
+    }
   }
   if (seq === pl.last) $("plans-note").textContent = $("review-note").textContent = msg;
 }
@@ -174,8 +186,7 @@ function planAction(b) {
 }
 
 function showApplyRequest(key, pending) {
-  if (pending) pl.applying.add(key);
-  else pl.applying.delete(key);
+  pl.applying = pending ? key : null;
   const parts = pl.nodes.get(key);
   if (parts) updateCard(parts, parts.card);
   showProposal();
