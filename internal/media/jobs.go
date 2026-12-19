@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -43,7 +44,7 @@ type Job struct {
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
-	deferDone      bool   // viewer jobs publish done only after their artifact directory is installed
+	viewer         *view
 }
 
 // roles names the files each kind of job registers, by the key dalcy prints them under.
@@ -210,27 +211,23 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		state, msg := stoppedJob(s)
 		return end(state, msg)
 	}
-	useCache := func(sheet uint64) bool {
-		url, ok := a.loadDraftCache(ctx, s, j, args, sheet)
-		if !ok {
-			return false
+	useCache := func(sheet *sync.WaitGroup) (bool, bool) {
+		if sheet != nil {
+			defer sheet.Done()
 		}
-		served := false
-		a.setJob(s, j, func() {
-			if ctx.Err() != nil {
-				return
-			}
-			j.Files = map[string]string{"video": url}
-			if !j.deferDone {
-				j.State, j.ended = "done", time.Now()
-			}
-			served = true
-		})
-		return served
+		url, ok := a.loadDraftCache(ctx, s, j, args)
+		if !ok {
+			return false, false
+		}
+		return true, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 	}
 	_, cacheable := a.draftSettings(j, args)
-	if sheet := a.sheetEpoch.Load(); cacheable && sheet%2 != 0 && useCache(sheet) {
-		return nil, record{}, true
+	if cacheable {
+		if sheet := a.joinSheet(); sheet != nil {
+			if hit, done := useCache(sheet); hit {
+				return nil, record{}, done
+			}
+		}
 	}
 	select {
 	case a.queue <- struct{}{}:
@@ -242,12 +239,11 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return stopped()
 	}
 	if j.Kind == "sheet" {
-		a.sheetEpoch.Add(1)
-		defer a.sheetEpoch.Add(1)
+		defer a.openSheet()()
 	}
 	if cacheable {
-		if useCache(0) {
-			return nil, record{}, true
+		if hit, done := useCache(nil); hit {
+			return nil, record{}, done
 		}
 		if ctx.Err() != nil {
 			return stopped()
@@ -315,15 +311,57 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 		files[role], size = url, n
 	}
-	if ctx.Err() != nil {
-		return stopped()
-	}
-	if !j.deferDone {
-		a.setJob(s, j, func() { j.State, j.Files, j.Size, j.ended = "done", files, size, time.Now() })
-	} else {
-		a.setJob(s, j, func() { j.Files, j.Size = files, size })
+	if !a.finishJob(ctx, s, j, files, size) {
+		return nil, record{}, false
 	}
 	return res.Stdout, r, true
+}
+
+// openSheet admits cached draft lookups while a sheet owns the queue. The returned function stops admission
+// and drains the lookups before runJob releases the queue.
+func (a *App) openSheet() func() {
+	sheet := new(sync.WaitGroup)
+	a.sheetMu.Lock()
+	a.sheetLookups = sheet
+	a.sheetMu.Unlock()
+	return func() {
+		a.sheetMu.Lock()
+		a.sheetLookups = nil
+		a.sheetMu.Unlock()
+		sheet.Wait()
+	}
+}
+
+func (a *App) joinSheet() *sync.WaitGroup {
+	a.sheetMu.Lock()
+	defer a.sheetMu.Unlock()
+	if a.sheetLookups != nil {
+		a.sheetLookups.Add(1)
+	}
+	return a.sheetLookups
+}
+
+func (a *App) finishJob(ctx context.Context, s *server.Session, j *Job, files map[string]string, size int64) bool {
+	var old string
+	done := false
+	a.setJob(s, j, func() {
+		j.ended = time.Now()
+		if ctx.Err() != nil {
+			j.State, j.Error = stoppedJob(s)
+			old = j.dir
+			return
+		}
+		j.State, j.Files, j.Size = "done", files, size
+		done = true
+		if v := j.viewer; v != nil {
+			old = j.dir
+			if v.cur == j {
+				old, v.dirs[j.Kind], v.done = v.dirs[j.Kind], j.dir, j
+			}
+		}
+	})
+	_ = a.remove(old)
+	return done
 }
 
 func stoppedJob(s *server.Session) (string, string) {
@@ -468,7 +506,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
 	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, FPS: p.fps,
-		deferDone: true}
+		viewer: v}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames
@@ -491,22 +529,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	v.cur = j
 	a.work.Go(func() { // the newest request's job replaces the one of its kind before it
 		defer cancel()
-		if _, _, ok := a.runJob(ctx, s, j, ".dalcy/preview", args...); ok {
-			old := j.dir
-			a.setJob(s, j, func() {
-				j.ended = time.Now()
-				if ctx.Err() != nil {
-					j.State, j.Error = stoppedJob(s)
-					j.Files = nil
-					return
-				}
-				j.State = "done"
-				if v.cur == j {
-					old, v.dirs[j.Kind], v.done = v.dirs[j.Kind], j.dir, j
-				}
-			})
-			_ = a.remove(old)
-		}
+		a.runJob(ctx, s, j, ".dalcy/preview", args...)
 	})
 }
 

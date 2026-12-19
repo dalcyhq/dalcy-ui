@@ -71,16 +71,14 @@ func (a *App) draftSettings(j *Job, args []string) (draftCacheSettings, bool) {
 		FPS: j.FPS, Args: slices.Clone(args), Runner: identity.CacheIdentity()}, true
 }
 
-// A nonzero sheet epoch authorizes lookup outside the queue only while the same sheet holds it.
-func (a *App) loadDraftCache(ctx context.Context, s *server.Session, j *Job, args []string, sheet uint64) (string, bool) {
+func (a *App) loadDraftCache(ctx context.Context, s *server.Session, j *Job, args []string) (string, bool) {
 	unlock, err := lockDraftCache(ctx, a.folder)
 	if err != nil {
 		return "", false
 	}
 	defer unlock()
 	settings, ok := a.draftSettings(j, args)
-	if !ok || settings.FPS < 0 || !a.holds(settings.Revision) || ctx.Err() != nil ||
-		(sheet != 0 && a.sheetEpoch.Load() != sheet) {
+	if !ok || settings.FPS < 0 || !a.holds(settings.Revision) || ctx.Err() != nil {
 		return "", false
 	}
 	manifest, err := a.readDraftManifest(ctx)
@@ -106,7 +104,7 @@ func (a *App) loadDraftCache(ctx context.Context, s *server.Session, j *Job, arg
 		return "", false
 	}
 	if !manifest.Readset.record().stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) ||
-		ctx.Err() != nil || (sheet != 0 && a.sheetEpoch.Load() != sheet) {
+		ctx.Err() != nil {
 		return "", false
 	}
 	url, err := s.Register(filepath.Join(j.dir, "draft.mp4"))
