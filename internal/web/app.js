@@ -255,6 +255,7 @@ async function ensureDemoCopy() {
     projectPicker.active = state.active;
     projectPicker.demo = !!state.projects.find((p) => p.id === state.active)?.demo;
     if (!projectPicker.demo) return;
+    stopViewerRequests();
     events.close();
     let copied = false;
     try {
@@ -268,7 +269,8 @@ async function ensureDemoCopy() {
       tl.csrf = ""; tl.token = 0; tl.tokenWait = null; tl.project = null; tl.rev = 0;
       rev = 0; dw.st = null; pl.rev = -1;
       Object.assign(vw, { jobs: [], jobsRev: 0, revision: "", preview: null, shown: null, previous: null,
-        agentID: null, seenAgent: null, final: null, render: null, err: "", finalErr: "" });
+        agentID: null, seenAgent: null, final: null, render: null, err: "", finalErr: "",
+        jobsLive: false, previewAck: 0, previewChecked: 0, previewRejected: 0 });
       await loadProjects();
       for (let i = 0; i < 100 && !tl.project; i++) {
         await loadProject();
@@ -278,7 +280,10 @@ async function ensureDemoCopy() {
       document.getElementById("project-status").textContent = "Made " +
         projectSelect.selectedOptions[0].textContent + "; the demo stays original.";
     } finally {
-      events.reopen();
+      if (!tl.ended) {
+        vw.requestsPaused = false;
+        events.reopen();
+      }
       if (!copied) loadProjects();
     }
   })();
@@ -288,6 +293,7 @@ async function ensureDemoCopy() {
 function reloadProject() {
   if (projectPicker.navigating) return;
   projectPicker.navigating = true;
+  if (typeof stopViewerRequests === "function") stopViewerRequests();
   events.close();
   location.replace("/");
 }
@@ -405,11 +411,17 @@ function confirmDeleteProject() {
 const events = (() => {
   let stream = new EventSource("/api/events?page=media");
   const listeners = [];
+  const listen = (source, name, fn) => source.addEventListener(name, (e) => {
+    if (source === stream) return fn(e);
+  });
   return {
-    addEventListener: (name, fn) => { listeners.push([name, fn]); stream.addEventListener(name, fn); },
-    close: () => stream.close(),
-    reopen: () => { stream = new EventSource("/api/events?page=media"); for (const [n, f] of listeners) stream.addEventListener(n, f); },
-    get readyState() { return stream.readyState; },
+    addEventListener: (name, fn) => { listeners.push([name, fn]); if (stream) listen(stream, name, fn); },
+    close: () => { const previous = stream; stream = null; previous?.close(); },
+    reopen: () => {
+      stream = new EventSource("/api/events?page=media");
+      for (const [n, f] of listeners) listen(stream, n, f);
+    },
+    get readyState() { return stream?.readyState ?? EventSource.CLOSED; },
   };
 })();
 events.addEventListener("project-open", (e) => { if (observeProject(JSON.parse(e.data))) loadProjects(); });
@@ -427,6 +439,7 @@ function sessionEnded() {
   s.className = "ended"; // shown even in the one-line header of a phone on its side
   if (typeof tl === "object") {
     tl.ended = true;
+    if (typeof stopViewerRequests === "function") stopViewerRequests();
     controls();
   }
 }
