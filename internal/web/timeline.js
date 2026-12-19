@@ -124,6 +124,8 @@ const ACTIONS = [
   { name: "youtube-render", run: () => renderFinal() },
   { name: "draft-here", run: () => draft() },
   { name: "next-preview", run: () => nextPreview() },
+  { name: "full-preview", run: () => fullPreview() },
+  { name: "stop-full-preview", local: true, run: () => stopFullPreview() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
   { name: "ask-at-time", local: true, run: () => askAtTime() },
   { name: "open-sheet", run: (img) => openSheet(sheets.get(img.dataset.file)) },
@@ -244,6 +246,8 @@ function controls() {
     "draft-here": ask || noProject,
     "next-preview": ask || noProject ||
       (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
+    "full-preview": ask || noProject || (typeof vw === "object" && vw.progressive?.active ? "A full preview is already running." : ""),
+    "stop-full-preview": typeof vw === "object" && vw.progressive?.active ? "" : "No full preview is running.",
     "final-render": ask || noProject || rendering,
     "youtube-signin": ask || (typeof yt === "object" ? yt.off : "The page is still loading."),
     "youtube-signout": ask || (typeof yt === "object" && yt.up?.state === "uploading" ? "An upload is running." : ""),
