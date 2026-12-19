@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,15 +34,16 @@ type Job struct {
 	Name  string `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
 	Size  int64  `json:"size,omitempty"` // a done final's file size
 	// Revision and Length are a final's project revision and its length in seconds, kept with its file.
-	Revision string            `json:"revision,omitempty"`
-	Length   float64           `json:"length_s,omitempty"`
-	From     int               `json:"from"` // program frames: a draft's range [from, to), or the frame
-	To       int               `json:"to"`
-	FPS      int               `json:"fps,omitempty"`
-	State    string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
-	Elapsed  float64           `json:"elapsed_s"` // seconds it has run, as of this answer
-	Error    string            `json:"error,omitempty"`
-	Files    map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
+	Revision    string            `json:"revision,omitempty"`
+	Length      float64           `json:"length_s,omitempty"`
+	From        int               `json:"from"` // program frames: a draft's range [from, to), or the frame
+	To          int               `json:"to"`
+	FPS         int               `json:"fps,omitempty"`
+	Progressive bool              `json:"progressive,omitempty"`
+	State       string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
+	Elapsed     float64           `json:"elapsed_s"` // seconds it has run, as of this answer
+	Error       string            `json:"error,omitempty"`
+	Files       map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
@@ -55,12 +58,23 @@ var roles = map[string]map[string]string{"sheet": {"output": "image"}, "draft": 
 // view is one kind of a session's numbered requests: "selection", "viewer" (drafts and stills), "scope" (Check
 // with dalcy) or "final" (Render video). token and seq name the newest request it took; cancel stops its current job.
 type view struct {
-	token, seq int64
-	cancel     context.CancelFunc
-	dirs       map[string]string // by kind, the folder of the view's newest done job, which the view owns
-	done       *Job              // the job of that folder
-	cur        *Job              // the job of the newest request
+	token, seq    int64
+	cancel        context.CancelFunc
+	dirs          map[string]string // by kind, the folder of the view's newest done job, which the view owns
+	done          *Job              // the job of that folder
+	cur           *Job              // the job of the newest request
+	series        *previewSeries
+	stopRequested bool
 }
+
+type previewSeries struct {
+	revision string
+	token    int64
+	next     int
+	readset  *record
+}
+
+const maxProgressiveSegmentBytes = 64 << 20
 
 // pagePost gives a loading page its token: a number from the session's own counter, above every token before it.
 // The page sends it with each request, and the server answers it in X-Dalcy-Token.
@@ -68,6 +82,14 @@ func (a *App) pagePost(w http.ResponseWriter, s *server.Session) {
 	a.mu.Lock()
 	a.tokens[s]++
 	t := a.tokens[s]
+	if v := a.views[s]["viewer"]; v != nil && v.cur != nil && v.cur.Progressive &&
+		(v.cur.State == "waiting" || v.cur.State == "running") {
+		v.series = nil
+		v.stopRequested = true
+		if v.cancel != nil {
+			v.cancel()
+		}
+	}
 	a.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"token": %d}`, t)
@@ -209,6 +231,11 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	stopped := func() ([]byte, record, bool) {
 		state, msg := stoppedJob(s)
+		a.mu.Lock()
+		if j.viewer != nil && j.viewer.cur == j && j.viewer.stopRequested {
+			state, msg = "stopped", "stopped by the user"
+		}
+		a.mu.Unlock()
 		return end(state, msg)
 	}
 	useCache := func(sheet *sync.WaitGroup) (bool, bool) {
@@ -222,6 +249,9 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return true, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 	}
 	_, cacheable := a.draftSettings(j, args)
+	if j.Progressive {
+		cacheable = false // every segment must record and match the inputs used by the first segment
+	}
 	if cacheable {
 		if sheet := a.joinSheet(); sheet != nil {
 			if hit, done := useCache(sheet); hit {
@@ -260,7 +290,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	defer func() { _ = dir.Close() }()
 	var rec *recorder
-	if j.Plan != "" || cacheable {
+	if j.Plan != "" || cacheable || j.Progressive {
 		var err error
 		if rec, err = watch(a.folder, j.dir); err != nil {
 			return end("discarded", err.Error())
@@ -269,6 +299,24 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	if a.jobProjectChanged(j) {
 		return a.changed(s, end, "after dalcy-ui checked it")
+	}
+	var previousReadset *record
+	if j.Progressive {
+		a.mu.Lock()
+		if j.viewer.series != nil && j.viewer.series.revision == j.Revision && j.viewer.series.token == j.Token {
+			previousReadset = j.viewer.series.readset
+		}
+		a.mu.Unlock()
+		if previousReadset == nil {
+			snapshot, err := a.projectMediaReadset(ctx, s, j)
+			if err != nil {
+				return end("failed", "project media could not be pinned for the full preview: "+err.Error())
+			}
+			previousReadset = &snapshot
+		}
+		if previousReadset != nil && !previousReadset.stillContext(ctx, a.folder, &a.hashes) {
+			return end("failed", "project media changed between preview segments")
+		}
 	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
 	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, dst, dir, args...)
@@ -296,6 +344,39 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			return end("discarded", err.Error())
 		}
 	}
+	if j.Progressive {
+		if rec == nil || !r.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) ||
+			previousReadset != nil && !previousReadset.stillContext(ctx, a.folder, &a.hashes) {
+			return end("failed", "project inputs changed while the preview segment was rendered")
+		}
+		files := slices.Clone(r.files)
+		links := maps.Clone(r.links)
+		if previousReadset != nil {
+			if !maps.Equal(previousReadset.links, r.links) {
+				return end("failed", "project links changed between preview segments")
+			}
+			files = append(files, previousReadset.files...)
+		}
+		slices.Sort(files)
+		files = slices.Compact(files)
+		digest, err := digestContext(ctx, a.folder, files, links, &a.hashes)
+		if err != nil {
+			return end("failed", "project inputs could not be checked after the preview segment")
+		}
+		combined := record{files: files, skip: r.skip, links: maps.Clone(links), digest: digest}
+		if !combined.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
+			return end("failed", "project inputs changed before the preview segment was ready")
+		}
+		a.mu.Lock()
+		series := j.viewer.series
+		if ctx.Err() != nil || j.viewer.cur != j || series == nil || series.revision != j.Revision ||
+			series.token != j.Token {
+			a.mu.Unlock()
+			return stopped()
+		}
+		series.readset = &combined
+		a.mu.Unlock()
+	}
 	var size int64
 	for key, role := range roles[j.Kind] {
 		file, _ := out[key].(string)
@@ -315,6 +396,52 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return nil, record{}, false
 	}
 	return res.Stdout, r, true
+}
+
+// projectMediaReadset pins every source named by the loaded project before the first progressive segment starts.
+func (a *App) projectMediaReadset(ctx context.Context, s *server.Session, j *Job) (record, error) {
+	a.mu.Lock()
+	p := a.projects[s]
+	if p.State != "ready" || p.revision != j.Revision {
+		a.mu.Unlock()
+		return record{}, errors.New("the loaded project revision changed")
+	}
+	paths := make([]string, 0, len(p.Media))
+	for _, source := range p.Media {
+		if source.File == "" {
+			continue
+		}
+		path := source.File
+		if filepath.IsAbs(path) {
+			rel, err := filepath.Rel(a.folder, path)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				a.mu.Unlock()
+				return record{}, errors.New("a project source is outside its folder")
+			}
+			path = rel
+		}
+		path = filepath.Clean(path)
+		if path == "." || path == ".." || filepath.IsAbs(path) || strings.HasPrefix(path, ".."+string(filepath.Separator)) {
+			a.mu.Unlock()
+			return record{}, errors.New("a project source has an unsafe path")
+		}
+		paths = append(paths, path)
+	}
+	a.mu.Unlock()
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	links, err := linkTable(a.folder, j.dir)
+	if err != nil {
+		return record{}, err
+	}
+	digest, err := digestContext(ctx, a.folder, paths, links, &a.hashes)
+	if err != nil {
+		return record{}, err
+	}
+	if !a.holds(j.Revision) {
+		return record{}, errors.New("the project file changed while its sources were pinned")
+	}
+	return record{files: paths, skip: j.dir, links: links, digest: digest}, nil
 }
 
 // openSheet admits cached draft lookups while a sheet owns the queue. The returned function stops admission
@@ -348,6 +475,9 @@ func (a *App) finishJob(ctx context.Context, s *server.Session, j *Job, files ma
 		j.ended = time.Now()
 		if ctx.Err() != nil {
 			j.State, j.Error = stoppedJob(s)
+			if j.viewer != nil && j.viewer.cur == j && j.viewer.stopRequested {
+				j.State, j.Error = "stopped", "stopped by the user"
+			}
 			old = j.dir
 			return
 		}
@@ -401,6 +531,26 @@ func (a *App) artifact(s *server.Session, out string, j *Job, file string) (stri
 	if j.Kind == "final" {
 		return s.Download(filepath.Join(j.dir, rel), j.Name)
 	}
+	if j.Progressive && j.Kind == "draft" {
+		var size int64
+		if err := a.inRoot(func(root *os.Root) error {
+			info, err := root.Stat(filepath.Join(j.dir, rel))
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				return errors.New("the preview segment is not a regular file")
+			}
+			size = info.Size()
+			return nil
+		}); err != nil {
+			return "", 0, err
+		}
+		if size < 1 || size > maxProgressiveSegmentBytes {
+			return "", 0, fmt.Errorf("the preview segment is empty or exceeds the %d MiB limit",
+				maxProgressiveSegmentBytes/(1<<20))
+		}
+	}
 	url, err := s.Register(filepath.Join(j.dir, rel))
 	return url, 0, err
 }
@@ -443,19 +593,36 @@ func (a *App) remove(dirs ...string) (err error) {
 // supersedes the one before it, which stops before the new one starts.
 func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	var req struct {
-		Token    int64
-		Seq      int64
-		Kind     string
-		Revision string
-		Frame    int
+		Token       int64
+		Seq         int64
+		Kind        string
+		Revision    string
+		Frame       int
+		Progressive bool
+		Cancel      bool
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || roles[req.Kind] == nil || req.Kind == "sheet" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+		(!req.Cancel && (roles[req.Kind] == nil || req.Kind == "sheet")) || req.Cancel && req.Progressive {
 		http.Error(w, "a viewer request takes token, seq, kind (draft, still, scope or final), revision and frame", 400)
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.current(w, s, req.Token) {
+		return
+	}
+	if req.Cancel {
+		v, newer := a.take(s, "viewer", req.Token, req.Seq)
+		if newer {
+			v.series = nil
+			if v.cur != nil && (v.cur.State == "waiting" || v.cur.State == "running") {
+				v.stopRequested = true
+				if v.cancel != nil {
+					v.cancel()
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	p := a.projects[s]
@@ -467,13 +634,41 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, fmt.Sprintf("frame %d is outside the program (0 to %d)", req.Frame, p.frames-1), 400)
 		return
 	}
-	v, newer := a.take(s, cmp.Or(map[string]string{"scope": "scope", "final": "final"}[req.Kind], "viewer"), req.Token,
-		req.Seq)
+	viewKind := cmp.Or(map[string]string{"scope": "scope", "final": "final"}[req.Kind], "viewer")
+	if req.Progressive {
+		if req.Kind != "draft" {
+			http.Error(w, "progressive segments must be draft requests", http.StatusBadRequest)
+			return
+		}
+		if req.Frame != 0 {
+			v := a.views[s]["viewer"]
+			if v == nil || v.series == nil || v.series.revision != req.Revision ||
+				v.series.token != req.Token || v.series.next != req.Frame {
+				http.Error(w, "the next preview segment does not continue the active range", http.StatusConflict)
+				return
+			}
+		}
+	}
+	if v := a.views[s][viewKind]; v != nil && (req.Token < v.token || req.Token == v.token && req.Seq <= v.seq) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	v, newer := a.take(s, viewKind, req.Token, req.Seq)
 	if !newer {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false)
+	if req.Progressive {
+		end := min(req.Frame+4*max(p.fps, 1), p.frames)
+		var readset *record
+		if req.Frame != 0 && v.series != nil {
+			readset = v.series.readset
+		}
+		v.series = &previewSeries{revision: req.Revision, token: req.Token, next: end, readset: readset}
+	} else if viewKind == "viewer" {
+		v.series = nil
+	}
+	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false, req.Progressive)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -493,25 +688,32 @@ func (a *App) Preview(s *server.Session, revision string) error {
 		v = &view{dirs: map[string]string{}}
 		a.views[s]["viewer"] = v
 	}
-	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true)
+	v.series = nil
+	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false)
 	return nil
 }
 
 // startViewLocked starts one viewer job. The caller holds a.mu.
-func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64, fullDraft bool) {
+func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64,
+	fullDraft, progressive bool) {
 	p := a.projects[s]
 	if v.cancel != nil {
 		v.cancel()
 	}
 	ctx, cancel := context.WithCancel(s.Context())
 	v.cancel = cancel
+	v.stopRequested = false
 	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, FPS: p.fps,
-		viewer: v}
+		Progressive: progressive, viewer: v}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames
 		args = []string{"render", "--draft", "--json"}
-		if !fullDraft {
+		if progressive {
+			fps := max(p.fps, 1)
+			j.From, j.To = frame, min(frame+4*fps, p.frames)
+			args = append(args, "--range", fmt.Sprintf("%df-%df", j.From, j.To))
+		} else if !fullDraft {
 			// Browser previews cover one second before the requested frame and four seconds after it.
 			fps := max(p.fps, 1)
 			j.From, j.To = max(frame-fps, 0), min(frame+4*fps, p.frames)
@@ -528,7 +730,14 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	a.registerJobLocked(s, j)
 	v.cur = j
 	a.work.Go(func() { // the newest request's job replaces the one of its kind before it
-		defer cancel()
+		defer func() {
+			cancel()
+			a.mu.Lock()
+			if v.cur == j {
+				v.cancel = nil
+			}
+			a.mu.Unlock()
+		}()
 		a.runJob(ctx, s, j, ".dalcy/preview", args...)
 	})
 }

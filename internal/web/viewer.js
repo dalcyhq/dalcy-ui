@@ -123,7 +123,8 @@ V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
-  jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0 };
+  jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0,
+  progressive: null };
 
 function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
 
@@ -149,20 +150,24 @@ function show() {
   const job = active ? (vw.agentID !== null && vw.preview?.id === vw.agentID ? vw.preview :
     ([vw.preview, ...vw.jobs].find(mine) || null)) : retained;
   vw.shown = job?.state === "done" && (job.files?.video || job.files?.image) ? job : null;
+  const progressive = vw.progressive;
+  const progressiveCurrent = progressive?.current || progressive?.fallback;
+  if (progressiveCurrent) vw.shown = progressiveCurrent.job;
   if (vw.shown) vw.previous = vw.shown;
   const missing = active && !job && (vw.agentID !== null || vw.previewChecked >= seq);
   const rejected = active && !job && vw.previewRejected === seq;
   const updating = !!c && vw.jobsLive && ((active && !missing && !rejected && (!job || pendingJob(job))) || pendingJob(vw.render));
-  const picture = vw.shown || ((updating || !vw.jobsLive || missing || rejected) && vw.previous);
+  const picture = progressiveCurrent?.job || vw.shown || ((updating || !vw.jobsLive || missing || rejected) && vw.previous);
   const out = picture?.files || {};
-  if (out.video && video.getAttribute("src") !== out.video) video.src = out.video;
+  const videoSource = progressiveCurrent?.url || out.video;
+  if (videoSource && video.getAttribute("src") !== videoSource) video.src = videoSource;
   if (out.image && image.getAttribute("src") !== out.image) image.src = out.image;
-  video.hidden = !out.video;
+  video.hidden = !videoSource;
   image.hidden = !out.image;
-  if ((video.hidden || updating) && !video.paused) video.pause();
+  if ((video.hidden || updating && !progressive?.active) && !video.paused) video.pause();
   $("viewer-updating").hidden = !updating;
   $("result-picture").classList.toggle("updating-empty", updating && !out.video && !out.image);
-  const status = !vw.jobsLive ? "Preview status unavailable." :
+  const status = progressive ? progressiveStatus(progressive, c) : !vw.jobsLive ? "Preview status unavailable." :
     missing ? "Preview job is no longer available." :
     rejected ? "Preview request expired." :
     job ? V.jobName(job, c.fps) + " · " + V.jobState(job, elapsed(job, performance.now())) :
@@ -171,6 +176,57 @@ function show() {
   $("viewer-label").textContent = [status, ...warnings, active && vw.err ? vw.err : ""].filter(Boolean).join(" ");
   showTime();
   controls();
+}
+
+function progressiveStatus(p, c) {
+  const fps = Math.max(c?.fps || 1, 1), segment = p.current?.job;
+  if (p.error) return "Full preview stopped: " + p.error;
+  if (p.complete) return "Full preview complete.";
+  if (p.message) return p.message;
+  if (!p.active) return p.message || "Full preview stopped.";
+  if (!segment) return p.pendingFrom === null ? "Starting the full preview…" : "Rendering the first preview segment…";
+  const playing = "Full preview · " + T.timecode(segment.from, fps) + "–" + T.timecode(segment.to, fps);
+  if (p.queued) return playing + " · next segment is ready";
+  if (p.pendingFrom !== null) return playing + " · rendering the next segment";
+  return playing + " · waiting for the next segment";
+}
+
+function revokeSegment(segment) {
+  if (segment?.url?.startsWith("blob:")) URL.revokeObjectURL(segment.url);
+}
+
+function clearProgressive() {
+  const p = vw.progressive;
+  if (!p) return;
+  p.fetchController?.abort();
+  revokeSegment(p.current);
+  revokeSegment(p.queued);
+  revokeSegment(p.fallback);
+  vw.progressive = null;
+}
+
+async function boundedSegment(url, signal) {
+  const response = await fetch(url, { cache: "no-store", signal });
+  if (!response.ok || !response.body) throw new Error("could not read the rendered segment (HTTP " + response.status + ")");
+  const reader = response.body.getReader(), chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > 64 * 1024 * 1024) {
+        await reader.cancel();
+        throw new Error("the segment exceeds the 64 MiB browser limit");
+      }
+      chunks.push(part.value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  }
+  if (size < 1) throw new Error("the rendered segment is empty");
+  return URL.createObjectURL(new Blob(chunks, { type: "video/mp4" }));
 }
 
 // showJobs fills the activity list, newest first; a running job has a moving bar, since dalcy reports no progress. times
@@ -214,10 +270,130 @@ function setJobs(list, refresh = false) {
     vw.revision = vw.preview.revision;
     vw.kind = "draft";
   }
+  if (vw.progressive?.active) observeProgressive(vw.preview, vw.progressive);
+  else if (vw.progressive && vw.preview?.state === "done" &&
+      vw.preview.id === vw.send.latest() && !vw.preview.progressive) clearProgressive();
   vw.at = performance.now();
   showJobs();
   show();
   showFinal();
+}
+
+function observeProgressive(job, p) {
+  if (!job || !job.progressive || job.revision !== p.revision || job.token !== tl.token ||
+      job.id !== p.requestSeq || job.from !== p.pendingFrom) return;
+  if (pendingJob(job)) return;
+  if (job.state !== "done" || !job.files?.video) {
+    failProgressive(p, job.error || "the next segment " + job.state);
+    return;
+  }
+  if (p.handled === job.id) return;
+  p.handled = job.id;
+  void loadProgressiveSegment(job, p);
+}
+
+async function loadProgressiveSegment(job, p) {
+  let url;
+  const controller = new AbortController();
+  p.fetchController = controller;
+  try {
+    url = await boundedSegment(job.files.video, controller.signal);
+  } catch (err) {
+    if (p.fetchController === controller) p.fetchController = null;
+    failProgressive(p, err.message || String(err));
+    return;
+  }
+  if (p.fetchController === controller) p.fetchController = null;
+  if (vw.progressive !== p || !p.active) {
+    URL.revokeObjectURL(url);
+    return;
+  }
+  if (p.revision !== check()?.revision) {
+    URL.revokeObjectURL(url);
+    failProgressive(p, "the project changed while the segment was loading");
+    return;
+  }
+  const segment = { job, url };
+  p.pendingFrom = null;
+  if (!p.current) {
+    p.current = segment;
+    revokeSegment(p.fallback);
+    p.fallback = null;
+    p.nextFrame = job.to;
+    show();
+    const video = $("viewer-video");
+    video.play().catch(() => { p.message = "Press Play to start; the next segment will render in the background."; show(); });
+    requestProgressiveNext(p);
+    return;
+  }
+  if (job.from !== p.current.job.to) {
+    URL.revokeObjectURL(url);
+    failProgressive(p, "the next segment did not continue at the previous end");
+    return;
+  }
+  p.queued = segment;
+  show();
+  if ($("viewer-video").ended) advanceProgressive(p);
+}
+
+function requestProgressiveNext(p) {
+  if (vw.progressive !== p || !p.active || !p.current || p.pendingFrom !== null || p.queued) return;
+  const c = check();
+  if (!c || c.revision !== p.revision || tl.stale || tl.ended || vw.requestsPaused) {
+    failProgressive(p, "the project changed or the page ended");
+    return;
+  }
+  if (p.nextFrame >= c.frames) {
+    p.active = false;
+    p.complete = true;
+    p.message = "Full preview complete.";
+    show();
+    return;
+  }
+  p.pendingFrom = p.nextFrame;
+  p.message = "";
+  requestPreview("draft", p.pendingFrom, true);
+}
+
+function advanceProgressive(p) {
+  if (vw.progressive !== p || !p.active || !p.queued) {
+    if (vw.progressive === p && p.active && !p.queued) {
+      p.message = "Waiting for the next segment to finish rendering.";
+      show();
+    }
+    return;
+  }
+  const old = p.current;
+  p.current = p.queued;
+  p.queued = null;
+  p.nextFrame = p.current.job.to;
+  vw.shown = p.current.job;
+  show();
+  revokeSegment(old);
+  $("viewer-video").play().catch(() => {
+    p.message = "Press Play to continue; the next segment will render in the background.";
+    show();
+  });
+  requestProgressiveNext(p);
+}
+
+function cancelProgressiveRequest(revision) {
+  // A newer page token already cancels its predecessor server-side; ended sessions cancel their job context.
+  if (tl.stale || tl.ended || !tl.token) return Promise.resolve();
+  return post("/api/view", { cancel: true, seq: ids.next(), revision });
+}
+
+function failProgressive(p, message) {
+  if (vw.progressive !== p || !p.active) return;
+  p.active = false;
+  p.fetchController?.abort();
+  p.fetchController = null;
+  p.error = String(message).slice(0, 500);
+  p.pendingFrom = null;
+  revokeSegment(p.queued);
+  p.queued = null;
+  void cancelProgressiveRequest(p.revision).catch(() => {});
+  show();
 }
 
 // renderFinal asks dalcy-ui for a final render of the whole program (Render video).
@@ -273,6 +449,11 @@ function loseJobStatus() {
 
 function stopViewerRequests() {
   vw.requestsPaused = true;
+  if (vw.progressive?.active) {
+    vw.progressive.active = false;
+    void cancelProgressiveRequest(vw.progressive.revision).catch(() => {});
+  }
+  clearProgressive();
   if (!vw.shown) vw.revision = "";
   vw.send.reset();
   vw.finalSend.reset();
@@ -286,6 +467,11 @@ function viewerSender(set, preview = false) {
     const version = tl.projectVersion, request = JSON.parse(body);
     const response = await post("/api/view", { ...request, seq }, signal);
     signal.throwIfAborted();
+    if (request.progressive && response.status !== 204 && vw.progressive?.requestSeq === seq) {
+      if (response.status === 409) loadProject();
+      failProgressive(vw.progressive, "the server rejected a preview segment (HTTP " + response.status + ")");
+      return;
+    }
     await answer(response);
     if (!preview || signal.aborted || tl.stale || tl.ended || vw.requestsPaused ||
         version !== tl.projectVersion || request.revision !== check()?.revision || seq !== vw.send.latest()) return;
@@ -293,24 +479,71 @@ function viewerSender(set, preview = false) {
     if (response.status !== 204) return;
     vw.previewAck = seq;
     void loadJobs();
-  }, 250, setTimeout, clearTimeout, (err) => { set(err ? "the request did not reach dalcy-ui; retrying. " + err : ""); },
+  }, 250, setTimeout, clearTimeout, (err) => {
+    if (preview && vw.progressive?.active && vw.progressive.requestSeq === vw.send.latest()) {
+      failProgressive(vw.progressive, "the segment request failed: " + String(err).slice(0, 400));
+    } else set(err ? "the request did not reach dalcy-ui; retrying. " + err : "");
+  },
   WAIT_MS, ids.next);
 }
 
-function requestPreview(kind, frame) {
+function requestPreview(kind, frame, progressive = false) {
   const c = check();
   if (!c || c.frames < 1 || tl.stale || tl.ended || vw.requestsPaused) return;
+  if (!progressive && vw.progressive) {
+    if (vw.progressive.active) stopFullPreview();
+    clearProgressive();
+  }
   vw.revision = c.revision;
   vw.agentID = null;
   vw.kind = kind;
   vw.requested = frame;
   vw.err = "";
-  vw.send(JSON.stringify({ kind, revision: c.revision, frame }), true);
+  const request = { kind, revision: c.revision, frame };
+  if (progressive) request.progressive = true;
+  vw.send(JSON.stringify(request), true);
+  if (progressive && vw.progressive) vw.progressive.requestSeq = vw.send.latest();
   show();
 }
 
 function draft() { requestPreview("draft", program() ?? 0); }
 function nextPreview() { requestPreview("draft", vw.shown.to); }
+
+function fullPreview() {
+  const c = check();
+  if (!c || c.frames < 1 || tl.stale || tl.ended || vw.requestsPaused || vw.progressive?.active) return;
+  const old = vw.progressive;
+  const fallback = old?.current || old?.fallback || null;
+  revokeSegment(old?.queued);
+  if (old?.fallback && old.fallback !== fallback) revokeSegment(old.fallback);
+  vw.progressive = { active: true, revision: c.revision, current: null, queued: null, fallback,
+    pendingFrom: 0, nextFrame: 0, requestSeq: 0, handled: 0, message: "", error: "", complete: false };
+  requestPreview("draft", 0, true);
+}
+
+function stopFullPreview() {
+  const p = vw.progressive;
+  if (!p?.active) return;
+  p.active = false;
+  p.fetchController?.abort();
+  p.fetchController = null;
+  p.message = "Stopping the full preview…";
+  p.pendingFrom = null;
+  revokeSegment(p.queued);
+  p.queued = null;
+  show();
+  void cancelProgressiveRequest(p.revision).then(answer).then(() => {
+    if (vw.progressive !== p) return;
+    p.message = p.current ? "Full preview stopped at " + T.timecode(p.current.job.to, check()?.fps || 24) + "." :
+      "Full preview stopped before the first segment was ready.";
+    show();
+    void loadJobs();
+  }).catch((err) => {
+    if (vw.progressive !== p) return;
+    p.error = "stop request failed: " + String(err).slice(0, 300);
+    show();
+  });
+}
 
 // previewLive asks for a draft when the page shows no preview of the live revision and can send one, so Result opens
 // on a preview of each new revision, the first included. It runs when a project shows (once the page has its token)
@@ -350,10 +583,16 @@ function startViewer() {
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
   const video = $("viewer-video");
   video.addEventListener("error", () => {
-    if (vw.shown?.kind === "draft") requestPreview("still", vw.requested);
+    if (vw.progressive?.active) failProgressive(vw.progressive, "the browser could not decode a preview segment");
+    else if (vw.shown?.kind === "draft") requestPreview("still", vw.requested);
   });
+  video.addEventListener("ended", () => { if (vw.progressive?.active) advanceProgressive(vw.progressive); });
   video.addEventListener("timeupdate", showTime);
   document.addEventListener("project", () => {
+    if (vw.progressive?.active && vw.progressive.revision !== check()?.revision) {
+      failProgressive(vw.progressive, "the project changed; the full preview stopped");
+      video.pause();
+    }
     if (!previewLive()) show();
     showFinal();
   });
