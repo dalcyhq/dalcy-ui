@@ -93,17 +93,25 @@ func (a *App) loadDraftCache(ctx context.Context, s *server.Session, j *Job, arg
 		!a.holds(settings.Revision) {
 		return "", false
 	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			_ = a.remove(j.dir)
+		}
+	}()
 	digest, err := a.copyCachedDraft(ctx, j.dir, manifest)
 	if err != nil || digest != manifest.SHA256 || !a.holds(settings.Revision) {
 		return "", false
 	}
-	if !manifest.Readset.record().stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) {
+	if !manifest.Readset.record().stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) ||
+		ctx.Err() != nil {
 		return "", false
 	}
 	url, err := s.Register(filepath.Join(j.dir, "draft.mp4"))
 	if err != nil {
 		return "", false
 	}
+	accepted = true
 	return url, true
 }
 
