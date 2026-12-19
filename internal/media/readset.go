@@ -40,6 +40,7 @@ const changed = unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_MOVED_FROM | unix.IN_M
 // recorder watches every directory of the folder but the output folder for one preview job.
 type recorder struct {
 	folder, skip string
+	ignoreRead   map[string]bool // app-owned draft output paths served while the next segment renders
 	fd           int
 	dirs         map[int]string // watch descriptor to directory, relative to the folder
 	links        map[string]string
@@ -48,7 +49,7 @@ type recorder struct {
 
 // watch takes the link table and starts the watches before the job starts. It fails when a directory of the folder
 // cannot be watched (unreadable, or the watch limit reached), and the preview is then not made.
-func watch(folder, skip string) (*recorder, error) {
+func watch(folder, skip string, ignoreRead ...string) (*recorder, error) {
 	links, err := linkTable(folder, skip)
 	if err != nil {
 		return nil, err
@@ -57,7 +58,19 @@ func watch(folder, skip string) (*recorder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dalcy-ui cannot watch the folder: %w", err)
 	}
-	r := &recorder{folder: folder, skip: skip, fd: fd, dirs: map[int]string{}, links: links, read: map[string]bool{}}
+	ignored := make(map[string]bool, len(ignoreRead))
+	for _, p := range ignoreRead {
+		if p == "" {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			_ = unix.Close(fd)
+			return nil, fmt.Errorf("dalcy-ui cannot ignore an unsafe previous artifact path")
+		}
+		ignored[clean] = true
+	}
+	r := &recorder{folder: folder, skip: skip, ignoreRead: ignored, fd: fd, dirs: map[int]string{}, links: links, read: map[string]bool{}}
 	err = filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
@@ -112,6 +125,10 @@ func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) 
 			}
 			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" && ev.Mask&unix.IN_ISDIR == 0 {
 				p := filepath.Join(dir, name)
+				if r.ignoreRead[p] {
+					got[p] |= ev.Mask
+					continue
+				}
 				if ev.Mask&unix.IN_OPEN != 0 && got[p]&(unix.IN_CREATE|unix.IN_MOVED_TO) == 0 {
 					r.read[p] = true
 				}

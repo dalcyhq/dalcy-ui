@@ -47,6 +47,7 @@ type Job struct {
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
+	artifactPath   string // a draft's registered output path relative to the project folder
 	viewer         *view
 }
 
@@ -289,10 +290,18 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return end("failed", err.Error())
 	}
 	defer func() { _ = dir.Close() }()
+	var previousArtifact string
+	if j.Progressive {
+		a.mu.Lock()
+		if done := j.viewer.done; done != nil && done.Kind == "draft" {
+			previousArtifact = done.artifactPath
+		}
+		a.mu.Unlock()
+	}
 	var rec *recorder
 	if j.Plan != "" || cacheable || j.Progressive {
 		var err error
-		if rec, err = watch(a.folder, j.dir); err != nil {
+		if rec, err = watch(a.folder, j.dir, previousArtifact); err != nil {
 			return end("discarded", err.Error())
 		}
 		defer rec.close()
@@ -552,6 +561,11 @@ func (a *App) artifact(s *server.Session, out string, j *Job, file string) (stri
 		}
 	}
 	url, err := s.Register(filepath.Join(j.dir, rel))
+	if err == nil && j.Kind == "draft" {
+		a.mu.Lock()
+		j.artifactPath = filepath.Join(j.dir, rel)
+		a.mu.Unlock()
+	}
 	return url, 0, err
 }
 
