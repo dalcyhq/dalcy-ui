@@ -14,7 +14,7 @@ env:
   FFMPEG_SHA256: 1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173
 
 jobs:
-  # Runs every test. The sandbox tests need bubblewrap, FFmpeg and the dalcy commit named in .github/dalcy-ref.
+  # Runs the non-browser tests. The sandbox tests need bubblewrap, FFmpeg and the pinned dalcy commit.
   suite:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -47,9 +47,39 @@ jobs:
           go install "github.com/dalcyhq/dalcy/cmd/dalcy@$(cat .github/dalcy-ref)"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: go build ./...
-      # The web tests start Chrome; they run after the rest, apart from the sandbox tests' hundreds of bubblewrap runs.
-      # Beside them, Chrome's start has waited on the kernel for over 10 s.
       - run: go test -race -timeout 15m $(go list ./... | grep -v '/internal/web$')
+
+  # Chrome runs on a separate hosted runner, so it cannot contend with suite's bubblewrap tests.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out private tests
+        uses: ./.github/actions/private-tests
+        with:
+          app-id: ${{ vars.DALCY_TEST_APP_ID }}
+          private-key: ${{ secrets.DALCY_TEST_APP_PRIVATE_KEY }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install the pinned FFmpeg
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          echo "$FFMPEG_SHA256  $RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib64 /lib64 --symlink usr/lib /lib -- /usr/bin/true
+      - name: Install the pinned dalcy
+        run: |
+          go install "github.com/dalcyhq/dalcy/cmd/dalcy@$(cat .github/dalcy-ref)"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Verify browser and H.264 draft playback
         env:
           DALCY_UI_REQUIRE_H264: "1"
@@ -57,7 +87,7 @@ jobs:
 
   # The one check to require: it passes only when every test job passed.
   test:
-    needs: [suite]
+    needs: [suite, browser]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
