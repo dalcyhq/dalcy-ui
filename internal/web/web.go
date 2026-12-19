@@ -19,6 +19,6 @@ func ServeFiles(w http.ResponseWriter, r *http.Request, files fs.FS) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; "+
-		"form-action 'none'; frame-ancestors 'none'")
+		"form-action 'none'; frame-ancestors 'none'; media-src 'self' blob:")
 	http.FileServerFS(files).ServeHTTP(w, r)
 }
