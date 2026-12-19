@@ -480,7 +480,7 @@ function viewerSender(set, preview = false) {
     vw.previewAck = seq;
     void loadJobs();
   }, 250, setTimeout, clearTimeout, (err) => {
-    if (preview && vw.progressive?.active && vw.progressive.requestSeq === vw.send.latest()) {
+    if (err && preview && vw.progressive?.active && vw.progressive.requestSeq === vw.send.latest()) {
       failProgressive(vw.progressive, "the segment request failed: " + String(err).slice(0, 400));
     } else set(err ? "the request did not reach dalcy-ui; retrying. " + err : "");
   },
