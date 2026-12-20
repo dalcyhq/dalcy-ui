@@ -290,8 +290,8 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no session", http.StatusUnauthorized)
 		return
 	}
+	w.Header().Set("X-Dalcy-Project", in.version)
 	if in.build != nil {
-		w.Header().Set("X-Dalcy-Project", in.version)
 		if v := r.Header.Get("X-Dalcy-Project"); v != "" && v != in.version {
 			http.Error(w, "The active project changed.", http.StatusConflict)
 			return
