@@ -831,7 +831,7 @@ function stopFullPreview() {
 // on a new page session and asks for a first draft only when no verified segment exists.
 function previewLive() {
   const c = check();
-  if (!c || vw.revision === c.revision && !vw.fullPreviewRequested ||
+  if (!c || !tl.projectVersion || vw.revision === c.revision && !vw.fullPreviewRequested ||
       vw.restoreRevision === c.revision || tl.stale || tl.ended ||
       !tl.online || tl.link === "failed") return false;
   const revision = c.revision;
