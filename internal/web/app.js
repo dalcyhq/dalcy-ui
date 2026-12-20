@@ -270,7 +270,9 @@ async function ensureDemoCopy() {
       rev = 0; dw.st = null; pl.rev = -1;
       Object.assign(vw, { jobs: [], jobsRev: 0, revision: "", preview: null, shown: null, previous: null,
         agentID: null, seenAgent: null, final: null, render: null, err: "", finalErr: "",
-        jobsLive: false, previewAck: 0, previewChecked: 0, previewRejected: 0 });
+        jobsLive: false, previewAck: 0, previewChecked: 0, previewRejected: 0, progressive: null, coverage: null,
+        resumeFrame: null, coverageNotice: "", seekTarget: null, restoreRevision: "", cacheCheckedRevision: "",
+        fullPreviewRequested: false, savedSegments: [], timelineScrubbing: false, coverageLabelKey: "", videoSource: "" });
       await loadProjects();
       for (let i = 0; i < 100 && !tl.project; i++) {
         await loadProject();
@@ -283,6 +285,10 @@ async function ensureDemoCopy() {
       if (!tl.ended) {
         vw.requestsPaused = false;
         events.reopen();
+        if (copied) {
+          vw.restoreRevision = "";
+          previewLive();
+        }
       }
       if (!copied) loadProjects();
     }

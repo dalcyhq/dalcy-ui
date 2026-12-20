@@ -647,12 +647,14 @@ async function loadProgressiveCache() {
   const c = check();
   if (!c || tl.ended || tl.stale || vw.requestsPaused) return false;
   const revision = c.revision;
+  const projectVersion = tl.projectVersion;
   try {
     const [response, listing] = await timed(async (signal) => {
       const r = await fetch("/api/progressive-cache", { cache: "no-store", signal });
       if (!r.ok) throw new Error("saved preview range check failed");
       return [r, await r.json()];
     });
+    if (tl.projectVersion !== projectVersion || response.headers.get("X-Dalcy-Project") !== projectVersion) return false;
     if (!response.ok || !projectResponse(response) || check()?.revision !== revision || listing?.revision !== revision) {
       return false;
     }
@@ -665,6 +667,7 @@ async function loadProgressiveCache() {
     show();
     return true;
   } catch {
+    if (tl.projectVersion !== projectVersion || check()?.revision !== revision) return false;
     vw.savedSegments = [];
     vw.cacheCheckedRevision = "";
     vw.coverageNotice = "Saved preview sections could not be checked.";
@@ -832,22 +835,26 @@ function previewLive() {
       vw.restoreRevision === c.revision || tl.stale || tl.ended ||
       !tl.online || tl.link === "failed") return false;
   const revision = c.revision;
+  const projectVersion = tl.projectVersion;
   vw.restoreRevision = revision;
   vw.coverageNotice = "Checking for saved Full preview sections before rendering.";
   show();
   void (async () => {
     let loaded = await loadProgressiveCache();
-    if (vw.restoreRevision !== revision || check()?.revision !== revision || tl.stale || tl.ended ||
+    if (vw.restoreRevision !== revision || tl.projectVersion !== projectVersion || check()?.revision !== revision ||
+        tl.stale || tl.ended ||
         vw.requestsPaused || vw.revision === revision && !vw.fullPreviewRequested) return;
     if (!loaded) {
       vw.coverageNotice = "Saved sections could not be checked. Retrying once before any automatic render.";
       show();
       await new Promise((resolve) => setTimeout(resolve, 250));
-      if (vw.restoreRevision !== revision || check()?.revision !== revision || tl.stale || tl.ended ||
+      if (vw.restoreRevision !== revision || tl.projectVersion !== projectVersion || check()?.revision !== revision ||
+          tl.stale || tl.ended ||
           vw.requestsPaused || vw.revision === revision && !vw.fullPreviewRequested) return;
       loaded = await loadProgressiveCache();
     }
-    if (vw.restoreRevision !== revision || check()?.revision !== revision || tl.stale || tl.ended ||
+    if (vw.restoreRevision !== revision || tl.projectVersion !== projectVersion || check()?.revision !== revision ||
+        tl.stale || tl.ended ||
         !tl.online || tl.link === "failed" || vw.requestsPaused ||
         vw.revision === revision && !vw.fullPreviewRequested) return;
     if (!loaded) {
