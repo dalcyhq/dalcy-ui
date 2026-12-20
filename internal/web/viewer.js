@@ -729,7 +729,17 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
 }
 
 function draft() { requestPreview("draft", program() ?? 0); }
-function nextPreview() { requestPreview("draft", vw.shown.to, false, true); }
+function nextPreview() {
+  const c = check(), frame = vw.shown?.to;
+  if (!c || !Number.isInteger(frame) || frame >= c.frames) return;
+  const saved = vw.savedSegments.some((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
+  const queued = vw.progressive?.queued?.job;
+  if (saved || queued && frame >= queued.from && frame < queued.to) {
+    navigatePreview(frame);
+    return;
+  }
+  requestPreview("draft", frame, false, true);
+}
 
 function fullPreview() {
   const c = check();
