@@ -654,10 +654,13 @@ async function loadProgressiveCache() {
       if (!r.ok) throw new Error("saved preview range check failed");
       return [r, await r.json()];
     });
-    if (tl.projectVersion !== projectVersion || response.headers.get("X-Dalcy-Project") !== projectVersion) return false;
     if (!response.ok || !projectResponse(response) || check()?.revision !== revision || listing?.revision !== revision) {
       return false;
     }
+    // The first project response can establish identity after previewLive starts. Once any response has established
+    // identity, projectResponse rejects a response from a different project and marks this page stale.
+    if (projectVersion && tl.projectVersion !== projectVersion) return false;
+    if (!tl.projectVersion || response.headers.get("X-Dalcy-Project") !== tl.projectVersion) return false;
     const savedSegments = (listing.segments || []).filter((range) => Number.isInteger(range.from) &&
       Number.isInteger(range.to) && range.from >= 0 && range.to > range.from && range.to <= c.frames &&
       Number.isSafeInteger(range.size) && range.size > 0).map((range) => ({ ...range, revision }));
@@ -831,7 +834,7 @@ function stopFullPreview() {
 // on a new page session and asks for a first draft only when no verified segment exists.
 function previewLive() {
   const c = check();
-  if (!c || !tl.projectVersion || vw.revision === c.revision && !vw.fullPreviewRequested ||
+  if (!c || vw.revision === c.revision && !vw.fullPreviewRequested ||
       vw.restoreRevision === c.revision || tl.stale || tl.ended ||
       !tl.online || tl.link === "failed") return false;
   const revision = c.revision;
@@ -841,19 +844,20 @@ function previewLive() {
   show();
   void (async () => {
     let loaded = await loadProgressiveCache();
-    if (vw.restoreRevision !== revision || tl.projectVersion !== projectVersion || check()?.revision !== revision ||
+    const activeProjectVersion = projectVersion || tl.projectVersion;
+    if (vw.restoreRevision !== revision || tl.projectVersion !== activeProjectVersion || check()?.revision !== revision ||
         tl.stale || tl.ended ||
         vw.requestsPaused || vw.revision === revision && !vw.fullPreviewRequested) return;
     if (!loaded) {
       vw.coverageNotice = "Saved sections could not be checked. Retrying once before any automatic render.";
       show();
       await new Promise((resolve) => setTimeout(resolve, 250));
-      if (vw.restoreRevision !== revision || tl.projectVersion !== projectVersion || check()?.revision !== revision ||
+      if (vw.restoreRevision !== revision || tl.projectVersion !== activeProjectVersion || check()?.revision !== revision ||
           tl.stale || tl.ended ||
           vw.requestsPaused || vw.revision === revision && !vw.fullPreviewRequested) return;
       loaded = await loadProgressiveCache();
     }
-    if (vw.restoreRevision !== revision || tl.projectVersion !== projectVersion || check()?.revision !== revision ||
+    if (vw.restoreRevision !== revision || tl.projectVersion !== activeProjectVersion || check()?.revision !== revision ||
         tl.stale || tl.ended ||
         !tl.online || tl.link === "failed" || vw.requestsPaused ||
         vw.revision === revision && !vw.fullPreviewRequested) return;
