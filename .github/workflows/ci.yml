@@ -115,10 +115,10 @@ jobs:
         run: |
           go install "github.com/dalcyhq/dalcy/cmd/dalcy@$(cat .github/dalcy-ref)"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Verify progressive preview playback and reload
+      - name: Verify progressive and manual preview playback
         env:
           DALCY_UI_REQUIRE_H264: "1"
-        run: go test -race -v -timeout 15m -run '^TestFullPreviewHandsOffSegments$' ./internal/web
+        run: go test -race -v -timeout 15m -run '^(TestFullPreviewHandsOffSegments|TestBrowserManualPreviewReuseBaseline)$' ./internal/web
 
   # The one check to require: it passes only when every test job passed.
   test:
