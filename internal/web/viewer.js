@@ -762,6 +762,7 @@ function stopFullPreview() {
   const p = vw.progressive;
   if (!p?.active) return;
   vw.resumeFrame = p.pendingFrom ?? p.nextFrame;
+  vw.coverageNotice = "";
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
