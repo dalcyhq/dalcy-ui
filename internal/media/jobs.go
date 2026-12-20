@@ -672,18 +672,20 @@ func (a *App) remove(dirs ...string) (err error) {
 // supersedes the one before it, which stops before the new one starts.
 func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	var req struct {
-		Token        int64
-		Seq          int64
-		Kind         string
-		Revision     string
-		Frame        int
-		Progressive  bool
-		Continuation bool
-		SeriesStart  bool
-		Cancel       bool
+		Token         int64
+		Seq           int64
+		Kind          string
+		Revision      string
+		Frame         int
+		SegmentFrames int `json:"segment_frames"`
+		Progressive   bool
+		Continuation  bool
+		SeriesStart   bool
+		Cancel        bool
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
 		(!req.Cancel && (roles[req.Kind] == nil || req.Kind == "sheet")) || req.Cancel && req.Progressive ||
+		req.SegmentFrames < 0 || req.SegmentFrames > 0 && !req.Progressive ||
 		req.Continuation && (req.Kind != "draft" || req.Progressive || req.Cancel || req.SeriesStart) ||
 		req.SeriesStart && (req.Kind != "draft" || !req.Progressive || req.Cancel) {
 		http.Error(w, "a viewer request takes token, seq, kind (draft, still, scope or final), revision and frame", 400)
@@ -717,6 +719,15 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, fmt.Sprintf("frame %d is outside the program (0 to %d)", req.Frame, p.frames-1), 400)
 		return
 	}
+	fps := max(p.fps, 1)
+	segmentFrames := req.SegmentFrames
+	if segmentFrames == 0 {
+		segmentFrames = 4 * fps
+	}
+	if req.Progressive && segmentFrames > 4*fps {
+		http.Error(w, "a progressive preview segment cannot exceed four seconds", http.StatusBadRequest)
+		return
+	}
 	viewKind := cmp.Or(map[string]string{"scope": "scope", "final": "final"}[req.Kind], "viewer")
 	if req.Progressive {
 		if req.Kind != "draft" {
@@ -742,7 +753,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		return
 	}
 	if req.Progressive {
-		end := min(req.Frame+4*max(p.fps, 1), p.frames)
+		end := min(req.Frame+segmentFrames, p.frames)
 		var readset *record
 		if req.Frame != 0 && !req.SeriesStart && v.series != nil {
 			readset = v.series.readset
@@ -797,6 +808,9 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 		if progressive {
 			fps := max(p.fps, 1)
 			j.From, j.To = frame, min(frame+4*fps, p.frames)
+			if v.series != nil && v.series.revision == revision && v.series.next > frame {
+				j.To = v.series.next
+			}
 			args = append(args, "--range", fmt.Sprintf("%df-%df", j.From, j.To))
 		} else if continuation {
 			fps := max(p.fps, 1)
