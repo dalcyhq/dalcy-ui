@@ -41,6 +41,7 @@ const changed = unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_MOVED_FROM | unix.IN_M
 type recorder struct {
 	folder, skip string
 	ignoreRead   map[string]bool // app-owned draft output paths served while the next segment renders
+	ignorePrefix []string        // app-owned cache paths that are never media inputs
 	fd           int
 	dirs         map[int]string // watch descriptor to directory, relative to the folder
 	links        map[string]string
@@ -70,7 +71,21 @@ func watch(folder, skip string, ignoreRead ...string) (*recorder, error) {
 		}
 		ignored[clean] = true
 	}
-	r := &recorder{folder: folder, skip: skip, ignoreRead: ignored, fd: fd, dirs: map[int]string{}, links: links, read: map[string]bool{}}
+	prefixes := []string{}
+	for _, p := range ignoreRead {
+		if !strings.HasSuffix(p, string(filepath.Separator)) {
+			continue
+		}
+		clean := filepath.Clean(strings.TrimSuffix(p, string(filepath.Separator)))
+		if filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			_ = unix.Close(fd)
+			return nil, errors.New("dalcy-ui cannot ignore an unsafe previous artifact path")
+		}
+		prefixes = append(prefixes, clean+string(filepath.Separator))
+		delete(ignored, clean)
+	}
+	r := &recorder{folder: folder, skip: skip, ignoreRead: ignored, ignorePrefix: prefixes, fd: fd,
+		dirs: map[int]string{}, links: links, read: map[string]bool{}}
 	err = filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
@@ -125,7 +140,11 @@ func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) 
 			}
 			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" && ev.Mask&unix.IN_ISDIR == 0 {
 				p := filepath.Join(dir, name)
-				if r.ignoreRead[p] {
+				ignored := r.ignoreRead[p]
+				for _, prefix := range r.ignorePrefix {
+					ignored = ignored || strings.HasPrefix(p, prefix)
+				}
+				if ignored {
 					got[p] |= ev.Mask
 					continue
 				}
