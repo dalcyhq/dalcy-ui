@@ -124,7 +124,8 @@ V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
   jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0,
-  progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null,
+  progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null, restoreRevision: "",
+  cacheCheckedRevision: "", fullPreviewRequested: false,
   savedSegments: [], requestContinuation: false, timelineScrubbing: false, coverageLabelKey: "", videoSource: "" };
 
 function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
@@ -166,12 +167,21 @@ function rememberRendered(job, c) {
 function updatePreviewNavigation(c) {
   if (!c || c.frames < 1) return;
   if (!vw.coverage || vw.coverage.revision !== c.revision) {
+    const projectChanged = !!vw.coverage;
+    const invalidated = projectChanged && vw.savedSegments.some((range) => range.revision !== c.revision);
     vw.coverage = { revision: c.revision, frames: c.frames, fps: c.fps, ranges: [] };
     vw.resumeFrame = null;
-    vw.coverageNotice = "";
+    if (projectChanged) {
+      vw.cacheCheckedRevision = "";
+      vw.restoreRevision = "";
+      vw.fullPreviewRequested = false;
+      vw.savedSegments = [];
+    }
+    if (projectChanged) {
+      vw.coverageNotice = invalidated ? "Saved sections were cleared because the project changed." : "";
+    }
     vw.seekTarget = null;
     vw.timelineScrubbing = false;
-    vw.savedSegments = [];
   }
   rememberRendered(vw.shown, c);
   if (vw.progressive?.revision === c.revision) {
@@ -635,8 +645,9 @@ async function loadJobs() {
 
 async function loadProgressiveCache() {
   const c = check();
-  if (!c || tl.ended || tl.stale || vw.requestsPaused) return;
+  if (!c || tl.ended || tl.stale || vw.requestsPaused) return false;
   const revision = c.revision;
+  const projectVersion = tl.projectVersion;
   try {
     const [response, listing] = await timed(async (signal) => {
       const r = await fetch("/api/progressive-cache", { cache: "no-store", signal });
@@ -644,17 +655,27 @@ async function loadProgressiveCache() {
       return [r, await r.json()];
     });
     if (!response.ok || !projectResponse(response) || check()?.revision !== revision || listing?.revision !== revision) {
-      return;
+      return false;
     }
-    vw.savedSegments = (listing.segments || []).filter((range) => Number.isInteger(range.from) &&
+    // The first project response can establish identity after previewLive starts. Once any response has established
+    // identity, projectResponse rejects a response from a different project and marks this page stale.
+    if (projectVersion && tl.projectVersion !== projectVersion) return false;
+    if (!tl.projectVersion || response.headers.get("X-Dalcy-Project") !== tl.projectVersion) return false;
+    const savedSegments = (listing.segments || []).filter((range) => Number.isInteger(range.from) &&
       Number.isInteger(range.to) && range.from >= 0 && range.to > range.from && range.to <= c.frames &&
       Number.isSafeInteger(range.size) && range.size > 0).map((range) => ({ ...range, revision }));
     updatePreviewNavigation(c);
+    vw.savedSegments = savedSegments;
+    vw.cacheCheckedRevision = revision;
     show();
+    return true;
   } catch {
+    if (tl.projectVersion !== projectVersion || check()?.revision !== revision) return false;
     vw.savedSegments = [];
-    vw.coverageNotice = "Saved preview ranges could not be checked; Full preview will render them again.";
+    vw.cacheCheckedRevision = "";
+    vw.coverageNotice = "Saved preview sections could not be checked.";
     show();
+    return false;
   }
 }
 
@@ -744,9 +765,24 @@ function nextPreview() {
 function fullPreview() {
   const c = check();
   if (!c || c.frames < 1 || tl.stale || tl.ended || vw.requestsPaused || vw.progressive?.active) return;
+  if (vw.cacheCheckedRevision !== c.revision) {
+    vw.fullPreviewRequested = true;
+    if (vw.restoreRevision !== c.revision) previewLive();
+    else {
+      vw.coverageNotice = "Checking saved Full preview sections before rendering.";
+      show();
+    }
+    return;
+  }
+  vw.fullPreviewRequested = false;
+  startFullPreview(c);
+}
+
+function startFullPreview(c) {
+  if (!c || check()?.revision !== c.revision || tl.stale || tl.ended || vw.requestsPaused || vw.progressive?.active) return;
   const old = vw.progressive;
-  const hadCoverage = vw.coverage?.ranges.length > 0;
   const start = Math.max(0, Math.min(c.frames - 1, vw.resumeFrame ?? 0));
+  const savedCount = vw.savedSegments.filter((range) => range.revision === c.revision).length;
   const video = $("viewer-video");
   video.pause();
   video.removeAttribute("src");
@@ -759,9 +795,9 @@ function fullPreview() {
   vw.coverage?.ranges.splice(0);
   vw.previous = null;
   vw.shown = null;
-  vw.coverageNotice = start > 0 || hadCoverage ?
-    `Starting a fresh input snapshot at ${T.timecode(start, c.fps)}; earlier sections need a new preview.` :
-    "Starting a fresh input snapshot.";
+  vw.coverageNotice = `Starting a checked Full preview at ${T.timecode(start, c.fps)}; ` +
+    (savedCount ? `${savedCount} saved section${savedCount === 1 ? "" : "s"} will be reused when inputs match.` :
+      "matching saved sections will be reused.");
   vw.progressive = { active: true, revision: c.revision, current: null, queued: null, fallback: null,
     pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "", error: "", complete: false,
     cacheWarning: "" };
@@ -794,13 +830,58 @@ function stopFullPreview() {
   });
 }
 
-// previewLive asks for a draft when the page shows no preview of the live revision and can send one, so Result opens
-// on a preview of each new revision, the first included. It runs when a project shows (once the page has its token)
-// and when the event stream opens. It reports whether it asked.
+// previewLive checks saved Full preview segments before asking for a new draft. It restores saved work automatically
+// on a new page session and asks for a first draft only when no verified segment exists.
 function previewLive() {
   const c = check();
-  if (!c || vw.revision === c.revision || tl.stale || tl.ended || !tl.online || tl.link === "failed") return false;
-  draft();
+  if (!c || vw.revision === c.revision && !vw.fullPreviewRequested ||
+      vw.restoreRevision === c.revision || tl.stale || tl.ended ||
+      !tl.online || tl.link === "failed") return false;
+  const revision = c.revision;
+  const projectVersion = tl.projectVersion;
+  vw.restoreRevision = revision;
+  vw.coverageNotice = "Checking for saved Full preview sections before rendering.";
+  show();
+  void (async () => {
+    let loaded = await loadProgressiveCache();
+    const activeProjectVersion = projectVersion || tl.projectVersion;
+    if (vw.restoreRevision !== revision || tl.projectVersion !== activeProjectVersion || check()?.revision !== revision ||
+        tl.stale || tl.ended ||
+        vw.requestsPaused || vw.revision === revision && !vw.fullPreviewRequested) return;
+    if (!loaded) {
+      vw.coverageNotice = "Saved sections could not be checked. Retrying once before any automatic render.";
+      show();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (vw.restoreRevision !== revision || tl.projectVersion !== activeProjectVersion || check()?.revision !== revision ||
+          tl.stale || tl.ended ||
+          vw.requestsPaused || vw.revision === revision && !vw.fullPreviewRequested) return;
+      loaded = await loadProgressiveCache();
+    }
+    if (vw.restoreRevision !== revision || tl.projectVersion !== activeProjectVersion || check()?.revision !== revision ||
+        tl.stale || tl.ended ||
+        !tl.online || tl.link === "failed" || vw.requestsPaused ||
+        vw.revision === revision && !vw.fullPreviewRequested) return;
+    if (!loaded) {
+      vw.restoreRevision = "";
+      vw.coverageNotice = "Saved sections could not be checked after retry. Full preview can retry before rendering.";
+      show();
+      return;
+    }
+    const saved = vw.savedSegments.filter((range) => range.revision === revision);
+    if (saved.length) {
+      vw.resumeFrame = 0;
+      vw.fullPreviewRequested = false;
+      startFullPreview(c);
+      return;
+    }
+    if (vw.fullPreviewRequested) {
+      vw.fullPreviewRequested = false;
+      startFullPreview(c);
+      return;
+    }
+    vw.coverageNotice = "";
+    draft();
+  })();
   return true;
 }
 
@@ -858,7 +939,6 @@ function startViewer() {
       video.pause();
     }
     if (!previewLive()) show();
-    void loadProgressiveCache();
     showFinal();
   });
   events.addEventListener("open", previewLive); // a project may arrive before the event stream opens
@@ -875,7 +955,6 @@ function startViewer() {
   }, 2000);
   setInterval(() => { if (vw.jobsLive && vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);
   loadJobs();
-  void loadProgressiveCache();
   previewLive();
 }
 

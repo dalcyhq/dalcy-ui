@@ -235,6 +235,7 @@ async function youTubeSignIn() {
 }
 
 const projectPicker = { version: "", active: "", asked: 0, creating: false, changed: false, navigating: false, demo: false,
+  managed: null,
   previousDemoVersion: "" };
 const projectSelect = document.getElementById("project-select");
 const deleteDialog = document.getElementById("project-delete-dialog");
@@ -245,7 +246,11 @@ async function ensureDemoCopy() {
   demoCopyWait = (async () => {
     if (!tl.csrf || !tl.token) await renew();
     if (!tl.projectVersion) return;
+    if (projectPicker.managed === false) return;
     const catalog = await fetch("/api/projects", { cache: "no-store" });
+    const mode = catalog.headers.get("X-Dalcy-Project-Mode");
+    if (mode === "fixed") { projectPicker.managed = false; return; }
+    if (mode === "managed") projectPicker.managed = true;
     if (!catalog.ok) throw new Error("dalcy-ui could not list projects.");
     const state = await catalog.json();
     if (state.version !== tl.projectVersion) {
@@ -270,7 +275,9 @@ async function ensureDemoCopy() {
       rev = 0; dw.st = null; pl.rev = -1;
       Object.assign(vw, { jobs: [], jobsRev: 0, revision: "", preview: null, shown: null, previous: null,
         agentID: null, seenAgent: null, final: null, render: null, err: "", finalErr: "",
-        jobsLive: false, previewAck: 0, previewChecked: 0, previewRejected: 0 });
+        jobsLive: false, previewAck: 0, previewChecked: 0, previewRejected: 0, progressive: null, coverage: null,
+        resumeFrame: null, coverageNotice: "", seekTarget: null, restoreRevision: "", cacheCheckedRevision: "",
+        fullPreviewRequested: false, savedSegments: [], timelineScrubbing: false, coverageLabelKey: "", videoSource: "" });
       await loadProjects();
       for (let i = 0; i < 100 && !tl.project; i++) {
         await loadProject();
@@ -283,6 +290,10 @@ async function ensureDemoCopy() {
       if (!tl.ended) {
         vw.requestsPaused = false;
         events.reopen();
+        if (copied) {
+          vw.restoreRevision = "";
+          previewLive();
+        }
       }
       if (!copied) loadProjects();
     }
@@ -316,9 +327,13 @@ function observeProject(version) {
 }
 
 async function loadProjects() {
+  if (projectPicker.managed === false) return;
   const asked = ++projectPicker.asked;
   try {
     const r = await fetch("/api/projects", { cache: "no-store" });
+    const mode = r.headers.get("X-Dalcy-Project-Mode");
+    if (mode === "fixed") { projectPicker.managed = false; return; }
+    if (mode === "managed") projectPicker.managed = true;
     if (!r.ok) throw new Error("dalcy-ui could not list projects.");
     const state = await r.json();
     if (asked !== projectPicker.asked || !observeProject(state.version)) return;

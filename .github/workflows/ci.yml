@@ -85,9 +85,44 @@ jobs:
           DALCY_UI_REQUIRE_H264: "1"
         run: go test -race -v -timeout 15m ./internal/web
 
+  progressive-preview-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out private tests
+        uses: ./.github/actions/private-tests
+        with:
+          app-id: ${{ vars.DALCY_TEST_APP_ID }}
+          private-key: ${{ secrets.DALCY_TEST_APP_PRIVATE_KEY }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install the pinned FFmpeg
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          echo "$FFMPEG_SHA256  $RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib64 /lib64 --symlink usr/lib /lib -- /usr/bin/true
+      - name: Install the pinned dalcy
+        run: |
+          go install "github.com/dalcyhq/dalcy/cmd/dalcy@$(cat .github/dalcy-ref)"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Verify progressive preview playback and reload
+        env:
+          DALCY_UI_REQUIRE_H264: "1"
+        run: go test -race -v -timeout 15m -run '^TestFullPreviewHandsOffSegments$' ./internal/web
+
   # The one check to require: it passes only when every test job passed.
   test:
-    needs: [suite, browser]
+    needs: [suite, browser, progressive-preview-browser]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -300,6 +300,11 @@ function controls() {
 
 function projectResponse(r) {
   const version = r.headers.get("X-Dalcy-Project");
+  const mode = r.headers.get("X-Dalcy-Project-Mode");
+  if (typeof projectPicker !== "undefined") {
+    if (mode === "fixed") projectPicker.managed = false;
+    else if (mode === "managed") projectPicker.managed = true;
+  }
   if (version && typeof projectPicker !== "undefined" && version === projectPicker.previousDemoVersion) return false;
   if (version && tl.projectVersion && version !== tl.projectVersion) {
     tl.stale = true;
