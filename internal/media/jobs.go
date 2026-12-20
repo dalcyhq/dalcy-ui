@@ -34,16 +34,18 @@ type Job struct {
 	Name  string `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
 	Size  int64  `json:"size,omitempty"` // a done final's file size
 	// Revision and Length are a final's project revision and its length in seconds, kept with its file.
-	Revision    string            `json:"revision,omitempty"`
-	Length      float64           `json:"length_s,omitempty"`
-	From        int               `json:"from"` // program frames: a draft's range [from, to), or the frame
-	To          int               `json:"to"`
-	FPS         int               `json:"fps,omitempty"`
-	Progressive bool              `json:"progressive,omitempty"`
-	State       string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
-	Elapsed     float64           `json:"elapsed_s"` // seconds it has run, as of this answer
-	Error       string            `json:"error,omitempty"`
-	Files       map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
+	Revision      string            `json:"revision,omitempty"`
+	Length        float64           `json:"length_s,omitempty"`
+	From          int               `json:"from"` // program frames: a draft's range [from, to), or the frame
+	To            int               `json:"to"`
+	ProgramFrames int               `json:"-"`
+	FPS           int               `json:"fps,omitempty"`
+	Progressive   bool              `json:"progressive,omitempty"`
+	CacheWarning  string            `json:"cache_warning,omitempty"`
+	State         string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
+	Elapsed       float64           `json:"elapsed_s"` // seconds it has run, as of this answer
+	Error         string            `json:"error,omitempty"`
+	Files         map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
@@ -301,7 +303,11 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	var rec *recorder
 	if j.Plan != "" || cacheable || j.Progressive {
 		var err error
-		if rec, err = watch(a.folder, j.dir, previousArtifact); err != nil {
+		ignore := []string{previousArtifact}
+		if j.Progressive {
+			ignore = append(ignore, progressiveCacheRoot+string(filepath.Separator))
+		}
+		if rec, err = watch(a.folder, j.dir, ignore...); err != nil {
 			return end("discarded", err.Error())
 		}
 		defer rec.close()
@@ -310,6 +316,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return a.changed(s, end, "after dalcy-ui checked it")
 	}
 	var previousReadset *record
+	var progressiveReadset record
 	if j.Progressive {
 		a.mu.Lock()
 		if j.viewer.series != nil && j.viewer.series.revision == j.Revision && j.viewer.series.token == j.Token {
@@ -325,6 +332,40 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 		if previousReadset != nil && !previousReadset.stillContext(ctx, a.folder, &a.hashes) {
 			return end("failed", "project media changed between preview segments")
+		}
+		if settings, ok := a.progressiveCacheConfig(j); ok {
+			cached, hit, err := a.lookupProgressiveSegment(ctx, j, settings, j.dir)
+			if err != nil {
+				if errors.Is(err, errProgressiveCacheSafety) {
+					return end("failed", err.Error())
+				}
+				a.setJob(s, j, func() { j.CacheWarning = progressiveCacheUnavailableMessage })
+			}
+			if len(cached.files) > 0 {
+				previousReadset = &cached
+				a.mu.Lock()
+				if j.viewer.cur == j && j.viewer.series != nil && j.viewer.series.revision == j.Revision &&
+					j.viewer.series.token == j.Token {
+					j.viewer.series.readset = &cached
+				}
+				a.mu.Unlock()
+			}
+			if hit {
+				if !cached.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
+					return end("failed", "project inputs changed while restoring the saved preview segment")
+				}
+				url, err := s.Register(filepath.Join(j.dir, "draft.mp4"))
+				if err != nil {
+					return end("failed", "saved preview segment could not be served: "+err.Error())
+				}
+				if !cached.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
+					return end("failed", "project inputs changed while serving the saved preview segment")
+				}
+				a.mu.Lock()
+				j.artifactPath = filepath.Join(j.dir, "draft.mp4")
+				a.mu.Unlock()
+				return nil, record{}, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
+			}
 		}
 	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
@@ -376,6 +417,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		if !combined.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
 			return end("failed", "project inputs changed before the preview segment was ready")
 		}
+		progressiveReadset = combined
 		a.mu.Lock()
 		series := j.viewer.series
 		if ctx.Err() != nil || j.viewer.cur != j || series == nil || series.revision != j.Revision ||
@@ -389,6 +431,29 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	var size int64
 	for key, role := range roles[j.Kind] {
 		file, _ := out[key].(string)
+		if j.Progressive && key == "output" {
+			virtualOut := filepath.Join(a.folder, dst)
+			outRel, relErr := filepath.Rel(virtualOut, file)
+			if relErr != nil || !filepath.IsAbs(file) || outRel == ".." || strings.HasPrefix(outRel, ".."+string(filepath.Separator)) {
+				return end("failed", "dalcy wrote a preview outside "+dst+"/")
+			}
+			if settings, ok := a.progressiveCacheConfig(j); ok {
+				physicalFile := filepath.Join(a.folder, j.dir, outRel)
+				if err := a.saveProgressiveSegment(ctx, j, settings, progressiveReadset, physicalFile); err != nil {
+					if errors.Is(err, errProgressiveCacheSafety) {
+						return end("failed", err.Error())
+					}
+					if errors.Is(err, errProgressiveCacheFull) {
+						a.setJob(s, j, func() { j.CacheWarning = progressiveCacheFullMessage })
+					} else {
+						a.setJob(s, j, func() { j.CacheWarning = progressiveCacheUnavailableMessage })
+					}
+				}
+				if !progressiveReadset.stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) {
+					return end("failed", "project inputs changed while the preview segment was being saved")
+				}
+			}
+		}
 		url, n, err := a.artifact(s, dst, j, file)
 		if err == nil && cacheable && key == "output" {
 			virtualOut := filepath.Join(a.folder, dst)
@@ -723,7 +788,8 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	v.cancel = cancel
 	v.stopRequested = false
 	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, FPS: p.fps,
-		Progressive: progressive, viewer: v}
+		ProgramFrames: p.frames,
+		Progressive:   progressive, viewer: v}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames

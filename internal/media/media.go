@@ -244,6 +244,16 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 	case "POST /api/plan", "POST /api/plan/preview", "POST /api/plan/apply", "POST /api/plan/apply-status",
 		"POST /api/plan/discard":
 		a.planPost(w, r, s, strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/"), "plan/"))
+	case "GET /api/progressive-cache":
+		listing, err := a.ProgressiveCache(r.Context(), s)
+		if err != nil {
+			http.Error(w, "saved preview ranges could not be checked", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		b, _ := json.Marshal(listing)
+		_, _ = w.Write(b)
 	case "GET /api/media", "GET /api/project", "GET /api/jobs", "GET /api/plans":
 		if r.URL.Path == "/api/project" {
 			a.mu.Lock()

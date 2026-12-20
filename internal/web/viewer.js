@@ -125,7 +125,7 @@ const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", re
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
   jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0,
   progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null,
-  requestContinuation: false, timelineScrubbing: false, coverageLabelKey: "", videoSource: "" };
+  savedSegments: [], requestContinuation: false, timelineScrubbing: false, coverageLabelKey: "", videoSource: "" };
 
 function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
 
@@ -171,6 +171,7 @@ function updatePreviewNavigation(c) {
     vw.coverageNotice = "";
     vw.seekTarget = null;
     vw.timelineScrubbing = false;
+    vw.savedSegments = [];
   }
   rememberRendered(vw.shown, c);
   if (vw.progressive?.revision === c.revision) {
@@ -186,6 +187,7 @@ function updatePreviewNavigation(c) {
   const current = p?.revision === c.revision && !p.decodeError ? p.current?.job : null;
   const shown = p?.decodeError && vw.shown === p.current?.job ? null : vw.revision === c.revision ? vw.shown : null;
   const available = [current, p?.revision === c.revision && p.queued?.job, shown].map(renderedRange).filter(Boolean);
+  available.push(...vw.savedSegments.filter((range) => range.revision === c.revision));
   const rendering = [];
   if (p?.active && Number.isInteger(p.pendingFrom))
     rendering.push({ from: p.pendingFrom, to: Math.min(p.pendingFrom + 4 * c.fps, c.frames) });
@@ -218,7 +220,12 @@ function updatePreviewNavigation(c) {
     rendering: "rendering now", pending: "not rendered in this input snapshot" };
   const total = T.timecode(c.frames, c.fps), at = T.timecode(position, c.fps);
   rail.setAttribute("aria-valuetext", `${at} of ${total}; ${names[status]}`);
-  const covered = vw.coverage.ranges.reduce((sum, range) => sum + range.to - range.from, 0);
+  const ranges = [...vw.coverage.ranges, ...available].sort((a, b) => a.from - b.from);
+  let covered = 0, end = 0;
+  for (const range of ranges) {
+    covered += Math.max(0, range.to - Math.max(range.from, end));
+    end = Math.max(end, range.to);
+  }
   const renderedPercent = Math.min(100, Math.round(covered * 100 / c.frames));
   const notice = vw.coverageNotice || (vw.resumeFrame !== null ?
     `Full preview can resume at ${T.timecode(vw.resumeFrame, c.fps)}.` : "");
@@ -260,9 +267,10 @@ function navigatePreview(frame) {
     return;
   }
   if (!p?.active && seekReadyFrame(vw.shown, frame)) return;
+  const saved = vw.savedSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
   const wasRendered = vw.coverage?.ranges.some((range) => frame >= range.from && frame < range.to) || false;
   if (p?.active) {
-    vw.resumeFrame = p.pendingFrom ?? p.nextFrame;
+    vw.resumeFrame = saved ? saved.from : p.pendingFrom ?? p.nextFrame;
     p.active = false;
     p.fetchController?.abort();
     p.fetchController = null;
@@ -274,13 +282,24 @@ function navigatePreview(frame) {
     void cancelProgressiveRequest(p.revision).then(answer).then(() => {
       if (vw.progressive !== p) return;
       clearProgressive();
-      vw.coverageNotice = `Full preview paused at ${T.timecode(vw.resumeFrame, c.fps)}; resume skips no ranges.`;
-      vw.seekTarget = frame;
-      requestPreview("draft", frame);
+      if (saved) {
+        vw.seekTarget = frame;
+        fullPreview();
+      } else {
+        vw.coverageNotice = `Full preview paused at ${T.timecode(vw.resumeFrame, c.fps)}; resume skips no ranges.`;
+        vw.seekTarget = frame;
+        requestPreview("draft", frame);
+      }
     }).catch((err) => {
       p.error = "could not stop the current segment: " + String(err).slice(0, 240);
       show();
     });
+    return;
+  }
+  if (saved) {
+    vw.resumeFrame = saved.from;
+    vw.seekTarget = frame;
+    fullPreview();
     return;
   }
   vw.coverageNotice = wasRendered ? "This section was rendered before, but its playable segment was released." :
@@ -332,15 +351,16 @@ function show() {
 
 function progressiveStatus(p, c) {
   const fps = Math.max(c?.fps || 1, 1), segment = p.current?.job;
-  if (p.error) return "Full preview stopped: " + p.error;
-  if (p.complete) return "Full preview complete.";
-  if (p.message) return p.message;
-  if (!p.active) return p.message || "Full preview stopped.";
+  const warning = p.cacheWarning ? " · " + p.cacheWarning : "";
+  if (p.error) return "Full preview stopped: " + p.error + warning;
+  if (p.complete) return "Full preview complete." + warning;
+  if (p.message) return p.message + warning;
+  if (!p.active) return (p.message || "Full preview stopped.") + warning;
   if (!segment) return p.pendingFrom === null ? "Starting the full preview…" : "Rendering the first preview segment…";
   const playing = "Full preview · " + T.timecode(segment.from, fps) + "–" + T.timecode(segment.to, fps);
-  if (p.queued) return playing + " · next segment is ready";
-  if (p.pendingFrom !== null) return playing + " · rendering the next segment";
-  return playing + " · waiting for the next segment";
+  if (p.queued) return playing + " · next segment is ready" + warning;
+  if (p.pendingFrom !== null) return playing + " · rendering the next segment" + warning;
+  return playing + " · waiting for the next segment" + warning;
 }
 
 function revokeSegment(segment) {
@@ -481,6 +501,12 @@ async function loadProgressiveSegment(job, p) {
     return;
   }
   const segment = { job, url };
+  if (job.cache_warning) p.cacheWarning = job.cache_warning;
+  else if (job.revision === check()?.revision) {
+    vw.savedSegments = vw.savedSegments.filter((range) => range.from !== job.from || range.to !== job.to);
+    vw.savedSegments.push({ from: job.from, to: job.to, size: 0, revision: job.revision });
+    vw.savedSegments.sort((a, b) => a.from - b.from);
+  }
   p.pendingFrom = null;
   if (!p.current) {
     p.current = segment;
@@ -607,6 +633,31 @@ async function loadJobs() {
   }
 }
 
+async function loadProgressiveCache() {
+  const c = check();
+  if (!c || tl.ended || tl.stale || vw.requestsPaused) return;
+  const revision = c.revision;
+  try {
+    const [response, listing] = await timed(async (signal) => {
+      const r = await fetch("/api/progressive-cache", { cache: "no-store", signal });
+      if (!r.ok) throw new Error("saved preview range check failed");
+      return [r, await r.json()];
+    });
+    if (!response.ok || !projectResponse(response) || check()?.revision !== revision || listing?.revision !== revision) {
+      return;
+    }
+    vw.savedSegments = (listing.segments || []).filter((range) => Number.isInteger(range.from) &&
+      Number.isInteger(range.to) && range.from >= 0 && range.to > range.from && range.to <= c.frames &&
+      Number.isSafeInteger(range.size) && range.size > 0).map((range) => ({ ...range, revision }));
+    updatePreviewNavigation(c);
+    show();
+  } catch {
+    vw.savedSegments = [];
+    vw.coverageNotice = "Saved preview ranges could not be checked; Full preview will render them again.";
+    show();
+  }
+}
+
 function loseJobStatus() {
   vw.jobsConnection++;
   vw.jobsLive = false;
@@ -678,7 +729,17 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
 }
 
 function draft() { requestPreview("draft", program() ?? 0); }
-function nextPreview() { requestPreview("draft", vw.shown.to, false, true); }
+function nextPreview() {
+  const c = check(), frame = vw.shown?.to;
+  if (!c || !Number.isInteger(frame) || frame >= c.frames) return;
+  const saved = vw.savedSegments.some((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
+  const queued = vw.progressive?.queued?.job;
+  if (saved || queued && frame >= queued.from && frame < queued.to) {
+    navigatePreview(frame);
+    return;
+  }
+  requestPreview("draft", frame, false, true);
+}
 
 function fullPreview() {
   const c = check();
@@ -702,7 +763,8 @@ function fullPreview() {
     `Starting a fresh input snapshot at ${T.timecode(start, c.fps)}; earlier sections need a new preview.` :
     "Starting a fresh input snapshot.";
   vw.progressive = { active: true, revision: c.revision, current: null, queued: null, fallback: null,
-    pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "", error: "", complete: false };
+    pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "", error: "", complete: false,
+    cacheWarning: "" };
   requestPreview("draft", start, true, false, start > 0);
 }
 
@@ -710,6 +772,7 @@ function stopFullPreview() {
   const p = vw.progressive;
   if (!p?.active) return;
   vw.resumeFrame = p.pendingFrom ?? p.nextFrame;
+  vw.coverageNotice = "";
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
@@ -795,6 +858,7 @@ function startViewer() {
       video.pause();
     }
     if (!previewLive()) show();
+    void loadProgressiveCache();
     showFinal();
   });
   events.addEventListener("open", previewLive); // a project may arrive before the event stream opens
@@ -811,6 +875,7 @@ function startViewer() {
   }, 2000);
   setInterval(() => { if (vw.jobsLive && vw.jobs.some((j) => j.state === "running")) { showJobs(true); show(); } }, 500);
   loadJobs();
+  void loadProgressiveCache();
   previewLive();
 }
 
