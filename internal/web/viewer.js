@@ -555,7 +555,8 @@ function requestProgressiveNext(p) {
   }
   p.pendingFrom = p.nextFrame;
   p.message = "";
-  requestPreview("draft", p.pendingFrom, true);
+  const saved = vw.savedSegments.find((range) => range.revision === p.revision && range.from === p.pendingFrom);
+  requestPreview("draft", p.pendingFrom, true, false, false, saved ? saved.to - saved.from : 0);
 }
 
 function advanceProgressive(p) {
@@ -727,7 +728,7 @@ function viewerSender(set, preview = false) {
   WAIT_MS, ids.next);
 }
 
-function requestPreview(kind, frame, progressive = false, continuation = false, seriesStart = false) {
+function requestPreview(kind, frame, progressive = false, continuation = false, seriesStart = false, segmentFrames = 0) {
   const c = check();
   if (!c || c.frames < 1 || tl.stale || tl.ended || vw.requestsPaused) return;
   if (!progressive && vw.progressive) {
@@ -742,6 +743,7 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
   vw.err = "";
   const request = { kind, revision: c.revision, frame };
   if (progressive) request.progressive = true;
+  if (progressive && segmentFrames > 0) request.segment_frames = segmentFrames;
   if (continuation) request.continuation = true;
   if (seriesStart) request.seriesStart = true;
   vw.send(JSON.stringify(request), true);
@@ -782,6 +784,9 @@ function startFullPreview(c) {
   if (!c || check()?.revision !== c.revision || tl.stale || tl.ended || vw.requestsPaused || vw.progressive?.active) return;
   const old = vw.progressive;
   const start = Math.max(0, Math.min(c.frames - 1, vw.resumeFrame ?? 0));
+  const saved = vw.savedSegments.find((range) => range.revision === c.revision && range.from === start);
+  const firstSegmentFrames = saved ? saved.to - saved.from :
+    start === 0 ? Math.min(2 * Math.max(c.fps, 1), c.frames - start) : 0;
   const savedCount = vw.savedSegments.filter((range) => range.revision === c.revision).length;
   const video = $("viewer-video");
   video.pause();
@@ -801,7 +806,7 @@ function startFullPreview(c) {
   vw.progressive = { active: true, revision: c.revision, current: null, queued: null, fallback: null,
     pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "", error: "", complete: false,
     cacheWarning: "" };
-  requestPreview("draft", start, true, false, start > 0);
+  requestPreview("draft", start, true, false, start > 0, firstSegmentFrames);
 }
 
 function stopFullPreview() {
