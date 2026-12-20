@@ -607,16 +607,20 @@ func (a *App) remove(dirs ...string) (err error) {
 // supersedes the one before it, which stops before the new one starts.
 func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session) {
 	var req struct {
-		Token       int64
-		Seq         int64
-		Kind        string
-		Revision    string
-		Frame       int
-		Progressive bool
-		Cancel      bool
+		Token        int64
+		Seq          int64
+		Kind         string
+		Revision     string
+		Frame        int
+		Progressive  bool
+		Continuation bool
+		SeriesStart  bool
+		Cancel       bool
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
-		(!req.Cancel && (roles[req.Kind] == nil || req.Kind == "sheet")) || req.Cancel && req.Progressive {
+		(!req.Cancel && (roles[req.Kind] == nil || req.Kind == "sheet")) || req.Cancel && req.Progressive ||
+		req.Continuation && (req.Kind != "draft" || req.Progressive || req.Cancel || req.SeriesStart) ||
+		req.SeriesStart && (req.Kind != "draft" || !req.Progressive || req.Cancel) {
 		http.Error(w, "a viewer request takes token, seq, kind (draft, still, scope or final), revision and frame", 400)
 		return
 	}
@@ -654,7 +658,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 			http.Error(w, "progressive segments must be draft requests", http.StatusBadRequest)
 			return
 		}
-		if req.Frame != 0 {
+		if req.Frame != 0 && !req.SeriesStart {
 			v := a.views[s]["viewer"]
 			if v == nil || v.series == nil || v.series.revision != req.Revision ||
 				v.series.token != req.Token || v.series.next != req.Frame {
@@ -675,14 +679,15 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	if req.Progressive {
 		end := min(req.Frame+4*max(p.fps, 1), p.frames)
 		var readset *record
-		if req.Frame != 0 && v.series != nil {
+		if req.Frame != 0 && !req.SeriesStart && v.series != nil {
 			readset = v.series.readset
 		}
 		v.series = &previewSeries{revision: req.Revision, token: req.Token, next: end, readset: readset}
 	} else if viewKind == "viewer" {
 		v.series = nil
 	}
-	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false, req.Progressive)
+	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false, req.Progressive,
+		req.Continuation)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -703,13 +708,13 @@ func (a *App) Preview(s *server.Session, revision string) error {
 		a.views[s]["viewer"] = v
 	}
 	v.series = nil
-	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false)
+	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false, false)
 	return nil
 }
 
 // startViewLocked starts one viewer job. The caller holds a.mu.
 func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64,
-	fullDraft, progressive bool) {
+	fullDraft, progressive, continuation bool) {
 	p := a.projects[s]
 	if v.cancel != nil {
 		v.cancel()
@@ -724,6 +729,10 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 		j.From, j.To = 0, p.frames
 		args = []string{"render", "--draft", "--json"}
 		if progressive {
+			fps := max(p.fps, 1)
+			j.From, j.To = frame, min(frame+4*fps, p.frames)
+			args = append(args, "--range", fmt.Sprintf("%df-%df", j.From, j.To))
+		} else if continuation {
 			fps := max(p.fps, 1)
 			j.From, j.To = frame, min(frame+4*fps, p.frames)
 			args = append(args, "--range", fmt.Sprintf("%df-%df", j.From, j.To))

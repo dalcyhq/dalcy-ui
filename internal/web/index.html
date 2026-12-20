@@ -33,11 +33,27 @@
       <h2 id="preview-title">Result</h2>
       <div id="render-tools" class="tools" hidden>
         <button id="draft-here" type="button">Render preview</button>
-        <button id="next-preview" type="button">Next preview</button>
+        <button id="next-preview" type="button">Next 4 seconds</button>
         <button id="full-preview" type="button">Full preview</button>
         <button id="stop-full-preview" type="button">Stop full preview</button>
       </div>
-      <p class="facts-line">Full preview prepares four-second segments while you watch. Keep this page open; playback may pause at segment boundaries.</p>
+      <p class="facts-line">Preview windows are separate renders. Full preview prepares four-second segments from one
+        checked input snapshot while you watch; after a jump or stop, resuming starts a fresh snapshot.
+        Use the timeline to jump anywhere.
+        Green sections can play now; gold sections need another preview; gray sections are not rendered in this
+        snapshot. Keep this page open; playback may pause at segment boundaries.</p>
+    </div>
+    <div id="preview-navigation" aria-label="Full project preview timeline" hidden>
+      <label for="preview-position">Preview timeline</label>
+      <input id="preview-position" type="range" min="0" max="0" value="0" step="1"
+        aria-label="Navigate the full project preview timeline">
+      <p id="preview-coverage" class="facts-line" aria-live="off">No timeline preview has been rendered.</p>
+      <div class="preview-legend" aria-label="Preview timeline key">
+        <span><i class="preview-ready"></i>Ready to play</span>
+        <span><i class="preview-evicted"></i>Rendered, prepare again</span>
+        <span><i class="preview-rendering"></i>Rendering</span>
+        <span><i class="preview-pending"></i>Not rendered in this snapshot</span>
+      </div>
     </div>
     <p id="project-error" class="note-line" role="alert"></p>
     <p id="empty-project" class="note-line">Add clips to start.</p>

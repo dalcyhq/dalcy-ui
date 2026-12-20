@@ -209,6 +209,7 @@ function showProject(p) {
   if (p.state === "ready") $("timeline-status").textContent = "";
   const hasClips = p.state === "ready" && !!p.check?.clips?.length;
   $("render-tools").hidden = $("result-controls").hidden = !hasClips;
+  $("preview-navigation").hidden = !hasClips;
   $("empty-project").hidden = hasClips || p.state === "error";
   document.dispatchEvent(new CustomEvent("project", { detail: p }));
   controls();
@@ -278,6 +279,8 @@ function controls() {
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
     ...cards];
   for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason });
+  $("full-preview").textContent = typeof vw === "object" && Number.isInteger(vw.resumeFrame) ?
+    "Resume full preview" : "Full preview";
   $("project-delete-confirm").hidden = launch;
   $("drawer-why").textContent = d.st?.status === "working" && send === agent + " is answering." ? "" : send;
   $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :

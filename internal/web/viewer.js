@@ -124,7 +124,8 @@ V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
   jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0,
-  progressive: null };
+  progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null,
+  requestContinuation: false, timelineScrubbing: false, coverageLabelKey: "", videoSource: "" };
 
 function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
 
@@ -137,6 +138,155 @@ function program() {
 function showTime() {
   const frame = program();
   $("point-time").textContent = frame === null ? "this time" : T.timecode(frame, check().fps);
+  updatePreviewNavigation(check());
+}
+
+function renderedRange(job) {
+  return job?.state === "done" && job.files?.video && Number.isInteger(job.from) && Number.isInteger(job.to) &&
+    job.to > job.from ? { from: job.from, to: job.to } : null;
+}
+
+function rememberRendered(job, c) {
+  const range = renderedRange(job);
+  if (!range || job.revision && job.revision !== c.revision) return;
+  const ranges = vw.coverage.ranges;
+  ranges.push(range);
+  ranges.sort((a, b) => a.from - b.from);
+  for (let i = 1; i < ranges.length;) {
+    const previous = ranges[i - 1], current = ranges[i];
+    if (current.from <= previous.to) {
+      previous.to = Math.max(previous.to, current.to);
+      ranges.splice(i, 1);
+      continue;
+    }
+    i++;
+  }
+}
+
+function updatePreviewNavigation(c) {
+  if (!c || c.frames < 1) return;
+  if (!vw.coverage || vw.coverage.revision !== c.revision) {
+    vw.coverage = { revision: c.revision, frames: c.frames, fps: c.fps, ranges: [] };
+    vw.resumeFrame = null;
+    vw.coverageNotice = "";
+    vw.seekTarget = null;
+    vw.timelineScrubbing = false;
+  }
+  rememberRendered(vw.shown, c);
+  if (vw.progressive?.revision === c.revision) {
+    rememberRendered(vw.progressive.current?.job, c);
+    rememberRendered(vw.progressive.queued?.job, c);
+  }
+
+  const rail = $("preview-position"), frame = program();
+  rail.max = String(c.frames - 1);
+  if (vw.seekTarget !== null) rail.value = String(vw.seekTarget);
+  else if (frame !== null && !vw.timelineScrubbing) rail.value = String(Math.max(0, Math.min(c.frames - 1, frame)));
+  const p = vw.progressive;
+  const current = p?.revision === c.revision && !p.decodeError ? p.current?.job : null;
+  const shown = p?.decodeError && vw.shown === p.current?.job ? null : vw.revision === c.revision ? vw.shown : null;
+  const available = [current, p?.revision === c.revision && p.queued?.job, shown].map(renderedRange).filter(Boolean);
+  const rendering = [];
+  if (p?.active && Number.isInteger(p.pendingFrom))
+    rendering.push({ from: p.pendingFrom, to: Math.min(p.pendingFrom + 4 * c.fps, c.frames) });
+  else if (pendingJob(vw.preview) && Number.isInteger(vw.preview.from) && Number.isInteger(vw.preview.to))
+    rendering.push({ from: vw.preview.from, to: vw.preview.to });
+  else if (vw.send.latest() > vw.previewAck && vw.revision === c.revision && vw.kind === "draft" && !p?.active) {
+    const from = vw.requestContinuation ? vw.requested : Math.max(vw.requested - c.fps, 0);
+    rendering.push({ from, to: Math.min(vw.requested + 4 * c.fps, c.frames) });
+  }
+  const boundaries = new Set([0, c.frames]);
+  for (const range of [...available, ...rendering, ...vw.coverage.ranges]) {
+    boundaries.add(Math.max(0, Math.min(c.frames, range.from)));
+    boundaries.add(Math.max(0, Math.min(c.frames, range.to)));
+  }
+  const points = [...boundaries].sort((a, b) => a - b), colors = {
+    available: "#286f3b", rendered: "#9b791e", rendering: "#2874ad", pending: "#d8dce2",
+  };
+  const statusFor = (f) => available.some((r) => f >= r.from && f < r.to) ? "available" :
+    rendering.some((r) => f >= r.from && f < r.to) ? "rendering" :
+      vw.coverage.ranges.some((r) => f >= r.from && f < r.to) ? "rendered" : "pending";
+  const stops = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const from = points[i], to = points[i + 1], color = colors[statusFor((from + to) / 2)];
+    stops.push(`${color} ${from * 100 / c.frames}%`, `${color} ${to * 100 / c.frames}%`);
+  }
+  rail.style.setProperty("--preview-coverage", `linear-gradient(to right, ${stops.join(", ")})`);
+  const position = vw.seekTarget !== null ? vw.seekTarget :
+    vw.timelineScrubbing || frame === null ? Number(rail.value) : frame;
+  const status = statusFor(position), names = { available: "ready to play", rendered: "rendered earlier; prepare again",
+    rendering: "rendering now", pending: "not rendered in this input snapshot" };
+  const total = T.timecode(c.frames, c.fps), at = T.timecode(position, c.fps);
+  rail.setAttribute("aria-valuetext", `${at} of ${total}; ${names[status]}`);
+  const covered = vw.coverage.ranges.reduce((sum, range) => sum + range.to - range.from, 0);
+  const renderedPercent = Math.min(100, Math.round(covered * 100 / c.frames));
+  const notice = vw.coverageNotice || (vw.resumeFrame !== null ?
+    `Full preview can resume at ${T.timecode(vw.resumeFrame, c.fps)}.` : "");
+  const labelKey = `${status}|${renderedPercent}|${notice}`;
+  if (vw.timelineScrubbing || labelKey !== vw.coverageLabelKey) {
+    $("preview-coverage").textContent = `${at} of ${total}: ${names[status]}. ${renderedPercent}% rendered. ` +
+    `Green sections are ready; gold sections need a fresh preview. Gray sections are not rendered in this input snapshot. ${notice}`;
+    vw.coverageLabelKey = labelKey;
+  }
+}
+
+function seekReadyFrame(job, frame) {
+  if (!job || frame < job.from || frame >= job.to) return false;
+  const video = $("viewer-video"), seek = () => {
+    if (vw.shown !== job) return;
+    video.currentTime = Math.max(0, (frame - job.from) / Math.max(check()?.fps || 1, 1));
+    vw.seekTarget = null;
+    video.play().catch(() => {
+      vw.coverageNotice = `Preview ready at ${T.timecode(frame, check()?.fps || 1)}; press Play to start.`;
+      updatePreviewNavigation(check());
+    });
+    vw.coverageNotice = "";
+    showTime();
+  };
+  if (video.readyState >= 1) seek();
+  else video.addEventListener("loadedmetadata", seek, { once: true });
+  return true;
+}
+
+function navigatePreview(frame) {
+  const c = check();
+  if (!c || !Number.isInteger(frame) || frame < 0 || frame >= c.frames || tl.stale || tl.ended ||
+      vw.requestsPaused) return;
+  const p = vw.progressive;
+  if (p?.active && seekReadyFrame(p.current?.job, frame)) return;
+  if (p?.active && p.queued?.job && frame >= p.queued.job.from && frame < p.queued.job.to) {
+    vw.seekTarget = frame;
+    advanceProgressive(p);
+    return;
+  }
+  if (!p?.active && seekReadyFrame(vw.shown, frame)) return;
+  const wasRendered = vw.coverage?.ranges.some((range) => frame >= range.from && frame < range.to) || false;
+  if (p?.active) {
+    vw.resumeFrame = p.pendingFrom ?? p.nextFrame;
+    p.active = false;
+    p.fetchController?.abort();
+    p.fetchController = null;
+    p.pendingFrom = null;
+    revokeSegment(p.queued);
+    p.queued = null;
+    p.message = `Full preview paused. Preparing ${T.timecode(frame, c.fps)}.`;
+    show();
+    void cancelProgressiveRequest(p.revision).then(answer).then(() => {
+      if (vw.progressive !== p) return;
+      clearProgressive();
+      vw.coverageNotice = `Full preview paused at ${T.timecode(vw.resumeFrame, c.fps)}; resume skips no ranges.`;
+      vw.seekTarget = frame;
+      requestPreview("draft", frame);
+    }).catch((err) => {
+      p.error = "could not stop the current segment: " + String(err).slice(0, 240);
+      show();
+    });
+    return;
+  }
+  vw.coverageNotice = wasRendered ? "This section was rendered before, but its playable segment was released." :
+    "This section has not been rendered yet.";
+  vw.seekTarget = frame;
+  requestPreview("draft", frame);
 }
 
 function show() {
@@ -151,7 +301,8 @@ function show() {
     ([vw.preview, ...vw.jobs].find(mine) || null)) : retained;
   vw.shown = job?.state === "done" && (job.files?.video || job.files?.image) ? job : null;
   const progressive = vw.progressive;
-  const progressiveCurrent = progressive?.current || progressive?.fallback;
+  const progressiveCurrent = progressive && progressive.revision === c?.revision ?
+    progressive.current || progressive.fallback : null;
   if (progressiveCurrent) vw.shown = progressiveCurrent.job;
   if (vw.shown) vw.previous = vw.shown;
   const missing = active && !job && (vw.agentID !== null || vw.previewChecked >= seq);
@@ -161,6 +312,7 @@ function show() {
   const out = picture?.files || {};
   const videoSource = progressiveCurrent?.url || out.video;
   if (videoSource && video.getAttribute("src") !== videoSource) video.src = videoSource;
+  vw.videoSource = videoSource ? videoSourceIdentity(videoSource) : "";
   if (out.image && image.getAttribute("src") !== out.image) image.src = out.image;
   video.hidden = !videoSource;
   image.hidden = !out.image;
@@ -203,6 +355,21 @@ function clearProgressive() {
   revokeSegment(p.queued);
   revokeSegment(p.fallback);
   vw.progressive = null;
+}
+
+function progressiveResumeFrame(p) {
+  return p.decodeError && p.current ? p.current.job.from : p.pendingFrom ?? p.nextFrame;
+}
+
+function videoSourceIdentity(source) {
+  if (!source) return "";
+  try { return new URL(source, document.baseURI).href; }
+  catch { return String(source); }
+}
+
+function isCurrentVideoError(video) {
+  const source = video.currentSrc || video.src;
+  return !!source && videoSourceIdentity(source) === vw.videoSource;
 }
 
 async function boundedSegment(url, signal) {
@@ -385,6 +552,7 @@ function cancelProgressiveRequest(revision) {
 
 function failProgressive(p, message) {
   if (vw.progressive !== p || !p.active) return;
+  vw.resumeFrame = progressiveResumeFrame(p);
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
@@ -487,7 +655,7 @@ function viewerSender(set, preview = false) {
   WAIT_MS, ids.next);
 }
 
-function requestPreview(kind, frame, progressive = false) {
+function requestPreview(kind, frame, progressive = false, continuation = false, seriesStart = false) {
   const c = check();
   if (!c || c.frames < 1 || tl.stale || tl.ended || vw.requestsPaused) return;
   if (!progressive && vw.progressive) {
@@ -498,32 +666,50 @@ function requestPreview(kind, frame, progressive = false) {
   vw.agentID = null;
   vw.kind = kind;
   vw.requested = frame;
+  vw.requestContinuation = continuation;
   vw.err = "";
   const request = { kind, revision: c.revision, frame };
   if (progressive) request.progressive = true;
+  if (continuation) request.continuation = true;
+  if (seriesStart) request.seriesStart = true;
   vw.send(JSON.stringify(request), true);
   if (progressive && vw.progressive) vw.progressive.requestSeq = vw.send.latest();
   show();
 }
 
 function draft() { requestPreview("draft", program() ?? 0); }
-function nextPreview() { requestPreview("draft", vw.shown.to); }
+function nextPreview() { requestPreview("draft", vw.shown.to, false, true); }
 
 function fullPreview() {
   const c = check();
   if (!c || c.frames < 1 || tl.stale || tl.ended || vw.requestsPaused || vw.progressive?.active) return;
   const old = vw.progressive;
-  const fallback = old?.current || old?.fallback || null;
+  const hadCoverage = vw.coverage?.ranges.length > 0;
+  const start = Math.max(0, Math.min(c.frames - 1, vw.resumeFrame ?? 0));
+  const video = $("viewer-video");
+  video.pause();
+  video.removeAttribute("src");
+  video.load?.();
+  vw.videoSource = "";
   revokeSegment(old?.queued);
-  if (old?.fallback && old.fallback !== fallback) revokeSegment(old.fallback);
-  vw.progressive = { active: true, revision: c.revision, current: null, queued: null, fallback,
-    pendingFrom: 0, nextFrame: 0, requestSeq: 0, handled: 0, message: "", error: "", complete: false };
-  requestPreview("draft", 0, true);
+  revokeSegment(old?.current);
+  revokeSegment(old?.fallback);
+  vw.resumeFrame = null;
+  vw.coverage?.ranges.splice(0);
+  vw.previous = null;
+  vw.shown = null;
+  vw.coverageNotice = start > 0 || hadCoverage ?
+    `Starting a fresh input snapshot at ${T.timecode(start, c.fps)}; earlier sections need a new preview.` :
+    "Starting a fresh input snapshot.";
+  vw.progressive = { active: true, revision: c.revision, current: null, queued: null, fallback: null,
+    pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "", error: "", complete: false };
+  requestPreview("draft", start, true, false, start > 0);
 }
 
 function stopFullPreview() {
   const p = vw.progressive;
   if (!p?.active) return;
+  vw.resumeFrame = p.pendingFrom ?? p.nextFrame;
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
@@ -583,8 +769,23 @@ function startViewer() {
   vw.finalSend = viewerSender((e) => { vw.finalErr = e; showFinal(); });
   const video = $("viewer-video");
   video.addEventListener("error", () => {
-    if (vw.progressive?.active) failProgressive(vw.progressive, "the browser could not decode a preview segment");
+    if (!isCurrentVideoError(video)) return;
+    if (vw.progressive?.active) {
+      if (!vw.progressive.current || vw.videoSource !== vw.progressive.current.url) return;
+      vw.progressive.decodeError = true;
+      failProgressive(vw.progressive, "the browser could not decode a preview segment");
+    }
     else if (vw.shown?.kind === "draft") requestPreview("still", vw.requested);
+  });
+  video.addEventListener("loadedmetadata", () => {
+    if (vw.seekTarget !== null) seekReadyFrame(vw.shown, vw.seekTarget);
+  });
+  const rail = $("preview-position");
+  rail.addEventListener("pointerdown", () => { vw.timelineScrubbing = true; });
+  rail.addEventListener("input", () => { vw.timelineScrubbing = true; updatePreviewNavigation(check()); });
+  rail.addEventListener("change", () => {
+    vw.timelineScrubbing = false;
+    navigatePreview(Number(rail.value));
   });
   video.addEventListener("ended", () => { if (vw.progressive?.active) advanceProgressive(vw.progressive); });
   video.addEventListener("timeupdate", showTime);
