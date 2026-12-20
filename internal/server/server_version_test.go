@@ -34,4 +34,13 @@ func TestProjectVersionHeaderOnFixedServer(t *testing.T) {
 
 	require.Equal(t, http.StatusNoContent, res.Code)
 	require.Equal(t, "fixed-project-version", res.Header().Get("X-Dalcy-Project"))
+	require.Equal(t, "fixed", res.Header().Get("X-Dalcy-Project-Mode"))
+
+	in.build = func(string) (ProjectApp, error) { return ProjectApp{App: versionHeaderApp{}}, nil }
+	req.Header.Set("X-Dalcy-Project", "fixed-project-version")
+	res = httptest.NewRecorder()
+	in.ServeHTTP(res, req)
+
+	require.Equal(t, http.StatusNoContent, res.Code)
+	require.Equal(t, "managed", res.Header().Get("X-Dalcy-Project-Mode"))
 }
