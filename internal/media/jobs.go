@@ -361,10 +361,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	var rec *recorder
 	if j.Plan != "" || cacheable || j.Progressive || rangeCacheable {
 		var err error
-		ignore := []string{previousArtifact}
-		if j.Progressive || rangeCacheable {
-			ignore = append(ignore, progressiveCacheRoot+string(filepath.Separator))
-		}
+		ignore := []string{previousArtifact, progressiveCacheRoot + string(filepath.Separator)}
 		if rec, err = watch(a.folder, j.dir, ignore...); err != nil {
 			return end("discarded", err.Error())
 		}
