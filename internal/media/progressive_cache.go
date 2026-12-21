@@ -45,6 +45,7 @@ type progressiveCacheSettings struct {
 type progressiveCacheSegment struct {
 	From   int    `json:"from"`
 	To     int    `json:"to"`
+	Mode   string `json:"mode"`
 	File   string `json:"file"`
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
@@ -57,9 +58,10 @@ type progressiveCacheManifest struct {
 }
 
 type progressiveCacheRange struct {
-	From int   `json:"from"`
-	To   int   `json:"to"`
-	Size int64 `json:"size"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+	Size int64  `json:"size"`
+	Mode string `json:"mode"`
 }
 
 type progressiveCacheListing struct {
@@ -69,7 +71,8 @@ type progressiveCacheListing struct {
 
 func (a *App) progressiveCacheConfig(j *Job) (progressiveCacheSettings, bool) {
 	identity, ok := a.run.(interface{ CacheIdentity() string })
-	if !ok || identity.CacheIdentity() == "" || j.Kind != "draft" || !j.Progressive || j.Revision == "" {
+	if !ok || identity.CacheIdentity() == "" || j.Kind != "draft" || j.Plan != "" || j.Revision == "" ||
+		j.ProgramFrames < 1 {
 		return progressiveCacheSettings{}, false
 	}
 	return progressiveCacheSettings{Version: progressiveCacheVersion, Revision: j.Revision, Frames: j.ProgramFrames,
@@ -128,7 +131,7 @@ func (a *App) ProgressiveCache(ctx context.Context, s *server.Session) (progress
 		}
 		valid = append(valid, segment)
 		listing.Segments = append(listing.Segments, progressiveCacheRange{From: segment.From, To: segment.To,
-			Size: segment.Size})
+			Size: segment.Size, Mode: segment.Mode})
 	}
 	if len(valid) != len(manifest.Segments) {
 		manifest.Segments = valid
@@ -197,12 +200,26 @@ func validProgressiveCacheManifest(m progressiveCacheManifest) bool {
 		return false
 	}
 	var total int64
+	var lastFullTo int
+	keys := make(map[string]bool, len(m.Segments))
 	for i, segment := range m.Segments {
 		if segment.From < 0 || segment.To <= segment.From || segment.To > m.Settings.Frames || segment.Size < 1 ||
 			segment.Size > maxProgressiveSegmentBytes || len(segment.SHA256) != sha256.Size*2 ||
-			segment.File != progressiveSegmentName(segment.From, segment.To, segment.SHA256) ||
-			i > 0 && m.Segments[i-1].To > segment.From {
+			!validProgressiveSegmentName(segment) ||
+			segment.Mode != "full" && segment.Mode != "manual" ||
+			i > 0 && m.Segments[i-1].From > segment.From {
 			return false
+		}
+		key := fmt.Sprintf("%s:%d:%d", segment.Mode, segment.From, segment.To)
+		if keys[key] {
+			return false
+		}
+		keys[key] = true
+		if segment.Mode == "full" {
+			if segment.From < lastFullTo {
+				return false
+			}
+			lastFullTo = segment.To
 		}
 		total += segment.Size
 		if total > progressiveCacheMaxBytes {
@@ -212,8 +229,26 @@ func validProgressiveCacheManifest(m progressiveCacheManifest) bool {
 	return true
 }
 
-func progressiveSegmentName(from, to int, digest string) string {
+func progressiveSegmentMode(j *Job) string {
+	if j.Progressive {
+		return "full"
+	}
+	return "manual"
+}
+
+func progressiveSegmentName(mode string, from, to int, digest string) string {
+	return fmt.Sprintf("segment-%s-%08d-%08d-%s.mp4", mode, from, to, digest[:16])
+}
+
+func legacyProgressiveSegmentName(from, to int, digest string) string {
 	return fmt.Sprintf("segment-%08d-%08d-%s.mp4", from, to, digest[:16])
+}
+
+func validProgressiveSegmentName(segment progressiveCacheSegment) bool {
+	if segment.Mode == "full" && segment.File == legacyProgressiveSegmentName(segment.From, segment.To, segment.SHA256) {
+		return true
+	}
+	return segment.File == progressiveSegmentName(segment.Mode, segment.From, segment.To, segment.SHA256)
 }
 
 func lockProgressiveCache(ctx context.Context, folder string) (func(), error) {
@@ -289,7 +324,15 @@ func (a *App) readProgressiveCacheManifest(ctx context.Context) (*progressiveCac
 		return nil, err
 	}
 	var manifest progressiveCacheManifest
-	if err := json.Unmarshal(data, &manifest); err != nil || !validProgressiveCacheManifest(manifest) {
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return nil, fmt.Errorf("%w: invalid contents", errInvalidProgressiveManifest)
+	}
+	for i := range manifest.Segments {
+		if manifest.Segments[i].Mode == "" {
+			manifest.Segments[i].Mode = "full"
+		}
+	}
+	if !validProgressiveCacheManifest(manifest) {
 		return nil, fmt.Errorf("%w: invalid contents", errInvalidProgressiveManifest)
 	}
 	return &manifest, nil
@@ -307,8 +350,10 @@ func (a *App) lookupProgressiveSegment(ctx context.Context, j *Job, settings pro
 		return record{}, false, err
 	}
 	entry := -1
+	mode := progressiveSegmentMode(j)
 	for i := range manifest.Segments {
-		if manifest.Segments[i].From == j.From && manifest.Segments[i].To == j.To {
+		if manifest.Segments[i].From == j.From && manifest.Segments[i].To == j.To &&
+			manifest.Segments[i].Mode == mode {
 			entry = i
 			break
 		}
@@ -392,7 +437,8 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 	}
 	oldFile := ""
 	for i, entry := range manifest.Segments {
-		if entry.From == j.From && entry.To == j.To {
+		mode := progressiveSegmentMode(j)
+		if entry.From == j.From && entry.To == j.To && entry.Mode == mode {
 			oldFile = entry.File
 			manifest.Segments = slices.Delete(manifest.Segments, i, i+1)
 			break
@@ -405,33 +451,47 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 	if total+stat.Size() > progressiveCacheMaxBytes {
 		return errProgressiveCacheFull
 	}
-	size, sha, err := a.linkSourceIntoProgressiveCache(ctx, source, j.From, j.To)
+	mode := progressiveSegmentMode(j)
+	size, sha, err := a.linkSourceIntoProgressiveCache(ctx, source, mode, j.From, j.To)
 	if err != nil {
 		_ = a.removeProgressiveCacheOrphans(ctx, *manifest)
 		return err
 	}
-	name := progressiveSegmentName(j.From, j.To, sha)
-	manifest.Segments = append(manifest.Segments, progressiveCacheSegment{From: j.From, To: j.To, File: name,
-		SHA256: sha, Size: size})
-	slices.SortFunc(manifest.Segments, func(a, b progressiveCacheSegment) int { return a.From - b.From })
+	name := progressiveSegmentName(mode, j.From, j.To, sha)
+	manifest.Segments = append(manifest.Segments, progressiveCacheSegment{From: j.From, To: j.To, Mode: mode,
+		File: name, SHA256: sha, Size: size})
+	slices.SortFunc(manifest.Segments, func(a, b progressiveCacheSegment) int {
+		if a.From != b.From {
+			return a.From - b.From
+		}
+		if a.To != b.To {
+			return a.To - b.To
+		}
+		return strings.Compare(a.Mode, b.Mode)
+	})
 	manifest.Readset = cachedReadset(combined)
 	if !validProgressiveCacheManifest(*manifest) {
 		return errors.New("saved Full preview manifest exceeded its safe limits")
 	}
 	if err := a.writeProgressiveCacheManifest(ctx, *manifest); err != nil {
-		published, checkErr := a.progressiveSegmentPublished(ctx, settings, j.From, j.To, name)
+		published, checkErr := a.progressiveSegmentPublished(ctx, settings, mode, j.From, j.To, name)
 		if checkErr == nil && !published && oldFile != name {
 			_ = a.removeProgressiveCacheFile(ctx, name)
 		}
 		return err
 	}
 	if oldFile != "" && oldFile != name {
-		_ = a.removeProgressiveCacheFile(ctx, oldFile)
+		stillUsed := slices.ContainsFunc(manifest.Segments, func(segment progressiveCacheSegment) bool {
+			return segment.File == oldFile
+		})
+		if !stillUsed {
+			_ = a.removeProgressiveCacheFile(ctx, oldFile)
+		}
 	}
 	return nil
 }
 
-func (a *App) linkSourceIntoProgressiveCache(ctx context.Context, source string, from, to int) (int64, string, error) {
+func (a *App) linkSourceIntoProgressiveCache(ctx context.Context, source, mode string, from, to int) (int64, string, error) {
 	rel, err := filepath.Rel(a.folder, source)
 	if err != nil || !filepath.IsAbs(source) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return 0, "", errors.New("rendered segment is outside the project folder")
@@ -478,7 +538,7 @@ func (a *App) linkSourceIntoProgressiveCache(ctx context.Context, source string,
 	if err := ctx.Err(); err != nil {
 		return 0, "", err
 	}
-	if err := unix.Renameat(cacheDir, tmp, cacheDir, progressiveSegmentName(from, to, digest)); err != nil {
+	if err := unix.Renameat(cacheDir, tmp, cacheDir, progressiveSegmentName(mode, from, to, digest)); err != nil {
 		return 0, "", err
 	}
 	if err := unix.Fsync(cacheDir); err != nil {
@@ -567,7 +627,7 @@ func (a *App) clearProgressiveCache(ctx context.Context, manifest *progressiveCa
 	defer func() { _ = unix.Close(dir) }()
 	if manifest != nil {
 		for _, segment := range manifest.Segments {
-			if segment.File == progressiveSegmentName(segment.From, segment.To, segment.SHA256) {
+			if validProgressiveSegmentName(segment) {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -583,7 +643,7 @@ func (a *App) clearProgressiveCache(ctx context.Context, manifest *progressiveCa
 	return unix.Fsync(dir)
 }
 
-func (a *App) progressiveSegmentPublished(ctx context.Context, settings progressiveCacheSettings, from, to int,
+func (a *App) progressiveSegmentPublished(ctx context.Context, settings progressiveCacheSettings, mode string, from, to int,
 	name string) (bool, error) {
 	manifest, err := a.readProgressiveCacheManifest(ctx)
 	if err != nil {
@@ -593,7 +653,7 @@ func (a *App) progressiveSegmentPublished(ctx context.Context, settings progress
 		return false, nil
 	}
 	for _, entry := range manifest.Segments {
-		if entry.From == from && entry.To == to && entry.File == name {
+		if entry.Mode == mode && entry.From == from && entry.To == to && entry.File == name {
 			return true, nil
 		}
 	}

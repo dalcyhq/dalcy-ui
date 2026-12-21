@@ -125,8 +125,9 @@ const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", re
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
   jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0,
   progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null, restoreRevision: "",
-  cacheCheckedRevision: "", fullPreviewRequested: false,
-  savedSegments: [], requestContinuation: false, timelineScrubbing: false, coverageLabelKey: "", videoSource: "" };
+  cacheCheckedRevision: "", fullPreviewRequested: false, requestRange: null,
+  savedSegments: [], manualSegments: [], requestContinuation: false, timelineScrubbing: false,
+  coverageLabelKey: "", videoSource: "" };
 
 function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
 
@@ -168,7 +169,8 @@ function updatePreviewNavigation(c) {
   if (!c || c.frames < 1) return;
   if (!vw.coverage || vw.coverage.revision !== c.revision) {
     const projectChanged = !!vw.coverage;
-    const invalidated = projectChanged && vw.savedSegments.some((range) => range.revision !== c.revision);
+    const invalidated = projectChanged && [...vw.savedSegments, ...vw.manualSegments]
+      .some((range) => range.revision !== c.revision);
     vw.coverage = { revision: c.revision, frames: c.frames, fps: c.fps, ranges: [] };
     vw.resumeFrame = null;
     if (projectChanged) {
@@ -176,10 +178,12 @@ function updatePreviewNavigation(c) {
       vw.restoreRevision = "";
       vw.fullPreviewRequested = false;
       vw.savedSegments = [];
+      vw.manualSegments = [];
     }
     if (projectChanged) {
       vw.coverageNotice = invalidated ? "Saved sections were cleared because the project changed." : "";
     }
+    vw.requestRange = null;
     vw.seekTarget = null;
     vw.timelineScrubbing = false;
   }
@@ -198,14 +202,16 @@ function updatePreviewNavigation(c) {
   const shown = p?.decodeError && vw.shown === p.current?.job ? null : vw.revision === c.revision ? vw.shown : null;
   const available = [current, p?.revision === c.revision && p.queued?.job, shown].map(renderedRange).filter(Boolean);
   available.push(...vw.savedSegments.filter((range) => range.revision === c.revision));
+  available.push(...vw.manualSegments.filter((range) => range.revision === c.revision));
   const rendering = [];
   if (p?.active && Number.isInteger(p.pendingFrom))
     rendering.push({ from: p.pendingFrom, to: Math.min(p.pendingFrom + 4 * c.fps, c.frames) });
   else if (pendingJob(vw.preview) && Number.isInteger(vw.preview.from) && Number.isInteger(vw.preview.to))
     rendering.push({ from: vw.preview.from, to: vw.preview.to });
   else if (vw.send.latest() > vw.previewAck && vw.revision === c.revision && vw.kind === "draft" && !p?.active) {
-    const from = vw.requestContinuation ? vw.requested : Math.max(vw.requested - c.fps, 0);
-    rendering.push({ from, to: Math.min(vw.requested + 4 * c.fps, c.frames) });
+    const from = vw.requestRange?.from ?? (vw.requestContinuation ? vw.requested : Math.max(vw.requested - c.fps, 0));
+    const to = vw.requestRange?.to ?? Math.min(vw.requested + 4 * c.fps, c.frames);
+    rendering.push({ from, to });
   }
   const boundaries = new Set([0, c.frames]);
   for (const range of [...available, ...rendering, ...vw.coverage.ranges]) {
@@ -278,6 +284,13 @@ function navigatePreview(frame) {
   }
   if (!p?.active && seekReadyFrame(vw.shown, frame)) return;
   const saved = vw.savedSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
+  const manual = vw.manualSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
+  if (manual) {
+    vw.seekTarget = frame;
+    vw.coverageNotice = "Restoring the saved preview section.";
+    requestPreview("draft", frame, false, false, false, 0, manual);
+    return;
+  }
   const wasRendered = vw.coverage?.ranges.some((range) => frame >= range.from && frame < range.to) || false;
   if (p?.active) {
     vw.resumeFrame = saved ? saved.from : p.pendingFrom ?? p.nextFrame;
@@ -470,6 +483,17 @@ function setJobs(list, refresh = false) {
   if (vw.progressive?.active) observeProgressive(vw.preview, vw.progressive);
   else if (vw.progressive && vw.preview?.state === "done" &&
       vw.preview.id === vw.send.latest() && !vw.preview.progressive) clearProgressive();
+  const preview = vw.preview;
+  if (preview?.kind === "draft" && preview.state === "done" && preview.cache_stored && !preview.progressive &&
+      preview.revision === check()?.revision && Number.isInteger(preview.from) && Number.isInteger(preview.to) &&
+      preview.to > preview.from) {
+    vw.manualSegments = vw.manualSegments.filter((range) => range.revision !== preview.revision ||
+      range.from !== preview.from || range.to !== preview.to);
+    vw.manualSegments.push({ from: preview.from, to: preview.to, size: 0, mode: "manual", revision: preview.revision });
+    vw.manualSegments.sort((a, b) => a.from - b.from || a.to - b.to);
+    if (!preview.cache_warning) vw.coverageNotice = "";
+  }
+  if (preview?.cache_warning) vw.coverageNotice = preview.cache_warning;
   vw.at = performance.now();
   showJobs();
   show();
@@ -662,17 +686,20 @@ async function loadProgressiveCache() {
     // identity, projectResponse rejects a response from a different project and marks this page stale.
     if (projectVersion && tl.projectVersion !== projectVersion) return false;
     if (!tl.projectVersion || response.headers.get("X-Dalcy-Project") !== tl.projectVersion) return false;
-    const savedSegments = (listing.segments || []).filter((range) => Number.isInteger(range.from) &&
+    const validSegments = (listing.segments || []).filter((range) => Number.isInteger(range.from) &&
       Number.isInteger(range.to) && range.from >= 0 && range.to > range.from && range.to <= c.frames &&
-      Number.isSafeInteger(range.size) && range.size > 0).map((range) => ({ ...range, revision }));
+      Number.isSafeInteger(range.size) && range.size > 0 && (range.mode === "full" || range.mode === "manual"))
+      .map((range) => ({ ...range, revision }));
     updatePreviewNavigation(c);
-    vw.savedSegments = savedSegments;
+    vw.savedSegments = validSegments.filter((range) => range.mode === "full");
+    vw.manualSegments = validSegments.filter((range) => range.mode === "manual");
     vw.cacheCheckedRevision = revision;
     show();
     return true;
   } catch {
     if (tl.projectVersion !== projectVersion || check()?.revision !== revision) return false;
     vw.savedSegments = [];
+    vw.manualSegments = [];
     vw.cacheCheckedRevision = "";
     vw.coverageNotice = "Saved preview sections could not be checked.";
     show();
@@ -728,7 +755,8 @@ function viewerSender(set, preview = false) {
   WAIT_MS, ids.next);
 }
 
-function requestPreview(kind, frame, progressive = false, continuation = false, seriesStart = false, segmentFrames = 0) {
+function requestPreview(kind, frame, progressive = false, continuation = false, seriesStart = false, segmentFrames = 0,
+  exactRange = null) {
   const c = check();
   if (!c || c.frames < 1 || tl.stale || tl.ended || vw.requestsPaused) return;
   if (!progressive && vw.progressive) {
@@ -740,12 +768,19 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
   vw.kind = kind;
   vw.requested = frame;
   vw.requestContinuation = continuation;
+  vw.requestRange = exactRange ? { from: exactRange.from, to: exactRange.to } : null;
+  if (exactRange) {
+    vw.manualSegments = vw.manualSegments.filter((range) => range.revision !== c.revision ||
+      range.from !== exactRange.from || range.to !== exactRange.to);
+    updatePreviewNavigation(c);
+  }
   vw.err = "";
   const request = { kind, revision: c.revision, frame };
   if (progressive) request.progressive = true;
   if (progressive && segmentFrames > 0) request.segment_frames = segmentFrames;
   if (continuation) request.continuation = true;
   if (seriesStart) request.seriesStart = true;
+  if (exactRange) request.range = { from: exactRange.from, to: exactRange.to };
   vw.send(JSON.stringify(request), true);
   if (progressive && vw.progressive) vw.progressive.requestSeq = vw.send.latest();
   show();
@@ -755,7 +790,8 @@ function draft() { requestPreview("draft", program() ?? 0); }
 function nextPreview() {
   const c = check(), frame = vw.shown?.to;
   if (!c || !Number.isInteger(frame) || frame >= c.frames) return;
-  const saved = vw.savedSegments.some((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
+  const saved = [...vw.savedSegments, ...vw.manualSegments].some((range) => range.revision === c.revision &&
+    frame >= range.from && frame < range.to);
   const queued = vw.progressive?.queued?.job;
   if (saved || queued && frame >= queued.from && frame < queued.to) {
     navigatePreview(frame);
