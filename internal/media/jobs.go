@@ -34,20 +34,22 @@ type Job struct {
 	Name  string `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
 	Size  int64  `json:"size,omitempty"` // a done final's file size
 	// Revision and Length are a final's project revision and its length in seconds, kept with its file.
-	Revision      string            `json:"revision,omitempty"`
-	Length        float64           `json:"length_s,omitempty"`
-	From          int               `json:"from"` // program frames: a draft's range [from, to), or the frame
-	To            int               `json:"to"`
-	ProgramFrames int               `json:"-"`
-	FPS           int               `json:"fps,omitempty"`
-	Progressive   bool              `json:"progressive,omitempty"`
-	FullDraft     bool              `json:"-"`
-	CacheStored   bool              `json:"cache_stored,omitempty"`
-	CacheWarning  string            `json:"cache_warning,omitempty"`
-	State         string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
-	Elapsed       float64           `json:"elapsed_s"` // seconds it has run, as of this answer
-	Error         string            `json:"error,omitempty"`
-	Files         map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
+	Revision        string            `json:"revision,omitempty"`
+	Length          float64           `json:"length_s,omitempty"`
+	From            int               `json:"from"` // program frames: a draft's range [from, to), or the frame
+	To              int               `json:"to"`
+	ProgramFrames   int               `json:"-"`
+	FPS             int               `json:"fps,omitempty"`
+	Progressive     bool              `json:"progressive,omitempty"`
+	FullDraft       bool              `json:"-"`
+	ReuseSavedRange bool              `json:"-"`
+	CacheStored     bool              `json:"cache_stored,omitempty"`
+	CacheMode       string            `json:"cache_mode,omitempty"`
+	CacheWarning    string            `json:"cache_warning,omitempty"`
+	State           string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
+	Elapsed         float64           `json:"elapsed_s"` // seconds it has run, as of this answer
+	Error           string            `json:"error,omitempty"`
+	Files           map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
@@ -262,7 +264,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	rangeCacheable = rangeCacheable && !j.Progressive && !j.FullDraft && j.From >= 0 && j.To > j.From &&
 		j.To-j.From <= 5*max(j.FPS, 1)
 	useSavedRange := func() (bool, bool) {
-		cached, hit, err := a.lookupProgressiveSegment(ctx, j, rangeSettings, j.dir)
+		cached, hit, mode, err := a.lookupProgressiveSegment(ctx, j, rangeSettings, j.dir)
 		if err != nil {
 			if errors.Is(err, errProgressiveCacheSafety) {
 				_, _, done := end("failed", err.Error())
@@ -274,6 +276,9 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		if !hit {
 			return false, false
 		}
+		a.mu.Lock()
+		j.CacheMode = mode
+		a.mu.Unlock()
 		if !cached.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
 			_, _, done := end("failed", "project inputs changed while restoring the saved preview range")
 			return true, done
@@ -290,6 +295,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		a.mu.Lock()
 		j.artifactPath = filepath.Join(j.dir, "draft.mp4")
 		j.CacheStored = true
+		j.CacheMode = mode
 		j.CacheWarning = ""
 		a.mu.Unlock()
 		return true, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
@@ -389,7 +395,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			return end("failed", "project media changed between preview segments")
 		}
 		if settings, ok := a.progressiveCacheConfig(j); ok {
-			cached, hit, err := a.lookupProgressiveSegment(ctx, j, settings, j.dir)
+			cached, hit, savedMode, err := a.lookupProgressiveSegment(ctx, j, settings, j.dir)
 			if err != nil {
 				if errors.Is(err, errProgressiveCacheSafety) {
 					return end("failed", err.Error())
@@ -418,6 +424,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 				}
 				a.mu.Lock()
 				j.artifactPath = filepath.Join(j.dir, "draft.mp4")
+				j.CacheStored = true
+				j.CacheMode = savedMode
 				a.mu.Unlock()
 				return nil, record{}, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 			}
@@ -503,6 +511,11 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 					} else {
 						a.setJob(s, j, func() { j.CacheWarning = progressiveCacheUnavailableMessage })
 					}
+				} else {
+					a.mu.Lock()
+					j.CacheStored = true
+					j.CacheMode = "full"
+					a.mu.Unlock()
 				}
 				if !progressiveReadset.stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) {
 					return end("failed", "project inputs changed while the preview segment was being saved")
@@ -532,6 +545,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			} else {
 				a.mu.Lock()
 				j.CacheStored = true
+				j.CacheMode = "manual"
 				j.CacheWarning = ""
 				a.mu.Unlock()
 			}
@@ -767,6 +781,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		Continuation  bool
 		SeriesStart   bool
 		Range         *exactPreviewRange `json:"range,omitempty"`
+		ReuseSaved    bool               `json:"reuse_saved,omitempty"`
 		Cancel        bool
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
@@ -806,7 +821,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		return
 	}
 	fps := max(p.fps, 1)
-	if req.Range != nil && (req.Kind != "draft" || req.Progressive || req.Continuation || req.Cancel ||
+	if req.ReuseSaved && req.Range == nil && !req.Progressive || req.Range != nil && (req.Kind != "draft" || req.Progressive || req.Continuation || req.Cancel ||
 		req.Range.From < 0 || req.Range.To <= req.Range.From || req.Range.To > p.frames ||
 		req.Range.To-req.Range.From > 5*fps || req.Frame < req.Range.From || req.Frame >= req.Range.To) {
 		http.Error(w, "a saved manual preview range must contain the requested frame and be at most five seconds", 400)
@@ -855,7 +870,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		v.series = nil
 	}
 	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false, req.Progressive,
-		req.Continuation, req.Range)
+		req.Continuation, req.Range, req.ReuseSaved)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -876,13 +891,13 @@ func (a *App) Preview(s *server.Session, revision string) error {
 		a.views[s]["viewer"] = v
 	}
 	v.series = nil
-	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false, false, nil)
+	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false, false, nil, false)
 	return nil
 }
 
 // startViewLocked starts one viewer job. The caller holds a.mu.
 func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64,
-	fullDraft, progressive, continuation bool, exactRange *exactPreviewRange) {
+	fullDraft, progressive, continuation bool, exactRange *exactPreviewRange, reuseSavedRange bool) {
 	p := a.projects[s]
 	if v.cancel != nil {
 		v.cancel()
@@ -892,7 +907,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	v.stopRequested = false
 	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, FPS: p.fps,
 		ProgramFrames: p.frames, FullDraft: fullDraft,
-		Progressive: progressive, viewer: v}
+		Progressive: progressive, ReuseSavedRange: reuseSavedRange, viewer: v}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames

@@ -339,38 +339,47 @@ func (a *App) readProgressiveCacheManifest(ctx context.Context) (*progressiveCac
 }
 
 func (a *App) lookupProgressiveSegment(ctx context.Context, j *Job, settings progressiveCacheSettings,
-	jobDir string) (record, bool, error) {
+	jobDir string) (record, bool, string, error) {
 	unlock, err := lockProgressiveCache(ctx, a.folder)
 	if err != nil {
-		return record{}, false, err
+		return record{}, false, "", err
 	}
 	defer unlock()
 	manifest, err := a.progressiveCacheManifestFor(ctx, j, settings)
 	if err != nil || manifest == nil {
-		return record{}, false, err
+		return record{}, false, "", err
 	}
 	entry := -1
 	mode := progressiveSegmentMode(j)
+	fallback := -1
 	for i := range manifest.Segments {
-		if manifest.Segments[i].From == j.From && manifest.Segments[i].To == j.To &&
-			manifest.Segments[i].Mode == mode {
-			entry = i
-			break
+		segment := manifest.Segments[i]
+		if segment.From == j.From && segment.To == j.To {
+			if segment.Mode == mode {
+				entry = i
+				break
+			}
+			if j.ReuseSavedRange && fallback < 0 {
+				fallback = i
+			}
 		}
+	}
+	if entry < 0 {
+		entry = fallback
 	}
 	readset := manifest.Readset.record()
 	if entry < 0 {
-		return readset, false, nil
+		return readset, false, "", nil
 	}
 	segment := manifest.Segments[entry]
 	dir, err := openProjectDir(a.folder, progressiveCacheRoot, false)
 	if err != nil {
-		return record{}, false, err
+		return record{}, false, "", err
 	}
 	defer func() { _ = unix.Close(dir) }()
 	f, err := openAt(dir, segment.File, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return readset, false, nil
+		return readset, false, "", nil
 	}
 	info, statErr := f.Stat()
 	digest, hashErr := hashFileContext(ctx, f)
@@ -379,20 +388,20 @@ func (a *App) lookupProgressiveSegment(ctx context.Context, j *Job, settings pro
 		digest != segment.SHA256 {
 		manifest.Segments = slices.Delete(manifest.Segments, entry, entry+1)
 		if err := a.writeProgressiveCacheManifest(ctx, *manifest); err != nil {
-			return record{}, false, err
+			return record{}, false, "", err
 		}
 		if err := a.removeProgressiveCacheOrphans(ctx, *manifest); err != nil {
-			return record{}, false, err
+			return record{}, false, "", err
 		}
-		return readset, false, nil
+		return readset, false, "", nil
 	}
 	if err := a.linkProgressiveSegment(ctx, segment.File, segment.Size, segment.SHA256, jobDir); err != nil {
-		return record{}, false, err
+		return record{}, false, "", err
 	}
 	if !readset.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
-		return record{}, false, fmt.Errorf("%w: project inputs changed while restoring the saved segment", errProgressiveCacheSafety)
+		return record{}, false, "", fmt.Errorf("%w: project inputs changed while restoring the saved segment", errProgressiveCacheSafety)
 	}
-	return readset, true, nil
+	return readset, true, segment.Mode, nil
 }
 
 func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progressiveCacheSettings,
