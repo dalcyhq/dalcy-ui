@@ -32,18 +32,22 @@ var errProgressiveCacheFull = errors.New("progressive preview cache reached its 
 var errInvalidProgressiveManifest = errors.New("invalid saved preview segment manifest")
 
 const (
-	progressiveCacheLookupHit           = "hit"
-	progressiveCacheLookupManifestMiss  = "manifest_missing"
-	progressiveCacheLookupManifestError = "manifest_error"
-	progressiveCacheLookupManifestBad   = "manifest_invalid"
-	progressiveCacheLookupSettings      = "settings_mismatch"
-	progressiveCacheLookupReadset       = "readset_mismatch"
-	progressiveCacheLookupRevision      = "revision_changed"
-	progressiveCacheLookupRange         = "range_missing"
-	progressiveCacheLookupFile          = "file_unavailable"
-	progressiveCacheLookupFileInvalid   = "file_invalid"
-	progressiveCacheLookupRestore       = "restore_error"
-	progressiveCacheLookupIneligible    = "not_eligible"
+	progressiveCacheLookupHit                = "hit"
+	progressiveCacheLookupManifestMiss       = "manifest_missing"
+	progressiveCacheLookupManifestError      = "manifest_error"
+	progressiveCacheLookupManifestBad        = "manifest_invalid"
+	progressiveCacheLookupSettings           = "settings_mismatch"
+	progressiveCacheLookupReadset            = "readset_mismatch"
+	progressiveCacheLookupReadsetLinks       = "readset_links_mismatch"
+	progressiveCacheLookupReadsetCheck       = "readset_check_error"
+	progressiveCacheLookupReadsetDigestCheck = "readset_digest_check_error"
+	progressiveCacheLookupReadsetDigest      = "readset_digest_mismatch"
+	progressiveCacheLookupRevision           = "revision_changed"
+	progressiveCacheLookupRange              = "range_missing"
+	progressiveCacheLookupFile               = "file_unavailable"
+	progressiveCacheLookupFileInvalid        = "file_invalid"
+	progressiveCacheLookupRestore            = "restore_error"
+	progressiveCacheLookupIneligible         = "not_eligible"
 )
 
 const progressiveCacheUnavailableMessage = "This segment is playable, but it could not be saved; saved sections remain available."
@@ -211,7 +215,8 @@ func (a *App) progressiveCacheManifestFor(ctx context.Context, j *Job,
 		}
 		return nil, progressiveCacheLookupSettings, nil
 	}
-	if !manifest.Readset.record().stillContext(ctx, a.folder, &a.hashes) {
+	readsetReason := progressiveCacheReadsetReason(ctx, a.folder, manifest.Readset.record(), &a.hashes)
+	if readsetReason != "" {
 		if err := a.clearProgressiveCache(ctx, manifest); err != nil {
 			return nil, progressiveCacheLookupManifestError,
 				fmt.Errorf("stale preview segments could not be cleared: %w", err)
@@ -219,7 +224,7 @@ func (a *App) progressiveCacheManifestFor(ctx context.Context, j *Job,
 		if err := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); err != nil {
 			return nil, progressiveCacheLookupManifestError, err
 		}
-		return nil, progressiveCacheLookupReadset, nil
+		return nil, readsetReason, nil
 	}
 	if !a.holds(settings.Revision) {
 		if err := a.clearProgressiveCache(ctx, manifest); err != nil {
@@ -232,6 +237,24 @@ func (a *App) progressiveCacheManifestFor(ctx context.Context, j *Job,
 		return nil, progressiveCacheLookupRevision, nil
 	}
 	return manifest, progressiveCacheLookupHit, nil
+}
+
+func progressiveCacheReadsetReason(ctx context.Context, folder string, cached record, hashes *hashCache) string {
+	links, err := linkTableContext(ctx, folder, cached.skip)
+	if err != nil {
+		return progressiveCacheLookupReadsetCheck
+	}
+	if !maps.Equal(links, cached.links) {
+		return progressiveCacheLookupReadsetLinks
+	}
+	digest, err := digestContext(ctx, folder, cached.files, links, hashes)
+	if err != nil {
+		return progressiveCacheLookupReadsetDigestCheck
+	}
+	if digest != cached.digest {
+		return progressiveCacheLookupReadsetDigest
+	}
+	return ""
 }
 
 func validProgressiveCacheManifest(m progressiveCacheManifest) bool {
