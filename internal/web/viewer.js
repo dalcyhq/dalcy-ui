@@ -296,7 +296,6 @@ function navigatePreview(frame) {
   const c = check();
   if (!c || !Number.isInteger(frame) || frame < 0 || frame >= c.frames || tl.stale || tl.ended ||
       vw.requestsPaused) return;
-  stopBackgroundPreview("Automatic preview paused for your seek.", false);
   const resume = vw.playback?.requested === true;
   if (resume) vw.playback.pendingFrame = frame;
   const p = vw.progressive;
@@ -310,6 +309,7 @@ function navigatePreview(frame) {
     startBackgroundPreview(vw.shown.to);
     return;
   }
+  stopBackgroundPreview("Automatic preview paused for your seek.", false);
   const saved = vw.savedSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
   const manual = vw.manualSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
   const cached = manual || saved;
