@@ -666,8 +666,8 @@ func (a *App) finishJob(ctx context.Context, s *server.Session, j *Job, files ma
 		}
 		j.State, j.Files, j.Size = "done", files, size
 		done = true
-		old = append(old, j.dir)
 		if v := j.viewer; v != nil {
+			old = append(old, j.dir)
 			if v.cur == j {
 				old = nil
 				prior := v.dirs[j.Kind]
