@@ -34,17 +34,19 @@ func removalOnlyDiagnostic(base, cand []byte) string {
 	if canon(b) != canon(c) {
 		return prefix + "a field other than ops changed; use propose_plan for that change"
 	}
+	// Match from the end, so that among identical ops the earliest ones count as removed. A removed cut then sits as
+	// early as it can, and an ambiguous removal is judged by the stricter reading.
 	kept := make([]bool, len(baseOps))
-	next := 0
-	for _, op := range candOps {
-		for next < len(baseOps) && canon(baseOps[next]) != canon(op) {
-			next++
+	next := len(baseOps) - 1
+	for i := len(candOps) - 1; i >= 0; i-- {
+		for next >= 0 && canon(baseOps[next]) != canon(candOps[i]) {
+			next--
 		}
-		if next == len(baseOps) {
+		if next < 0 {
 			return prefix + "an op was added or changed or moved; use propose_plan for that change"
 		}
 		kept[next] = true
-		next++
+		next--
 	}
 	if len(candOps) >= len(baseOps) {
 		return prefix + "no op was removed"
