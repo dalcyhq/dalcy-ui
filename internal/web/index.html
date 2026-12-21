@@ -35,13 +35,15 @@
         <button id="draft-here" type="button">Render preview</button>
         <button id="next-preview" type="button">Next 4 seconds</button>
         <button id="full-preview" type="button">Full preview</button>
-        <button id="stop-full-preview" type="button">Stop full preview</button>
+        <button id="stop-full-preview" type="button">Stop preview rendering</button>
       </div>
-      <p class="facts-line">Preview windows are separate renders. Full preview prepares four-second segments from one
-        checked input snapshot while you watch; after a jump or stop, resuming starts a fresh snapshot.
+      <p class="facts-line">Preview sections are prepared automatically from the current position while you watch. Existing
+        checked sections are reused before new ones are rendered. Rendering does not start playback. Seek or edit to
+        prioritize that section, or use Stop preview rendering to stop preparation. Full preview remains available
+        when you want one checked snapshot; after a jump or stop, resuming starts a fresh snapshot.
         Use the timeline to jump anywhere.
         Green sections can play now; gold sections need another preview; gray sections are not rendered in this
-        snapshot. Verified Full preview segments stay available across reloads, up to 1 GiB per project. If storage is
+        input snapshot. Verified preview sections stay available across reloads, up to 1 GiB per project. If storage is
         full, the current segment can play but must render again after reload. Playback may pause at segment boundaries.</p>
     </div>
     <div id="preview-navigation" aria-label="Full project preview timeline" hidden>

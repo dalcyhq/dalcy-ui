@@ -248,7 +248,8 @@ function controls() {
     "next-preview": ask || noProject ||
       (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
     "full-preview": ask || noProject || (typeof vw === "object" && vw.progressive?.active ? "A full preview is already running." : ""),
-    "stop-full-preview": typeof vw === "object" && vw.progressive?.active ? "" : "No full preview is running.",
+    "stop-full-preview": typeof vw === "object" && (vw.progressive?.active || vw.backgroundPreview?.active) ? "" :
+      "No preview rendering is running.",
     "final-render": ask || noProject || rendering,
     "youtube-signin": ask || (typeof yt === "object" ? yt.off : "The page is still loading."),
     "youtube-signout": ask || (typeof yt === "object" && yt.up?.state === "uploading" ? "An upload is running." : ""),

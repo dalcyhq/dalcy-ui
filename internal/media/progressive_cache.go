@@ -31,6 +31,27 @@ var errProgressiveCacheSafety = errors.New("progressive cache input safety check
 var errProgressiveCacheFull = errors.New("progressive preview cache reached its size limit")
 var errInvalidProgressiveManifest = errors.New("invalid saved preview segment manifest")
 
+const (
+	progressiveCacheLookupHit                = "hit"
+	progressiveCacheLookupManifestMiss       = "manifest_missing"
+	progressiveCacheLookupManifestError      = "manifest_error"
+	progressiveCacheLookupManifestBad        = "manifest_invalid"
+	progressiveCacheLookupSettings           = "settings_mismatch"
+	progressiveCacheLookupReadset            = "readset_mismatch"
+	progressiveCacheLookupReadsetLinks       = "readset_links_mismatch"
+	progressiveCacheLookupReadsetCheck       = "readset_check_error"
+	progressiveCacheLookupReadsetCanceled    = "readset_context_canceled"
+	progressiveCacheLookupReadsetMissing     = "readset_file_missing"
+	progressiveCacheLookupReadsetDigestCheck = "readset_digest_check_error"
+	progressiveCacheLookupReadsetDigest      = "readset_digest_mismatch"
+	progressiveCacheLookupRevision           = "revision_changed"
+	progressiveCacheLookupRange              = "range_missing"
+	progressiveCacheLookupFile               = "file_unavailable"
+	progressiveCacheLookupFileInvalid        = "file_invalid"
+	progressiveCacheLookupRestore            = "restore_error"
+	progressiveCacheLookupIneligible         = "not_eligible"
+)
+
 const progressiveCacheUnavailableMessage = "This segment is playable, but it could not be saved; saved sections remain available."
 const progressiveCacheFullMessage = "Full preview storage is full (1 GiB). This segment can play now but will need rendering again after reload."
 
@@ -65,8 +86,9 @@ type progressiveCacheRange struct {
 }
 
 type progressiveCacheListing struct {
-	Revision string                  `json:"revision"`
-	Segments []progressiveCacheRange `json:"segments"`
+	Revision     string                  `json:"revision"`
+	Segments     []progressiveCacheRange `json:"segments"`
+	LookupReason string                  `json:"lookup_reason"`
 }
 
 func (a *App) progressiveCacheConfig(j *Job) (progressiveCacheSettings, bool) {
@@ -86,7 +108,8 @@ func (a *App) ProgressiveCache(ctx context.Context, s *server.Session) (progress
 	job := &Job{Kind: "draft", Progressive: true, Revision: p.revision, FPS: p.fps, ProgramFrames: p.frames}
 	ready := p.State == "ready" && p.frames > 0
 	a.mu.Unlock()
-	listing := progressiveCacheListing{Revision: job.Revision, Segments: []progressiveCacheRange{}}
+	listing := progressiveCacheListing{Revision: job.Revision, Segments: []progressiveCacheRange{},
+		LookupReason: progressiveCacheLookupIneligible}
 	if !ready {
 		return listing, nil
 	}
@@ -99,7 +122,8 @@ func (a *App) ProgressiveCache(ctx context.Context, s *server.Session) (progress
 		return listing, err
 	}
 	defer unlock()
-	manifest, err := a.progressiveCacheManifestFor(ctx, job, settings)
+	manifest, reason, err := a.progressiveCacheManifestFor(ctx, job, settings)
+	listing.LookupReason = reason
 	if err != nil || manifest == nil {
 		if err == nil {
 			if cleanErr := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); cleanErr != nil {
@@ -146,48 +170,99 @@ func (a *App) ProgressiveCache(ctx context.Context, s *server.Session) (progress
 }
 
 // progressiveCacheManifestFor returns only a verified manifest. A stale input snapshot is cleared and treated as a miss.
-func (a *App) progressiveCacheManifestFor(ctx context.Context, j *Job, settings progressiveCacheSettings) (*progressiveCacheManifest, error) {
+func (a *App) progressiveCacheManifestFor(ctx context.Context, j *Job,
+	settings progressiveCacheSettings) (*progressiveCacheManifest, string, error) {
 	manifest, err := a.readProgressiveCacheManifest(ctx)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, progressiveCacheLookupManifestMiss, nil
 	}
 	if err != nil {
 		if errors.Is(err, errInvalidProgressiveManifest) {
 			if clearErr := a.clearProgressiveCache(ctx, nil); clearErr != nil {
-				return nil, fmt.Errorf("saved preview segments could not be reset: %w", clearErr)
+				return nil, progressiveCacheLookupManifestError,
+					fmt.Errorf("saved preview segments could not be reset: %w", clearErr)
 			}
 			if cleanErr := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); cleanErr != nil {
-				return nil, fmt.Errorf("saved preview segment files could not be reset: %w", cleanErr)
+				return nil, progressiveCacheLookupManifestError,
+					fmt.Errorf("saved preview segment files could not be reset: %w", cleanErr)
 			}
-			return nil, nil
+			return nil, progressiveCacheLookupManifestBad, nil
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			if cleanErr := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); cleanErr != nil {
-				return nil, cleanErr
+				return nil, progressiveCacheLookupManifestError, cleanErr
 			}
-			return nil, nil
+			return nil, progressiveCacheLookupManifestMiss, nil
 		}
-		return nil, fmt.Errorf("saved preview segments could not be checked: %w", err)
+		return nil, progressiveCacheLookupManifestError,
+			fmt.Errorf("saved preview segments could not be checked: %w", err)
 	}
-	if manifest.Settings != settings || !validProgressiveCacheManifest(*manifest) {
+	if !validProgressiveCacheManifest(*manifest) {
 		if err := a.clearProgressiveCache(ctx, manifest); err != nil {
-			return nil, fmt.Errorf("saved preview segments could not be reset: %w", err)
+			return nil, progressiveCacheLookupManifestError,
+				fmt.Errorf("saved preview segments could not be reset: %w", err)
 		}
 		if err := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); err != nil {
-			return nil, err
+			return nil, progressiveCacheLookupManifestError, err
 		}
-		return nil, nil
+		return nil, progressiveCacheLookupManifestBad, nil
 	}
-	if !manifest.Readset.record().stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) {
+	if manifest.Settings != settings {
 		if err := a.clearProgressiveCache(ctx, manifest); err != nil {
-			return nil, fmt.Errorf("stale preview segments could not be cleared: %w", err)
+			return nil, progressiveCacheLookupManifestError,
+				fmt.Errorf("saved preview segments could not be reset: %w", err)
 		}
 		if err := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); err != nil {
-			return nil, err
+			return nil, progressiveCacheLookupManifestError, err
 		}
-		return nil, nil
+		return nil, progressiveCacheLookupSettings, nil
 	}
-	return manifest, nil
+	readsetReason := progressiveCacheReadsetReason(ctx, a.folder, manifest.Readset.record(), &a.hashes)
+	if readsetReason != "" {
+		if err := a.clearProgressiveCache(ctx, manifest); err != nil {
+			return nil, progressiveCacheLookupManifestError,
+				fmt.Errorf("stale preview segments could not be cleared: %w", err)
+		}
+		if err := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); err != nil {
+			return nil, progressiveCacheLookupManifestError, err
+		}
+		return nil, readsetReason, nil
+	}
+	if !a.holds(settings.Revision) {
+		if err := a.clearProgressiveCache(ctx, manifest); err != nil {
+			return nil, progressiveCacheLookupManifestError,
+				fmt.Errorf("stale preview segments could not be cleared: %w", err)
+		}
+		if err := a.removeProgressiveCacheOrphans(ctx, progressiveCacheManifest{}); err != nil {
+			return nil, progressiveCacheLookupManifestError, err
+		}
+		return nil, progressiveCacheLookupRevision, nil
+	}
+	return manifest, progressiveCacheLookupHit, nil
+}
+
+func progressiveCacheReadsetReason(ctx context.Context, folder string, cached record, hashes *hashCache) string {
+	links, err := linkTableContext(ctx, folder, cached.skip)
+	if err != nil {
+		return progressiveCacheLookupReadsetCheck
+	}
+	if !maps.Equal(links, cached.links) {
+		return progressiveCacheLookupReadsetLinks
+	}
+	digest, err := digestContext(ctx, folder, cached.files, links, hashes)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return progressiveCacheLookupReadsetCanceled
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return progressiveCacheLookupReadsetMissing
+		}
+		return progressiveCacheLookupReadsetDigestCheck
+	}
+	if digest != cached.digest {
+		return progressiveCacheLookupReadsetDigest
+	}
+	return ""
 }
 
 func validProgressiveCacheManifest(m progressiveCacheManifest) bool {
@@ -339,38 +414,47 @@ func (a *App) readProgressiveCacheManifest(ctx context.Context) (*progressiveCac
 }
 
 func (a *App) lookupProgressiveSegment(ctx context.Context, j *Job, settings progressiveCacheSettings,
-	jobDir string) (record, bool, error) {
+	jobDir string) (record, bool, string, string, error) {
 	unlock, err := lockProgressiveCache(ctx, a.folder)
 	if err != nil {
-		return record{}, false, err
+		return record{}, false, "", progressiveCacheLookupManifestError, err
 	}
 	defer unlock()
-	manifest, err := a.progressiveCacheManifestFor(ctx, j, settings)
+	manifest, reason, err := a.progressiveCacheManifestFor(ctx, j, settings)
 	if err != nil || manifest == nil {
-		return record{}, false, err
+		return record{}, false, "", reason, err
 	}
 	entry := -1
 	mode := progressiveSegmentMode(j)
+	fallback := -1
 	for i := range manifest.Segments {
-		if manifest.Segments[i].From == j.From && manifest.Segments[i].To == j.To &&
-			manifest.Segments[i].Mode == mode {
-			entry = i
-			break
+		segment := manifest.Segments[i]
+		if segment.From == j.From && segment.To == j.To {
+			if segment.Mode == mode {
+				entry = i
+				break
+			}
+			if j.ReuseSavedRange && fallback < 0 {
+				fallback = i
+			}
 		}
+	}
+	if entry < 0 {
+		entry = fallback
 	}
 	readset := manifest.Readset.record()
 	if entry < 0 {
-		return readset, false, nil
+		return readset, false, "", progressiveCacheLookupRange, nil
 	}
 	segment := manifest.Segments[entry]
 	dir, err := openProjectDir(a.folder, progressiveCacheRoot, false)
 	if err != nil {
-		return record{}, false, err
+		return record{}, false, "", progressiveCacheLookupFile, err
 	}
 	defer func() { _ = unix.Close(dir) }()
 	f, err := openAt(dir, segment.File, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return readset, false, nil
+		return readset, false, "", progressiveCacheLookupFile, nil
 	}
 	info, statErr := f.Stat()
 	digest, hashErr := hashFileContext(ctx, f)
@@ -379,20 +463,21 @@ func (a *App) lookupProgressiveSegment(ctx context.Context, j *Job, settings pro
 		digest != segment.SHA256 {
 		manifest.Segments = slices.Delete(manifest.Segments, entry, entry+1)
 		if err := a.writeProgressiveCacheManifest(ctx, *manifest); err != nil {
-			return record{}, false, err
+			return record{}, false, "", progressiveCacheLookupManifestError, err
 		}
 		if err := a.removeProgressiveCacheOrphans(ctx, *manifest); err != nil {
-			return record{}, false, err
+			return record{}, false, "", progressiveCacheLookupManifestError, err
 		}
-		return readset, false, nil
+		return readset, false, "", progressiveCacheLookupFileInvalid, nil
 	}
 	if err := a.linkProgressiveSegment(ctx, segment.File, segment.Size, segment.SHA256, jobDir); err != nil {
-		return record{}, false, err
+		return record{}, false, "", progressiveCacheLookupRestore, err
 	}
 	if !readset.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
-		return record{}, false, fmt.Errorf("%w: project inputs changed while restoring the saved segment", errProgressiveCacheSafety)
+		return record{}, false, "", progressiveCacheLookupReadset,
+			fmt.Errorf("%w: project inputs changed while restoring the saved segment", errProgressiveCacheSafety)
 	}
-	return readset, true, nil
+	return readset, true, segment.Mode, progressiveCacheLookupHit, nil
 }
 
 func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progressiveCacheSettings,
@@ -405,7 +490,7 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 	if !readset.stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) {
 		return fmt.Errorf("%w: project inputs changed before the segment could be saved", errProgressiveCacheSafety)
 	}
-	manifest, err := a.progressiveCacheManifestFor(ctx, j, settings)
+	manifest, _, err := a.progressiveCacheManifestFor(ctx, j, settings)
 	if err != nil {
 		return err
 	}

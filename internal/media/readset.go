@@ -20,6 +20,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const appJobRoot = ".dalcy/ui/jobs"
+
 // A preview's record binds a plan card to the files its preview read (design section 3.4). The read set is every
 // file of the folder opened while the preview job ran, seen through inotify IN_OPEN on every directory of the folder;
 // inotify names the real file, so a file reached through a symlink is recorded under its real path. The link table is
@@ -41,7 +43,7 @@ const changed = unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_MOVED_FROM | unix.IN_M
 type recorder struct {
 	folder, skip string
 	ignoreRead   map[string]bool // app-owned draft output paths served while the next segment renders
-	ignorePrefix []string        // app-owned cache paths that are never media inputs
+	ignorePrefix []string        // app-owned output paths that are never media inputs
 	fd           int
 	dirs         map[int]string // watch descriptor to directory, relative to the folder
 	links        map[string]string
