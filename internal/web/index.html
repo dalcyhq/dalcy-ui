@@ -44,7 +44,9 @@
         Use the timeline to jump anywhere.
         Green sections can play now; gold sections need another preview; gray sections are not rendered in this
         input snapshot. Verified preview sections stay available across reloads, up to 1 GiB per project. If storage is
-        full, the current segment can play but must render again after reload. Playback may pause at segment boundaries.</p>
+        full, the current segment can play but must render again after reload. One Play continues through adjacent ready
+        sections and pauses at a gap while preparation continues. Stop cancels automatic resume. A seek during playback
+        continues at the new position; a paused seek stays paused.</p>
     </div>
     <div id="preview-navigation" aria-label="Full project preview timeline" hidden>
       <label for="preview-position">Preview timeline</label>
