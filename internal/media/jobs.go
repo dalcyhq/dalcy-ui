@@ -388,7 +388,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	var rec *recorder
 	if j.Plan != "" || cacheable || j.Progressive || rangeCacheable {
 		var err error
-		ignore := []string{previousArtifact, progressiveCacheRoot + string(filepath.Separator)}
+		ignore := []string{previousArtifact, appJobRoot + string(filepath.Separator),
+			progressiveCacheRoot + string(filepath.Separator)}
 		if rec, err = watch(a.folder, j.dir, ignore...); err != nil {
 			return end("discarded", err.Error())
 		}
@@ -838,7 +839,7 @@ func (a *App) artifact(s *server.Session, out string, j *Job, file string) (stri
 // the session ends. a.mu is held.
 func (a *App) jobDir(s *server.Session) string {
 	if a.jobDirs[s] == "" {
-		root := ".dalcy/ui/jobs/" + rand.Text()
+		root := appJobRoot + string(filepath.Separator) + rand.Text()
 		a.jobDirs[s] = root
 		a.cleanup.Add(1)
 		context.AfterFunc(s.Context(), func() {
