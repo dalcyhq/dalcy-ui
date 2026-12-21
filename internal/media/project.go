@@ -99,10 +99,38 @@ func (a *App) projectState() string {
 }
 
 func (a *App) publishProject(s *server.Session, p Project) {
+	var staleDirs []string
 	a.mu.Lock()
+	revision := p.revision
+	if p.State != "ready" {
+		revision = ""
+	}
+	if v := a.views[s]["viewer"]; v != nil {
+		if v.pinned != nil && v.pinned.Revision != revision {
+			staleDirs = append(staleDirs, v.pinned.dir)
+			v.pinned = nil
+		}
+		if v.done != nil && v.done.Kind == "draft" && v.done.Revision != revision && v.done.State == "done" {
+			staleDirs = append(staleDirs, v.done.dir)
+			v.done = nil
+		}
+		if dir := v.dirs["draft"]; dir != "" && v.done == nil {
+			staleDirs = append(staleDirs, dir)
+			delete(v.dirs, "draft")
+		}
+	}
+	for i := range a.jobs[s] {
+		job := a.jobs[s][i]
+		if job.Kind == "draft" && job.State == "done" && job.Revision != revision {
+			staleDirs = append(staleDirs, job.dir)
+		}
+	}
+	v := a.views[s]["viewer"]
+	markRetiring(v, staleDirs)
 	p.Rev = a.projects[s].Rev + 1
 	a.projects[s], a.sels[s] = p, nil // a new load may change the revision, so the old selection is dropped
 	a.mu.Unlock()
+	a.removeRetired(v, staleDirs)
 	_ = s.Publish("project", p)
 }
 

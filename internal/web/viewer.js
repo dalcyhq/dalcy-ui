@@ -582,11 +582,12 @@ function setJobs(list, refresh = false) {
 
 function startBackgroundPreview(cursor, preserveJob = vw.shown) {
   const c = check();
-  if (!c || !Number.isInteger(cursor) || cursor < 0 || cursor >= c.frames || tl.stale || tl.ended ||
+  if (!c || !preserveJob?.files?.video || preserveJob.state !== "done" || preserveJob.revision !== c.revision ||
+      !Number.isInteger(cursor) || cursor < 0 || cursor >= c.frames || tl.stale || tl.ended ||
       !tl.online || tl.link === "failed" || vw.requestsPaused || vw.progressive?.active ||
       vw.cacheCheckedRevision !== c.revision || vw.backgroundPreview?.active ||
       vw.backgroundBlockedRevision === c.revision) return;
-  vw.backgroundPreview = { active: true, revision: c.revision, cursor, seq: 0,
+  vw.backgroundPreview = { active: true, revision: c.revision, cursor, seq: 0, displayedJob: preserveJob,
     message: "Automatically preparing the next playable section." };
   if (preserveJob?.revision === c.revision && preserveJob.state === "done" && preserveJob.files?.video) {
     vw.previous = preserveJob;
@@ -947,6 +948,11 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
   if (progressive && segmentFrames > 0) request.segment_frames = segmentFrames;
   if (continuation) request.continuation = true;
   if (seriesStart) request.seriesStart = true;
+  if (background) {
+    const displayed = vw.backgroundPreview?.displayedJob;
+    if (displayed) request.displayed = { token: displayed.token, id: displayed.id, revision: displayed.revision };
+    request.background = true;
+  }
   if (exactRange) request.range = { from: exactRange.from, to: exactRange.to };
   if (reuseSavedRange) request.reuse_saved = true;
   vw.send(JSON.stringify(request), true);

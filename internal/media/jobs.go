@@ -41,6 +41,7 @@ type Job struct {
 	ProgramFrames   int               `json:"-"`
 	FPS             int               `json:"fps,omitempty"`
 	Progressive     bool              `json:"progressive,omitempty"`
+	Background      bool              `json:"-"`
 	FullDraft       bool              `json:"-"`
 	ReuseSavedRange bool              `json:"-"`
 	CacheStored     bool              `json:"cache_stored,omitempty"`
@@ -76,7 +77,15 @@ type view struct {
 	done          *Job              // the job of that folder
 	cur           *Job              // the job of the newest request
 	series        *previewSeries
+	pinned        *Job // the displayed draft kept while background drafts finish
+	retiring      map[string]struct{}
 	stopRequested bool
+}
+
+type displayedDraft struct {
+	Token    int64  `json:"token"`
+	ID       int64  `json:"id"`
+	Revision string `json:"revision"`
 }
 
 type previewSeries struct {
@@ -642,7 +651,7 @@ func (a *App) joinSheet() *sync.WaitGroup {
 }
 
 func (a *App) finishJob(ctx context.Context, s *server.Session, j *Job, files map[string]string, size int64) bool {
-	var old string
+	var old []string
 	done := false
 	a.setJob(s, j, func() {
 		j.ended = time.Now()
@@ -651,20 +660,97 @@ func (a *App) finishJob(ctx context.Context, s *server.Session, j *Job, files ma
 			if j.viewer != nil && j.viewer.cur == j && j.viewer.stopRequested {
 				j.State, j.Error = "stopped", "stopped by the user"
 			}
-			old = j.dir
+			old = append(old, j.dir)
+			markRetiring(j.viewer, old)
 			return
 		}
 		j.State, j.Files, j.Size = "done", files, size
 		done = true
+		old = append(old, j.dir)
 		if v := j.viewer; v != nil {
-			old = j.dir
 			if v.cur == j {
-				old, v.dirs[j.Kind], v.done = v.dirs[j.Kind], j.dir, j
+				old = nil
+				prior := v.dirs[j.Kind]
+				if j.Background {
+					if v.pinned == nil || prior != v.pinned.dir {
+						old = append(old, prior)
+					}
+				} else {
+					old = append(old, prior)
+					if v.pinned != nil {
+						old = append(old, v.pinned.dir)
+						v.pinned = nil
+					}
+				}
+				v.dirs[j.Kind], v.done = j.dir, j
 			}
 		}
+		markRetiring(j.viewer, old)
 	})
-	_ = a.remove(old)
+	a.removeRetired(j.viewer, old)
 	return done
+}
+
+func markRetiring(v *view, dirs []string) {
+	if v == nil {
+		return
+	}
+	if v.retiring == nil {
+		v.retiring = map[string]struct{}{}
+	}
+	for _, dir := range dirs {
+		if dir != "" {
+			v.retiring[dir] = struct{}{}
+		}
+	}
+}
+
+func (a *App) removeRetired(v *view, dirs []string) {
+	slices.Sort(dirs)
+	for _, dir := range slices.Compact(dirs) {
+		if dir == "" {
+			continue
+		}
+		if err := a.remove(dir); err == nil && v != nil {
+			a.mu.Lock()
+			delete(v.retiring, dir)
+			a.mu.Unlock()
+		}
+	}
+}
+
+func sameDisplayedDraft(job *Job, request displayedDraft, token int64, revision string) bool {
+	return job != nil && job.Kind == "draft" && job.State == "done" && job.Files["video"] != "" &&
+		job.Token == token && job.Token == request.Token && job.ID == request.ID && job.Revision == revision &&
+		request.Revision == revision
+}
+
+func (a *App) displayedDraft(v *view, request *displayedDraft, token int64, revision string) *Job {
+	if v == nil || request == nil || request.Revision != revision {
+		return nil
+	}
+	if a.isAvailableDisplayedDraft(v, v.pinned, *request, token, revision) {
+		return v.pinned
+	}
+	if a.isAvailableDisplayedDraft(v, v.done, *request, token, revision) {
+		return v.done
+	}
+	return nil
+}
+
+func (a *App) isAvailableDisplayedDraft(v *view, job *Job, request displayedDraft, token int64, revision string) bool {
+	if !sameDisplayedDraft(job, request, token, revision) {
+		return false
+	}
+	if _, retiring := v.retiring[job.dir]; retiring || job.artifactPath == "" {
+		return false
+	}
+	var info os.FileInfo
+	err := a.inRoot(func(root *os.Root) (err error) {
+		info, err = root.Stat(job.artifactPath)
+		return err
+	})
+	return err == nil && info.Mode().IsRegular()
 }
 
 func stoppedJob(s *server.Session) (string, string) {
@@ -780,6 +866,8 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		Progressive   bool
 		Continuation  bool
 		SeriesStart   bool
+		Background    bool
+		Displayed     *displayedDraft    `json:"displayed,omitempty"`
 		Range         *exactPreviewRange `json:"range,omitempty"`
 		ReuseSaved    bool               `json:"reuse_saved,omitempty"`
 		Cancel        bool
@@ -835,7 +923,24 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, "a progressive preview segment cannot exceed four seconds", http.StatusBadRequest)
 		return
 	}
+	if req.Background && (req.Kind != "draft" || req.Progressive || req.Continuation || req.Cancel ||
+		req.Range == nil || !req.ReuseSaved || req.Displayed == nil || req.Displayed.Revision != req.Revision) {
+		http.Error(w, "background previews must reuse a checked draft range", http.StatusBadRequest)
+		return
+	}
 	viewKind := cmp.Or(map[string]string{"scope": "scope", "final": "final"}[req.Kind], "viewer")
+	var displayed *Job
+	if req.Background {
+		v := a.views[s][viewKind]
+		displayed = a.displayedDraft(v, req.Displayed, req.Token, req.Revision)
+		if displayed == nil {
+			http.Error(w, "the displayed preview is no longer available for this revision", http.StatusConflict)
+			return
+		}
+	} else if v := a.views[s][viewKind]; v != nil && v.pinned != nil && v.pinned.Revision != req.Revision {
+		_ = a.remove(v.pinned.dir)
+		v.pinned = nil
+	}
 	if req.Progressive {
 		if req.Kind != "draft" {
 			http.Error(w, "progressive segments must be draft requests", http.StatusBadRequest)
@@ -859,6 +964,12 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if req.Background {
+		if v.pinned != nil && v.pinned.dir != displayed.dir {
+			_ = a.remove(v.pinned.dir)
+		}
+		v.pinned = displayed
+	}
 	if req.Progressive {
 		end := min(req.Frame+segmentFrames, p.frames)
 		var readset *record
@@ -870,7 +981,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		v.series = nil
 	}
 	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false, req.Progressive,
-		req.Continuation, req.Range, req.ReuseSaved)
+		req.Continuation, req.Range, req.ReuseSaved, req.Background)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -891,13 +1002,13 @@ func (a *App) Preview(s *server.Session, revision string) error {
 		a.views[s]["viewer"] = v
 	}
 	v.series = nil
-	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false, false, nil, false)
+	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false, false, nil, false, false)
 	return nil
 }
 
 // startViewLocked starts one viewer job. The caller holds a.mu.
 func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string, frame int, token, seq int64,
-	fullDraft, progressive, continuation bool, exactRange *exactPreviewRange, reuseSavedRange bool) {
+	fullDraft, progressive, continuation bool, exactRange *exactPreviewRange, reuseSavedRange, background bool) {
 	p := a.projects[s]
 	if v.cancel != nil {
 		v.cancel()
@@ -907,7 +1018,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	v.stopRequested = false
 	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, FPS: p.fps,
 		ProgramFrames: p.frames, FullDraft: fullDraft,
-		Progressive: progressive, ReuseSavedRange: reuseSavedRange, viewer: v}
+		Progressive: progressive, Background: background, ReuseSavedRange: reuseSavedRange, viewer: v}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames
