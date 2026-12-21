@@ -47,6 +47,12 @@ type projectEditor interface {
 	ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (changed bool, diagnostic string, err error)
 }
 
+// opsRemover publishes a staged project only if it is the live project with ops removed. A conversation that went
+// through object detection may publish nothing else without the user's review.
+type opsRemover interface {
+	ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (changed bool, diagnostic string, err error)
+}
+
 type tightener interface {
 	Tighten(ctx context.Context, s *server.Session, revision, clip, language string) ([]byte, error)
 }
@@ -66,6 +72,7 @@ type App struct {
 	box       Sandbox
 	next      Pages
 	editor    projectEditor
+	remover   opsRemover
 	projectID string
 
 	mu       sync.Mutex
@@ -77,6 +84,7 @@ type App struct {
 // New returns the chat app. box and next must not be nil.
 func New(cfg Config, box Sandbox, next Pages) *App {
 	editor, _ := next.(projectEditor)
+	remover, _ := next.(opsRemover)
 	name := cfg.Default
 	if name == "" {
 		name = "Claude"
@@ -84,7 +92,7 @@ func New(cfg Config, box Sandbox, next Pages) *App {
 			name = "Codex"
 		}
 	}
-	a := &App{cfg: cfg, box: box, next: next, editor: editor, projectID: server.ProjectID(cfg.Folder), convs: map[*server.Session]*conv{}, selected: name}
+	a := &App{cfg: cfg, box: box, next: next, editor: editor, remover: remover, projectID: server.ProjectID(cfg.Folder), convs: map[*server.Session]*conv{}, selected: name}
 	if cfg.Unavailable != nil {
 		if stored := a.savedAgent(); stored != "" {
 			name = stored
