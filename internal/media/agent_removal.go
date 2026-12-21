@@ -34,6 +34,7 @@ func removalOnlyDiagnostic(base, cand []byte) string {
 	if canon(b) != canon(c) {
 		return prefix + "a field other than ops changed; use propose_plan for that change"
 	}
+	kept := make([]bool, len(baseOps))
 	next := 0
 	for _, op := range candOps {
 		for next < len(baseOps) && canon(baseOps[next]) != canon(op) {
@@ -42,12 +43,31 @@ func removalOnlyDiagnostic(base, cand []byte) string {
 		if next == len(baseOps) {
 			return prefix + "an op was added or changed or moved; use propose_plan for that change"
 		}
+		kept[next] = true
 		next++
 	}
 	if len(candOps) >= len(baseOps) {
 		return prefix + "no op was removed"
 	}
+	// Ops run in list order, each on the timeline the ops before it left. Removing a cut moves the footage a later
+	// layer covers, and a layer can be a privacy mosaic, so that removal needs the user's review.
+	shifted := false
+	for i := len(baseOps) - 1; i >= 0; i-- {
+		switch {
+		case kept[i] && opName(baseOps[i]) == "layer.add":
+			shifted = true
+		case !kept[i] && shifted && opName(baseOps[i]) == "range.cut":
+			return prefix + "removing a range.cut would move the footage a later layer.add covers; use propose_plan " +
+				"for that change"
+		}
+	}
 	return ""
+}
+
+func opName(op any) string {
+	m, _ := op.(map[string]any)
+	name, _ := m["op"].(string)
+	return name
 }
 
 func decodeProject(data []byte) (map[string]any, error) {
