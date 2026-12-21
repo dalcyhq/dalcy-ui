@@ -118,7 +118,7 @@ jobs:
       - name: Verify progressive preview playback and reload
         env:
           DALCY_UI_REQUIRE_H264: "1"
-        run: go test -race -v -timeout 15m -run '^(TestFullPreviewHandsOffSegments|TestBrowserManualPreviewReuseBaseline|TestProgressivePreviewSurvivesServerProcessRestart)$' ./internal/web
+        run: go test -race -v -timeout 15m -run '^(TestFullPreviewHandsOffSegments|TestBrowserManualPreviewReuseBaseline|TestBrowserOnePlayContinuesAcrossReadySections|TestProgressivePreviewSurvivesServerProcessRestart)$' ./internal/web
 
   # The one check to require: it passes only when every test job passed.
   test:

@@ -129,7 +129,7 @@ const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", re
   savedSegments: [], manualSegments: [], transientSegments: [], selectedTransient: null,
   requestContinuation: false, timelineScrubbing: false, backgroundPreview: null,
   backgroundSeenSeq: 0, backgroundBlockedRevision: "",
-  coverageLabelKey: "", videoSource: "" };
+  coverageLabelKey: "", videoSource: "", playback: null, switchingVideo: false };
 
 function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
 
@@ -210,7 +210,8 @@ function updatePreviewNavigation(c) {
   const p = vw.progressive;
   const current = p?.revision === c.revision && !p.decodeError ? p.current?.job : null;
   const shown = p?.decodeError && vw.shown === p.current?.job ? null : vw.revision === c.revision ? vw.shown : null;
-  const available = [current, p?.revision === c.revision && p.queued?.job, shown].map(renderedRange).filter(Boolean);
+  const available = [current, p?.revision === c.revision && p.queued?.job, shown]
+    .filter((job) => job?.revision === c.revision).map(renderedRange).filter(Boolean);
   available.push(...vw.savedSegments.filter((range) => range.revision === c.revision));
   available.push(...vw.manualSegments.filter((range) => range.revision === c.revision));
   available.push(...vw.transientSegments.filter((range) => range.revision === c.revision));
@@ -254,26 +255,35 @@ function updatePreviewNavigation(c) {
     end = Math.max(end, range.to);
   }
   const renderedPercent = Math.min(100, Math.round(covered * 100 / c.frames));
+  const readyRanges = available.slice().sort((a, b) => a.from - b.from || a.to - b.to);
+  let readyEnd = position;
+  for (const range of readyRanges) {
+    if (range.from <= readyEnd && range.to > readyEnd) readyEnd = range.to;
+  }
+  const readyText = T.timecode(Math.max(0, readyEnd - position), c.fps);
   const notice = vw.coverageNotice || (vw.backgroundPreview?.message || (vw.resumeFrame !== null ?
     `Full preview can resume at ${T.timecode(vw.resumeFrame, c.fps)}.` : ""));
-  const labelKey = `${status}|${renderedPercent}|${notice}`;
+  const labelKey = `${position}|${readyText}|${status}|${renderedPercent}|${notice}`;
   if (vw.timelineScrubbing || labelKey !== vw.coverageLabelKey) {
-    $("preview-coverage").textContent = `${at} of ${total}: ${names[status]}. ${renderedPercent}% rendered. ` +
+    $("preview-coverage").textContent = `${at} of ${total}: ${names[status]}. Ready-to-play from here: ${readyText}. ` +
+    `${renderedPercent}% rendered. ` +
     `Green sections are ready; gold sections need a fresh preview. Gray sections are not rendered in this input snapshot. ${notice}`;
     vw.coverageLabelKey = labelKey;
   }
 }
 
-function seekReadyFrame(job, frame) {
+function seekReadyFrame(job, frame, resume = true) {
   if (!job || frame < job.from || frame >= job.to) return false;
   const video = $("viewer-video"), seek = () => {
     if (vw.shown !== job) return;
     video.currentTime = Math.max(0, (frame - job.from) / Math.max(check()?.fps || 1, 1));
     vw.seekTarget = null;
-    video.play().catch(() => {
-      vw.coverageNotice = `Preview ready at ${T.timecode(frame, check()?.fps || 1)}; press Play to start.`;
-      updatePreviewNavigation(check());
-    });
+    if (vw.playback?.pendingFrame === frame) vw.playback.pendingFrame = null;
+    if (resume) video.play().catch(() => {
+        vw.switchingVideo = false;
+        vw.coverageNotice = `Preview ready at ${T.timecode(frame, check()?.fps || 1)}; press Play to start.`;
+        updatePreviewNavigation(check());
+      });
     vw.coverageNotice = "";
     showTime();
   };
@@ -286,18 +296,20 @@ function navigatePreview(frame) {
   const c = check();
   if (!c || !Number.isInteger(frame) || frame < 0 || frame >= c.frames || tl.stale || tl.ended ||
       vw.requestsPaused) return;
-  stopBackgroundPreview("Automatic preview paused for your seek.", false);
+  const resume = vw.playback?.requested === true;
+  if (resume) vw.playback.pendingFrame = frame;
   const p = vw.progressive;
-  if (p?.active && seekReadyFrame(p.current?.job, frame)) return;
+  if (p?.active && seekReadyFrame(p.current?.job, frame, resume)) return;
   if (p?.active && p.queued?.job && frame >= p.queued.job.from && frame < p.queued.job.to) {
     vw.seekTarget = frame;
-    advanceProgressive(p);
+    advanceProgressive(p, resume);
     return;
   }
-  if (!p?.active && seekReadyFrame(vw.shown, frame)) {
+  if (!p?.active && seekReadyFrame(vw.shown, frame, resume)) {
     startBackgroundPreview(vw.shown.to);
     return;
   }
+  stopBackgroundPreview("Automatic preview paused for your seek.", false);
   const saved = vw.savedSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
   const manual = vw.manualSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
   const cached = manual || saved;
@@ -315,6 +327,7 @@ function navigatePreview(frame) {
     vw.kind = "draft";
     vw.seekTarget = frame;
     show();
+    if (resume) queueMicrotask(() => seekReadyFrame(transient.job, frame, true));
     return;
   }
   const wasRendered = vw.coverage?.ranges.some((range) => frame >= range.from && frame < range.to) || false;
@@ -379,7 +392,10 @@ function show() {
   const picture = progressiveCurrent?.job || vw.shown || ((updating || !vw.jobsLive || missing || rejected) && vw.previous);
   const out = picture?.files || {};
   const videoSource = progressiveCurrent?.url || out.video;
-  if (videoSource && video.getAttribute("src") !== videoSource) video.src = videoSource;
+  if (videoSource && video.getAttribute("src") !== videoSource) {
+    vw.switchingVideo = true;
+    video.src = videoSource;
+  }
   vw.videoSource = videoSource ? videoSourceIdentity(videoSource) : "";
   if (out.image && image.getAttribute("src") !== out.image) image.src = out.image;
   video.hidden = !videoSource;
@@ -396,6 +412,16 @@ function show() {
   const warnings = V.previewWarnings(picture, c);
   $("viewer-label").textContent = [status, ...warnings, active && vw.err ? vw.err : ""].filter(Boolean).join(" ");
   showTime();
+  const playback = vw.playback;
+  if (playback?.requested && playback.pendingFrame !== null && vw.shown?.revision === playback.revision &&
+      playback.pendingFrame >= vw.shown.from && playback.pendingFrame < vw.shown.to) {
+    const frame = playback.pendingFrame, job = vw.shown;
+    playback.pendingFrame = null;
+    queueMicrotask(() => {
+      if (vw.playback === playback && playback.requested && playback.revision === check()?.revision)
+        seekReadyFrame(job, frame);
+    });
+  }
   controls();
 }
 
@@ -541,9 +567,14 @@ function setJobs(list, refresh = false) {
     if (preview.state === "done" && preview.files?.video && Number.isInteger(background.promoteFrame)) {
       const frame = background.promoteFrame;
       vw.backgroundPreview = null;
-      vw.selectedTransient = null;
+      vw.selectedTransient = preview.cache_stored ? null :
+        { from: preview.from, to: preview.to, revision: preview.revision, job: preview };
+      vw.revision = preview.revision;
+      vw.kind = "draft";
       vw.seekTarget = frame;
       vw.coverageNotice = preview.cache_warning || "";
+      vw.previous = preview;
+      vw.shown = preview;
       if (preview.cache_stored) startBackgroundPreview(preview.to, preview);
       else {
         rememberTransientPreview(preview);
@@ -646,6 +677,7 @@ async function requestBackgroundPreview(background) {
 function stopBackgroundPreview(message = "Automatic preview stopped.", cancelServer = true, block = false) {
   const background = vw.backgroundPreview;
   if (!background?.active) return false;
+  background.promoteFrame = null;
   background.active = false;
   background.message = message;
   if (block) vw.backgroundBlockedRevision = background.revision;
@@ -746,7 +778,7 @@ function requestProgressiveNext(p) {
     null, true);
 }
 
-function advanceProgressive(p) {
+function advanceProgressive(p, resume = true) {
   if (vw.progressive !== p || !p.active || !p.queued) {
     if (vw.progressive === p && p.active && !p.queued) {
       p.message = "Waiting for the next segment to finish rendering.";
@@ -761,11 +793,65 @@ function advanceProgressive(p) {
   vw.shown = p.current.job;
   show();
   revokeSegment(old);
-  $("viewer-video").play().catch(() => {
-    p.message = "Press Play to continue; the next segment will render in the background.";
+  if (resume) $("viewer-video").play().catch(() => {
+      p.message = "Press Play to continue; the next segment will render in the background.";
+      show();
+    });
+  else {
+    p.message = "Ready at " + T.timecode(p.current.job.from, check()?.fps || 24) + "; press Play to start.";
     show();
-  });
+  }
   requestProgressiveNext(p);
+}
+
+function continuePlaybackAtBoundary() {
+  const c = check(), playback = vw.playback, frame = vw.shown?.to;
+  if (!playback?.requested || !c || playback.revision !== c.revision || !Number.isInteger(frame)) return;
+  if (frame >= c.frames) {
+    playback.requested = false;
+    return;
+  }
+  playback.pendingFrame = frame;
+  const transient = vw.transientSegments.find((range) => range.revision === c.revision &&
+    frame >= range.from && frame < range.to);
+  if (transient) {
+    vw.selectedTransient = transient;
+    vw.revision = c.revision;
+    vw.kind = "draft";
+    vw.seekTarget = frame;
+    show();
+    return;
+  }
+  const cached = [...vw.savedSegments, ...vw.manualSegments]
+    .find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
+  if (cached) {
+    vw.seekTarget = frame;
+    vw.coverageNotice = `Preparing the ready section at ${T.timecode(frame, c.fps)} for playback.`;
+    requestPreview("draft", frame, false, false, false, 0, { from: cached.from, to: cached.to }, true);
+    return;
+  }
+  const background = vw.backgroundPreview;
+  if (background?.active && background.pendingRange && frame >= background.pendingRange.from &&
+      frame < background.pendingRange.to) {
+    background.promoteFrame = frame;
+    background.message = `Preparing playback at ${T.timecode(frame, c.fps)}.`;
+    vw.seekTarget = frame;
+    show();
+    return;
+  }
+  stopBackgroundPreview("Automatic preview moved to the playback position.", false);
+  vw.coverageNotice = `Preparing the next section at ${T.timecode(frame, c.fps)}. Playback will resume when it is ready.`;
+  startBackgroundPreview(frame, vw.shown);
+  if (vw.backgroundPreview?.active) {
+    vw.backgroundPreview.promoteFrame = frame;
+    vw.seekTarget = frame;
+    show();
+  } else {
+    playback.pendingFrame = null;
+    playback.requested = false;
+    vw.coverageNotice = "Playback stopped because the next section could not be prepared.";
+    show();
+  }
 }
 
 function cancelProgressiveRequest(revision) {
@@ -1050,9 +1136,18 @@ function startFullPreview(c) {
 }
 
 function stopFullPreview() {
+  const hadPlayback = vw.playback?.requested === true;
+  if (vw.playback) {
+    vw.playback.requested = false;
+    vw.playback.pendingFrame = null;
+  }
   const p = vw.progressive;
   if (!p?.active) {
-    stopBackgroundPreview("Automatic preview stopped. Completed sections remain available.", true, true);
+    const stopped = stopBackgroundPreview("Automatic preview stopped. Completed sections remain available.", true, true);
+    if (hadPlayback && !stopped) {
+      vw.coverageNotice = "Playback stopped. It will not resume automatically.";
+      show();
+    }
     return;
   }
   vw.backgroundBlockedRevision = p.revision;
@@ -1173,8 +1268,10 @@ function startViewer() {
     else if (vw.shown?.kind === "draft") requestPreview("still", vw.requested);
   });
   video.addEventListener("loadedmetadata", () => {
-    if (vw.seekTarget !== null) seekReadyFrame(vw.shown, vw.seekTarget);
+    if (!vw.playback?.requested || vw.playback.pendingFrame === null) vw.switchingVideo = false;
+    if (vw.seekTarget !== null) seekReadyFrame(vw.shown, vw.seekTarget, vw.playback?.requested === true);
   });
+  video.addEventListener("playing", () => { vw.switchingVideo = false; });
   const rail = $("preview-position");
   rail.addEventListener("pointerdown", () => { vw.timelineScrubbing = true; });
   rail.addEventListener("input", () => { vw.timelineScrubbing = true; updatePreviewNavigation(check()); });
@@ -1182,9 +1279,24 @@ function startViewer() {
     vw.timelineScrubbing = false;
     navigatePreview(Number(rail.value));
   });
-  video.addEventListener("ended", () => { if (vw.progressive?.active) advanceProgressive(vw.progressive); });
+  video.addEventListener("ended", () => {
+    const p = vw.progressive;
+    if (p?.active) { advanceProgressive(p); return; }
+    continuePlaybackAtBoundary();
+  });
+  video.addEventListener("play", () => {
+    const revision = check()?.revision;
+    if (!revision) return;
+    if (!vw.playback?.requested || vw.playback.revision !== revision)
+      vw.playback = { requested: true, revision, pendingFrame: null };
+  });
+  video.addEventListener("pause", () => {
+    if (!video.ended && !vw.switchingVideo && vw.playback?.pendingFrame === null)
+      vw.playback.requested = false;
+  });
   video.addEventListener("timeupdate", showTime);
   document.addEventListener("project", () => {
+    if (vw.playback?.revision !== check()?.revision) vw.playback = null;
     if (vw.progressive?.active && vw.progressive.revision !== check()?.revision) {
       failProgressive(vw.progressive, "the project changed; the full preview stopped");
       video.pause();
