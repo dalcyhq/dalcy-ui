@@ -40,6 +40,8 @@ const (
 	progressiveCacheLookupReadset            = "readset_mismatch"
 	progressiveCacheLookupReadsetLinks       = "readset_links_mismatch"
 	progressiveCacheLookupReadsetCheck       = "readset_check_error"
+	progressiveCacheLookupReadsetCanceled    = "readset_context_canceled"
+	progressiveCacheLookupReadsetMissing     = "readset_file_missing"
 	progressiveCacheLookupReadsetDigestCheck = "readset_digest_check_error"
 	progressiveCacheLookupReadsetDigest      = "readset_digest_mismatch"
 	progressiveCacheLookupRevision           = "revision_changed"
@@ -249,6 +251,12 @@ func progressiveCacheReadsetReason(ctx context.Context, folder string, cached re
 	}
 	digest, err := digestContext(ctx, folder, cached.files, links, hashes)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return progressiveCacheLookupReadsetCanceled
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return progressiveCacheLookupReadsetMissing
+		}
 		return progressiveCacheLookupReadsetDigestCheck
 	}
 	if digest != cached.digest {

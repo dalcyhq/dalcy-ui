@@ -370,10 +370,18 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	defer func() { _ = dir.Close() }()
 	var previousArtifact string
-	if j.Progressive {
+	if cacheable || rangeCacheable || j.Progressive {
 		a.mu.Lock()
-		if done := j.viewer.done; done != nil && done.Kind == "draft" {
-			previousArtifact = done.artifactPath
+		if j.viewer != nil {
+			displayed := j.viewer.pinned
+			if displayed == nil {
+				displayed = j.viewer.done
+			}
+			if displayed != nil && displayed.Kind == "draft" && displayed.Revision == j.Revision {
+				if _, retiring := j.viewer.retiring[displayed.dir]; !retiring {
+					previousArtifact = displayed.artifactPath
+				}
+			}
 		}
 		a.mu.Unlock()
 	}
