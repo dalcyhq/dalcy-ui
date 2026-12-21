@@ -430,6 +430,7 @@ function progressiveStatus(p, c) {
   const warning = p.cacheWarning ? " · " + p.cacheWarning : "";
   if (p.error) return "Full preview stopped: " + p.error + warning;
   if (p.complete) return "Full preview complete." + warning;
+  if (p.active && !vw.jobsLive) return "Checking whether the Full preview is still running; retry is paused." + warning;
   if (p.message) return p.message + warning;
   if (!p.active) return (p.message || "Full preview stopped.") + warning;
   if (!segment) return p.pendingFrom === null ? "Starting the full preview…" : "Rendering the first preview segment…";
@@ -695,14 +696,25 @@ function stopBackgroundPreview(message = "Automatic preview stopped.", cancelSer
 function observeProgressive(job, p) {
   if (!job || !job.progressive || job.revision !== p.revision || job.token !== tl.token ||
       job.id !== p.requestSeq || job.from !== p.pendingFrom) return;
-  if (pendingJob(job)) return;
-  if (job.state !== "done" || !job.files?.video) {
-    failProgressive(p, job.error || "the next segment " + job.state);
+  if (pendingJob(job)) {
+    p.message = "";
     return;
   }
-  if (p.handled === job.id) return;
-  p.handled = job.id;
-  void loadProgressiveSegment(job, p);
+  if (job.state === "done") {
+    p.message = "";
+    if (!job.files?.video) failProgressive(p, "the completed segment has no playable video", false);
+    else if (p.handled !== job.id) {
+      p.handled = job.id;
+      void loadProgressiveSegment(job, p);
+    }
+    return;
+  }
+  if (["failed", "superseded", "discarded", "stopped"].includes(job.state)) {
+    failProgressive(p, job.error || "the next segment " + job.state, false);
+    return;
+  }
+  p.message = "Full preview status could not be confirmed; retry is paused.";
+  show();
 }
 
 async function loadProgressiveSegment(job, p) {
@@ -860,18 +872,42 @@ function cancelProgressiveRequest(revision) {
   return post("/api/view", { cancel: true, seq: ids.next(), revision });
 }
 
-function failProgressive(p, message) {
+function failProgressive(p, message, cancelServer = true) {
   if (vw.progressive !== p || !p.active) return;
   vw.resumeFrame = progressiveResumeFrame(p);
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
+  if (vw.playback?.revision === p.revision) {
+    vw.playback.requested = false;
+    vw.playback.pendingFrame = null;
+  }
   p.error = String(message).slice(0, 500);
   p.pendingFrom = null;
   revokeSegment(p.queued);
   p.queued = null;
-  void cancelProgressiveRequest(p.revision).catch(() => {});
+  if (cancelServer) void cancelProgressiveRequest(p.revision).catch(() => {});
   show();
+}
+
+function reconcileProgressiveSnapshot(list, ack) {
+  const p = vw.progressive;
+  if (!p?.active || !p.requestSeq || p.requestSeq !== vw.send.latest() || p.token !== tl.token ||
+      !vw.jobsLive || p.revision !== check()?.revision || ack < p.requestSeq || vw.previewAck < p.requestSeq ||
+      !Number.isSafeInteger(list?.rev) || list.rev < vw.jobsRev) return;
+  const job = list?.preview;
+  if (job?.id === p.requestSeq && job.token === p.token && job.kind === "draft" && job.revision === p.revision &&
+      job.progressive && job.from === p.pendingFrom) {
+    if (pendingJob(job)) {
+      p.message = "";
+      return;
+    }
+    observeProgressive(job, p);
+    return;
+  }
+  // A successful, post-ack snapshot is authoritative. Do not cancel here: a different
+  // preview may now own the session's current job.
+  failProgressive(p, "the server no longer lists this segment; press Full preview to retry", false);
 }
 
 // renderFinal asks dalcy-ui for a final render of the whole program (Render video).
@@ -909,9 +945,12 @@ async function loadJobs() {
       return [r, r.ok ? await r.json() : null];
     });
     if (connection !== vw.jobsConnection || tl.ended || tl.stale || !r.ok || !projectResponse(r)) return;
-    vw.previewChecked = Math.max(vw.previewChecked, ack);
-    if (list.rev > vw.jobsRev || !vw.jobsLive) setJobs(list, true);
-    else show();
+    const currentSnapshot = Number.isSafeInteger(list?.rev) && list.rev >= vw.jobsRev;
+    if (currentSnapshot) {
+      vw.previewChecked = Math.max(vw.previewChecked, ack);
+      setJobs(list, true);
+      reconcileProgressiveSnapshot(list, ack);
+    } else show();
   } catch {
     // The next refresh can reconcile the jobs once the connection recovers.
   }
@@ -981,6 +1020,15 @@ function stopViewerRequests() {
 }
 
 // viewerSender is the one queue of preview requests; set gets the reason the latest one has not reached dalcy-ui.
+function acknowledgeViewerRequest(request, seq, response) {
+  if (response.status === 409) vw.previewRejected = seq;
+  if (response.status !== 204) return false;
+  if (request.progressive && vw.progressive?.requestSeq === seq) vw.progressive.token = tl.token;
+  vw.previewAck = seq;
+  void loadJobs();
+  return true;
+}
+
 function viewerSender(set, preview = false) {
   return T.sender(async (body, seq, signal) => {
     if (tl.stale || tl.ended || vw.requestsPaused) return;
@@ -995,10 +1043,7 @@ function viewerSender(set, preview = false) {
     await answer(response);
     if (!preview || signal.aborted || tl.stale || tl.ended || vw.requestsPaused ||
         version !== tl.projectVersion || request.revision !== check()?.revision || seq !== vw.send.latest()) return;
-    if (response.status === 409) vw.previewRejected = seq;
-    if (response.status !== 204) return;
-    vw.previewAck = seq;
-    void loadJobs();
+    acknowledgeViewerRequest(request, seq, response);
   }, 250, setTimeout, clearTimeout, (err) => {
     if (err && preview && vw.progressive?.active && vw.progressive.requestSeq === vw.send.latest()) {
       failProgressive(vw.progressive, "the segment request failed: " + String(err).slice(0, 400));
@@ -1129,7 +1174,7 @@ function startFullPreview(c) {
   vw.coverageNotice = `Starting a checked Full preview at ${T.timecode(start, c.fps)}; ` +
     (savedCount ? `${savedCount} saved section${savedCount === 1 ? "" : "s"} will be reused when inputs match.` :
       "matching saved sections will be reused.");
-  vw.progressive = { active: true, revision: c.revision, current: null, queued: null, fallback: null,
+  vw.progressive = { active: true, revision: c.revision, token: tl.token, current: null, queued: null, fallback: null,
     pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "", error: "", complete: false,
     cacheWarning: "" };
   requestPreview("draft", start, true, false, start > 0, firstSegmentFrames, null, true);
