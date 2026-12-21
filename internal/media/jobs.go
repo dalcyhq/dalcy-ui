@@ -34,23 +34,24 @@ type Job struct {
 	Name  string `json:"name,omitempty"` // a sheet's file, or the name a final is saved under
 	Size  int64  `json:"size,omitempty"` // a done final's file size
 	// Revision and Length are a final's project revision and its length in seconds, kept with its file.
-	Revision        string            `json:"revision,omitempty"`
-	Length          float64           `json:"length_s,omitempty"`
-	From            int               `json:"from"` // program frames: a draft's range [from, to), or the frame
-	To              int               `json:"to"`
-	ProgramFrames   int               `json:"-"`
-	FPS             int               `json:"fps,omitempty"`
-	Progressive     bool              `json:"progressive,omitempty"`
-	Background      bool              `json:"-"`
-	FullDraft       bool              `json:"-"`
-	ReuseSavedRange bool              `json:"-"`
-	CacheStored     bool              `json:"cache_stored,omitempty"`
-	CacheMode       string            `json:"cache_mode,omitempty"`
-	CacheWarning    string            `json:"cache_warning,omitempty"`
-	State           string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
-	Elapsed         float64           `json:"elapsed_s"` // seconds it has run, as of this answer
-	Error           string            `json:"error,omitempty"`
-	Files           map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
+	Revision          string            `json:"revision,omitempty"`
+	Length            float64           `json:"length_s,omitempty"`
+	From              int               `json:"from"` // program frames: a draft's range [from, to), or the frame
+	To                int               `json:"to"`
+	ProgramFrames     int               `json:"-"`
+	FPS               int               `json:"fps,omitempty"`
+	Progressive       bool              `json:"progressive,omitempty"`
+	Background        bool              `json:"-"`
+	FullDraft         bool              `json:"-"`
+	ReuseSavedRange   bool              `json:"-"`
+	CacheStored       bool              `json:"cache_stored,omitempty"`
+	CacheMode         string            `json:"cache_mode,omitempty"`
+	CacheLookupReason string            `json:"cache_lookup_reason,omitempty"`
+	CacheWarning      string            `json:"cache_warning,omitempty"`
+	State             string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
+	Elapsed           float64           `json:"elapsed_s"` // seconds it has run, as of this answer
+	Error             string            `json:"error,omitempty"`
+	Files             map[string]string `json:"files,omitempty"` // artifact URLs: video, image, waveform or vectorscope
 
 	started, ended time.Time
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
@@ -273,7 +274,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	rangeCacheable = rangeCacheable && !j.Progressive && !j.FullDraft && j.From >= 0 && j.To > j.From &&
 		j.To-j.From <= 5*max(j.FPS, 1)
 	useSavedRange := func() (bool, bool) {
-		cached, hit, mode, err := a.lookupProgressiveSegment(ctx, j, rangeSettings, j.dir)
+		cached, hit, mode, reason, err := a.lookupProgressiveSegment(ctx, j, rangeSettings, j.dir)
+		a.setJob(s, j, func() { j.CacheLookupReason = reason })
 		if err != nil {
 			if errors.Is(err, errProgressiveCacheSafety) {
 				_, _, done := end("failed", err.Error())
@@ -326,6 +328,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 				return nil, record{}, done
 			}
 		}
+	} else if j.ReuseSavedRange {
+		a.setJob(s, j, func() { j.CacheLookupReason = progressiveCacheLookupIneligible })
 	}
 	select {
 	case a.queue <- struct{}{}:
@@ -404,7 +408,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			return end("failed", "project media changed between preview segments")
 		}
 		if settings, ok := a.progressiveCacheConfig(j); ok {
-			cached, hit, savedMode, err := a.lookupProgressiveSegment(ctx, j, settings, j.dir)
+			cached, hit, savedMode, reason, err := a.lookupProgressiveSegment(ctx, j, settings, j.dir)
+			a.setJob(s, j, func() { j.CacheLookupReason = reason })
 			if err != nil {
 				if errors.Is(err, errProgressiveCacheSafety) {
 					return end("failed", err.Error())
@@ -438,6 +443,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 				a.mu.Unlock()
 				return nil, record{}, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 			}
+		} else {
+			a.setJob(s, j, func() { j.CacheLookupReason = progressiveCacheLookupIneligible })
 		}
 	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
