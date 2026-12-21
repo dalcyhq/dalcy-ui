@@ -41,6 +41,7 @@ type Job struct {
 	ProgramFrames int               `json:"-"`
 	FPS           int               `json:"fps,omitempty"`
 	Progressive   bool              `json:"progressive,omitempty"`
+	FullDraft     bool              `json:"-"`
 	CacheStored   bool              `json:"cache_stored,omitempty"`
 	CacheWarning  string            `json:"cache_warning,omitempty"`
 	State         string            `json:"state"`     // waiting, running, done, failed, superseded, stopped or discarded
@@ -258,7 +259,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return true, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 	}
 	rangeSettings, rangeCacheable := a.progressiveCacheConfig(j)
-	rangeCacheable = rangeCacheable && !j.Progressive && j.From >= 0 && j.To > j.From &&
+	rangeCacheable = rangeCacheable && !j.Progressive && !j.FullDraft && j.From >= 0 && j.To > j.From &&
 		j.To-j.From <= 5*max(j.FPS, 1)
 	useSavedRange := func() (bool, bool) {
 		cached, hit, err := a.lookupProgressiveSegment(ctx, j, rangeSettings, j.dir)
@@ -893,8 +894,8 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 	v.cancel = cancel
 	v.stopRequested = false
 	j := &Job{Token: token, ID: seq, Kind: kind, Revision: revision, From: frame, To: frame + 1, FPS: p.fps,
-		ProgramFrames: p.frames,
-		Progressive:   progressive, viewer: v}
+		ProgramFrames: p.frames, FullDraft: fullDraft,
+		Progressive: progressive, viewer: v}
 	args := []string{kind, "--at", fmt.Sprintf("%df", frame), "--json"}
 	if kind == "draft" {
 		j.From, j.To = 0, p.frames
