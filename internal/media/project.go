@@ -121,7 +121,7 @@ func (a *App) publishProject(s *server.Session, p Project) {
 	}
 	for i := range a.jobs[s] {
 		job := a.jobs[s][i]
-		if job.Kind == "draft" && job.State == "done" && job.Revision != revision {
+		if job.Kind == "draft" && job.Plan == "" && job.State == "done" && job.Revision != revision {
 			staleDirs = append(staleDirs, job.dir)
 		}
 	}
