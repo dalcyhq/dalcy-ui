@@ -356,12 +356,14 @@ function show() {
   const seq = vw.send.latest();
   const currentRevision = !!c && vw.revision === c.revision;
   const background = vw.backgroundPreview;
-  const backgroundRequest = !!background && (background.seq === seq || background.active && background.seq === 0);
+  const backgroundRequest = !!background && (background.seq === seq || background.active && background.seq === 0 ||
+    background.finished && background.finishedSeq === seq);
   const active = currentRevision && seq > 0 && !backgroundRequest;
   // The Jobs list holds only the session's recent jobs; vw.preview is the session's newest preview job, in any state.
   const mine = (j) => !!j && j.token === tl.token && j.id === seq && j.kind === vw.kind;
+  const retainedJob = backgroundRequest ? (background?.displayedJob || vw.previous) : vw.previous;
   const retained = currentRevision && (!seq || backgroundRequest) && !vw.requestsPaused &&
-    vw.previous?.revision === c.revision ? vw.previous : null;
+    retainedJob?.revision === c.revision ? retainedJob : null;
   const transient = vw.selectedTransient && vw.selectedTransient.revision === c?.revision ? vw.selectedTransient.job : null;
   const job = transient || (active ? (vw.agentID !== null && vw.preview?.id === vw.agentID ? vw.preview :
     ([vw.preview, ...vw.jobs].find(mine) || null)) : retained);
@@ -616,6 +618,8 @@ async function requestBackgroundPreview(background) {
     }
     if (background.cursor >= c.frames) {
       background.active = false;
+      background.finished = true;
+      background.finishedSeq = vw.send.latest();
       background.message = "All sections have a checked saved preview.";
       show();
       return;
