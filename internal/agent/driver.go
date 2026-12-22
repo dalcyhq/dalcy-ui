@@ -38,7 +38,8 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
 	"Ordinary plan requests require user approval before a review card appears. A validated mosaic request creates a review card automatically, but only the user can choose Apply. " +
-	"Once detection starts, do not use direct Edit or Write; use propose_plan for any edit so the user can review it."
+	"Once detection starts, do not use direct Edit or Write to add or change anything; use propose_plan so the user can review it. " +
+	"To undo an existing op after detection, remove only that op from the file with Edit; dalcy-ui publishes a removal of existing ops and nothing else."
 
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
@@ -311,7 +312,7 @@ func (c *conv) prompt(edit bool) string {
 		"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
 		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
 		"When the user requests detection or a mosaic, use the matching configured model class. A person model is required for whole-person coverage; a face model only detects faces. Split longer clips into source-time segments that fit the detector's sample cap and explain uncovered intervals. " +
-		"Once detection starts, direct Edit and Write are disabled for this conversation. Use propose_plan for edits so the user can review and apply them. " +
+		"Once detection starts, direct Edit and Write may only remove existing ops from the project file. Use propose_plan for any other edit so the user can review and apply it. " +
 		"Never apply a detection-based edit without the user's review."
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
@@ -545,7 +546,8 @@ func (c *conv) finishEdit(r *run) bool {
 		c.editMu.Unlock()
 		return true
 	}
-	if c.detectionReview {
+	removal := c.detectionReview && c.app.remover != nil
+	if c.detectionReview && !removal {
 		if r.planCreated {
 			c.notice("No direct edit was published after object detection. A review plan is available; inspect its preview before applying it.")
 		} else if len(c.mosaicDetections) > 0 {
@@ -559,8 +561,11 @@ func (c *conv) finishEdit(r *run) bool {
 		return false
 	}
 	c.mu.Unlock()
-	changed, diagnostic, err := c.app.editor.ApplyAgentEdit(r.editCtx, c.s, r.revision,
-		filepath.Join(r.editDir, sandbox.ProjectFile))
+	apply := c.app.editor.ApplyAgentEdit
+	if removal {
+		apply = c.app.remover.ApplyAgentRemoval
+	}
+	changed, diagnostic, err := apply(r.editCtx, c.s, r.revision, filepath.Join(r.editDir, sandbox.ProjectFile))
 	c.mu.Lock()
 	c.editMu.Unlock()
 	if c.run != r {
@@ -924,7 +929,7 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 	case "mcp__dalcy__get_selection":
 		r.respond(id, true, input, "")
 	case "Edit", "Write":
-		if c.detectionReview {
+		if c.detectionReview && c.app.remover == nil {
 			r.respond(id, false, nil, "Direct project edits are disabled after object detection. Use propose_plan so the user can review and apply the change.")
 			return
 		}

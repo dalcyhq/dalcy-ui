@@ -50,6 +50,18 @@ func (a *App) StageAgentEdit(s *server.Session, revision, path string) error {
 // ApplyAgentEdit checks the staged file using the live folder's media paths. It replaces the live file only
 // when the stage passes dalcy check and the base revision still holds.
 func (a *App) ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (bool, string, error) {
+	return a.applyAgentEdit(ctx, s, revision, path, false)
+}
+
+// ApplyAgentRemoval is ApplyAgentEdit for a conversation that went through object detection, where only the user's
+// review may add or change an edit. It refuses, with a diagnostic, a staged file that is not the live file with some
+// ops removed.
+func (a *App) ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (bool, string, error) {
+	return a.applyAgentEdit(ctx, s, revision, path, true)
+}
+
+func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, path string,
+	removalOnly bool) (bool, string, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return false, "", err
@@ -72,6 +84,20 @@ func (a *App) ApplyAgentEdit(ctx context.Context, s *server.Session, revision, p
 	if !a.holds(revision) {
 		a.load(s)
 		return false, "", errProjectChanged
+	}
+	if removalOnly {
+		var live []byte
+		err := a.inRoot(func(root *os.Root) (err error) { live, _, err = projectBytes(root); return })
+		if err != nil {
+			return false, "", err
+		}
+		if projectRevision(live) != revision {
+			a.load(s)
+			return false, "", errProjectChanged
+		}
+		if reason := removalOnlyDiagnostic(live, data); reason != "" {
+			return false, reason, nil
+		}
 	}
 	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, projectFile, file, "check", "--json")
 	if err != nil {
