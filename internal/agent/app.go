@@ -352,7 +352,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		if input.Confidence != nil {
 			confidence = *input.Confidence
 		}
-		padding := 0.25
+		padding := 0.5
 		if input.Padding != nil {
 			padding = *input.Padding
 		}

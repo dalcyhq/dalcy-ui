@@ -40,7 +40,7 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`"from":{"type":"number","description":"Source time in seconds"},"to":{"type":"number","description":"Source time in seconds"},"every":{"type":"number","minimum":0.2,"maximum":60,"default":2,"description":"Sample spacing in seconds; use 0.5 when broader object coverage is needed"},` +
 	`"confidence":{"type":"number","minimum":0,"maximum":1,"default":0.4,"description":"Minimum detector confidence; lower values can find more objects but may add false positives"},` +
 	`"min":{"type":"number","description":"Minimum candidate span in seconds; default 10"},"matte":{"type":"boolean","description":"Also write an analysis-only moving box matte for review"},` +
-	`"matte_padding":{"type":"number","description":"Box expansion fraction from 0 to 1; default 0.25"}}}}]`)
+	`"matte_padding":{"type":"number","description":"Box expansion fraction from 0 to 1; default 0.5"}}}}]`)
 
 // request is a JSON-RPC request; encoding/json matches the lower-case keys to these names.
 type request struct {
