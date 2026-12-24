@@ -41,6 +41,18 @@ Extraction overwrites existing files at the same paths, except that the dalcy-ui
 
 Do not run `go mod tidy` without the overlay. Nothing else imports testify, so tidy drops it from `go.mod`.
 
+## Time an edit and Render video
+
+Tests behind the `speed` build tag print how long a preview section takes before and after an edit, and how long Render
+video takes, on a project they generate with FFmpeg. CI does not run them. Run them alone after the overlay above:
+
+```sh
+systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 \
+  go test -tags speed -run TestSpeed -count 1 -v ./internal/media
+```
+
+Set `DALCY_UI_SPEED_DIR` to a folder to keep the generated clips for the next run.
+
 ## Change a test
 
 1. Edit the tests in a dalcy-ui-test worktree and push them to a branch there.
