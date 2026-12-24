@@ -250,7 +250,9 @@ function controls() {
     "next-preview": ask || noProject ||
       (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
     "full-preview": ask || noProject || (typeof vw === "object" && vw.progressive?.active ? "A full preview is already running." : ""),
-    "play-pause": ask || noProject || (shown?.kind === "draft" ? "" : "There is no preview to play."),
+    // Pausing needs nothing from dalcy-ui, and playback may wait for a section while the page reconnects.
+    "play-pause": typeof vw === "object" && vw.playback?.requested ? "" :
+      ask || noProject || (shown?.kind === "draft" ? "" : "There is no preview to play."),
     "stop-full-preview": typeof vw === "object" &&
       (vw.progressive?.active || vw.backgroundPreview?.active || vw.playback?.requested) ? "" :
       "No preview rendering is running.",
