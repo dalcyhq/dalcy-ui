@@ -9,6 +9,12 @@ contact sheets from `dalcy sheet`. In a folder without a project, New edit runs 
 `edit.dalcy.yaml` with one clip per media file. New edit refuses to replace an existing file. A failed project
 check shows its diagnostic under Result and in Media.
 
+dalcy-ui looks at `edit.dalcy.yaml` five times a second and shows a project that another program saved once `dalcy
+check` passes. While the check fails, dalcy-ui runs it again at least every 30 seconds, so adding a missing media file
+clears the error without a save. `edit.dalcy.yaml` must be a regular file of at most 16 MiB, or a relative link to one
+inside the folder. When the opened folder is moved or another folder takes its place, the page reports that and shows
+no project until the folder is back at its path or you open the project again.
+
 Add clips, in Media, sends `.mp4`, `.mov` and `.m4v` files from the browser (a phone's camera roll, say)
 into the folder, one at a time, each up to 8 GiB, with its progress. A file is written as `.<name>.part` and moved to
 its name when it is whole, so a cut upload leaves no media file. dalcy-ui refuses a name that is already in the

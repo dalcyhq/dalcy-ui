@@ -142,7 +142,7 @@ func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) 
 			}
 			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" && ev.Mask&unix.IN_ISDIR == 0 {
 				p := filepath.Join(dir, name)
-				ignored := r.ignoreRead[p]
+				ignored := r.ignoreRead[p] || watcherFile(p)
 				for _, prefix := range r.ignorePrefix {
 					ignored = ignored || strings.HasPrefix(p, prefix)
 				}

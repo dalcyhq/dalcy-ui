@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -29,21 +30,23 @@ type appliedHistory struct {
 	AddedGroups      []int    `json:"added_groups,omitempty"`
 }
 
-// appliedAt accepts either side of an interrupted project replacement.
-func appliedAt(root *os.Root, revision string) ([]string, []int, []string, []int) {
-	b, err := root.ReadFile(appliedFile)
+// appliedAt gives the applied edits of a revision from the history b, which holds the last apply: the revision before
+// it and the one it made. The revision before it has the edits up to then, so undoing the last apply undoes the list
+// too, and an interrupted project replacement shows the right side. Any other revision, saved by another program, has
+// the newest edits.
+func appliedAt(b []byte, revision string) ([]string, []int, []string, []int) {
 	var h appliedHistory
-	if err != nil || json.Unmarshal(b, &h) != nil {
+	if json.Unmarshal(b, &h) != nil {
 		return nil, nil, nil, nil
+	}
+	if revision == h.Base {
+		return h.Earlier, h.EarlierOps, h.EarlierSummaries, historyGroups(h.EarlierGroups, len(h.Earlier), 0)
 	}
 	if revision == h.Revision || h.Committed {
 		groups := append(historyGroups(h.EarlierGroups, len(h.Earlier), 0),
 			historyGroups(h.AddedGroups, len(h.Added), len(h.Earlier))...)
 		return append(h.Earlier, h.Added...), append(h.EarlierOps, h.AddedOps...),
 			append(padSummaries(h.EarlierSummaries, len(h.Earlier)), h.AddedSummaries...), groups
-	}
-	if revision == h.Base {
-		return h.Earlier, h.EarlierOps, h.EarlierSummaries, historyGroups(h.EarlierGroups, len(h.Earlier), 0)
 	}
 	return nil, nil, nil, nil
 }
@@ -71,7 +74,8 @@ func padSummaries(s []string, n int) []string {
 
 func saveApplied(root *os.Root, before, after []byte) error {
 	base, revision := projectRevision(before), projectRevision(after)
-	earlier, earlierOps, earlierSummaries, earlierGroups := appliedAt(root, base)
+	hist, _, _ := readRegular(context.Background(), root, appliedFile, 0) // an unreadable history starts again
+	earlier, earlierOps, earlierSummaries, earlierGroups := appliedAt(hist, base)
 	added, summaries := projectChanges(before, after)
 	var doc struct {
 		Ops []yaml.Node `yaml:"ops"`
@@ -96,7 +100,7 @@ func saveApplied(root *os.Root, before, after []byte) error {
 }
 
 func commitApplied(root *os.Root, revision string) error {
-	b, err := root.ReadFile(appliedFile)
+	b, _, err := readRegular(context.Background(), root, appliedFile, 0)
 	var h appliedHistory
 	if err != nil {
 		return err

@@ -342,6 +342,16 @@ func openProjectDir(folder, rel string, create bool) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	defer func() { _ = unix.Close(fd) }()
+	return openDirAt(fd, rel, create)
+}
+
+// openDirAt opens the directory rel below the directory dir without following a link at any part.
+func openDirAt(dir int, rel string, create bool) (int, error) {
+	fd, err := unix.FcntlInt(uintptr(dir), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
 	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
 		if part == "" || part == "." || part == ".." {
 			_ = unix.Close(fd)

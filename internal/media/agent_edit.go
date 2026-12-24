@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -42,7 +40,7 @@ func (a *App) StageAgentEdit(s *server.Session, revision, path string) error {
 		return os.Rename(staged.Name(), path)
 	})
 	if errors.Is(err, errProjectChanged) {
-		a.load(s)
+		a.kickProject(s)
 	}
 	return err
 }
@@ -67,7 +65,7 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		return false, "", err
 	}
 	defer func() { _ = file.Close() }()
-	data, _, err := readProjectFile(file)
+	data, _, err := readOpened(ctx, file, projectFile)
 	if err != nil {
 		return false, "", err
 	}
@@ -82,7 +80,7 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		return false, "", ctx.Err()
 	}
 	if !a.holds(revision) {
-		a.load(s)
+		a.kickProject(s)
 		return false, "", errProjectChanged
 	}
 	if removalOnly {
@@ -92,7 +90,7 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 			return false, "", err
 		}
 		if projectRevision(live) != revision {
-			a.load(s)
+			a.kickProject(s)
 			return false, "", errProjectChanged
 		}
 		if reason := removalOnlyDiagnostic(live, data); reason != "" {
@@ -112,6 +110,10 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 	}
 	if out.Revision != candidate {
 		return false, "", errors.New("the staged project changed while dalcy checked it")
+	}
+	owner := a.owner(s)
+	if owner == nil {
+		return false, "", errors.New("the session does not run")
 	}
 	err = a.inRoot(func(root *os.Root) error {
 		_, mode, err := projectBytes(root)
@@ -149,34 +151,22 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		return nil
 	})
 	if errors.Is(err, errProjectChanged) {
-		a.load(s)
+		a.kickProject(s)
 	}
 	if err != nil {
 		return false, "", err
 	}
-	a.publishProject(s, a.project(s, out, res.Stdout))
+	// The edit is written whatever the owner finds: if another program saved since, the owner shows that save.
+	owner.commitProject(candidate, checkAnswer{out: out, stdout: res.Stdout})
 	return true, "", nil
 }
 
 func projectBytes(root *os.Root) ([]byte, os.FileMode, error) {
-	file, err := root.OpenFile(projectFile, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	data, info, err := readRegular(context.Background(), root, projectFile, unix.O_NOFOLLOW)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = file.Close() }()
-	return readProjectFile(file)
-}
-
-func readProjectFile(file *os.File) ([]byte, os.FileMode, error) {
-	info, err := file.Stat()
-	if err != nil {
-		return nil, 0, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, 0, fmt.Errorf("%s must be a regular file", projectFile)
-	}
-	data, err := io.ReadAll(file)
-	return data, info.Mode().Perm(), err
+	return data, info.Mode().Perm(), nil
 }
 
 func projectRevision(data []byte) string {

@@ -391,8 +391,9 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		ignore := []string{previousArtifact, appJobRoot + string(filepath.Separator),
 			progressiveCacheRoot + string(filepath.Separator)}
 		if j.Plan != "" {
-			// The page's poll reads the project while the preview runs. `dalcy edit apply` compares it with the plan's base.
-			ignore = append(ignore, projectFile)
+			// The sessions' owners read the project while the preview runs. `dalcy edit apply` compares it with the
+			// plan's base.
+			ignore = append(ignore, projectFile, a.linkedProject())
 		}
 		if rec, err = watch(a.folder, j.dir, ignore...); err != nil {
 			return end("discarded", err.Error())
@@ -789,15 +790,35 @@ func (a *App) jobProjectChanged(j *Job) bool {
 // holds reports whether the project file's bytes are those of revision.
 func (a *App) holds(revision string) bool {
 	var b []byte
-	err := a.inRoot(func(r *os.Root) (err error) { b, err = r.ReadFile(projectFile); return err })
+	err := a.inRoot(func(r *os.Root) (err error) {
+		b, _, err = readRegular(context.Background(), r, projectFile, 0)
+		return err
+	})
 	return err == nil && projectRevision(b) == revision
+}
+
+// linkedProject returns the file of the folder that the project file links to, or "".
+func (a *App) linkedProject() string {
+	folder, err := filepath.EvalSymlinks(a.folder)
+	if err != nil {
+		return ""
+	}
+	file, err := filepath.EvalSymlinks(filepath.Join(folder, projectFile))
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(folder, file)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return rel
 }
 
 // changed ends a final whose project changed (when says when) as failed, and checks the project again, so the page
 // loads the new revision and Render video renders it.
 func (a *App) changed(s *server.Session, end func(string, string) ([]byte, record, bool), when string) ([]byte,
 	record, bool) {
-	a.work.Go(func() { a.load(s) })
+	a.kickProject(s)
 	return end("failed", "the project changed "+when+"; dalcy-ui is checking it again")
 }
 

@@ -36,6 +36,7 @@ type Session struct {
 
 	mu        sync.Mutex
 	artifacts map[string]artifact
+	ids       map[registered]string    // the artifact ID of each file registered
 	subs      map[chan struct{}]string // wake channels of open event streams, with the page each named
 	latest    map[string][]byte        // latest event message of each name
 	vers      map[string]int           // how many times each name was published
@@ -44,12 +45,22 @@ type Session struct {
 
 type artifact struct{ rel, ctype, name string } // name is a download's file name, "" for others
 
+// registered names a file as it was when it was registered.
+type registered struct {
+	artifact
+	dev, ino          uint64
+	size, mtime, ctim int64
+}
+
 func newSession(base context.Context, root *os.Root) *Session {
 	ctx, cancel := context.WithCancelCause(base)
 	return &Session{id: randHex(32), csrf: randHex(32), agentToken: randHex(32), root: root, ctx: ctx, cancel: cancel,
-		artifacts: map[string]artifact{}, subs: map[chan struct{}]string{}, latest: map[string][]byte{},
+		artifacts: map[string]artifact{}, ids: map[registered]string{}, subs: map[chan struct{}]string{}, latest: map[string][]byte{},
 		vers: map[string]int{}}
 }
+
+// Root is the folder as the server opened it. It stays the same folder when the path is moved or replaced.
+func (s *Session) Root() *os.Root { return s.root }
 
 // Context is cancelled when the session ends or the server stops.
 func (s *Session) Context() context.Context { return s.ctx }
@@ -75,7 +86,7 @@ func (s *Session) CSRF() string { return s.csrf }
 
 // Register makes rel, a path relative to the folder, servable to this session and returns its URL. It refuses a type
 // outside the artifact list, a path that leaves the folder (including through a symlink), and anything but a regular
-// file.
+// file. A file that did not change since keeps its URL.
 func (s *Session) Register(rel string) (string, error) {
 	url, _, err := s.register(rel, "")
 	return url, err
@@ -95,10 +106,17 @@ func (s *Session) register(rel, name string) (string, int64, error) {
 		return "", 0, err
 	}
 	_ = f.Close()
-	id := randHex(16)
+	file := registered{artifact: artifact{rel: rel, ctype: ctype, name: name}, size: st.Size(), mtime: st.ModTime().UnixNano()}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		file.dev, file.ino, file.ctim = uint64(sys.Dev), sys.Ino, sys.Ctim.Nano() //nolint:unconvert // Dev's type differs
+	}
 	s.mu.Lock()
-	s.artifacts[id] = artifact{rel: rel, ctype: ctype, name: name}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	id := s.ids[file]
+	if id == "" {
+		id = randHex(16)
+		s.artifacts[id], s.ids[file] = file.artifact, id
+	}
 	return "/a/" + id, st.Size(), nil
 }
 
