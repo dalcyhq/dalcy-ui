@@ -1099,7 +1099,9 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
   }
   if (exactRange) request.range = { from: exactRange.from, to: exactRange.to };
   if (reuseSavedRange) request.reuse_saved = true;
-  vw.send(JSON.stringify(request), true);
+  // The page sends background and Full preview sections one at a time. The others wait, since a control may still be
+  // moving or more edits may follow.
+  vw.send(JSON.stringify(request), true, background || progressive);
   if (progressive && vw.progressive) vw.progressive.requestSeq = vw.send.latest();
   if (background && vw.backgroundPreview) vw.backgroundPreview.seq = vw.send.latest();
   show();

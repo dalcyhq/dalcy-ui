@@ -34,10 +34,11 @@ T.counter = (n = 0) => ({ next: () => ++n });
 // server. Each new body gets the next number from next (the page's counter), so a return to an earlier body is newer
 // than the one it replaces. The server keeps only the highest number of the kind and takes a lower or equal one as a
 // no-op, so a post can be sent again, or arrive late, without moving the server back.
-// A new body restarts the wait of delay ms. One post runs at a time; post(body, seq, signal) resolves when the server
-// answered and throws when it did not, and a post with no answer after limit ms is aborted. Every outcome ends the
-// same way: while the server has not answered the latest number, the queue posts it again, at once after an answer
-// and after a wait that doubles up to 8 s after a failure. report gets each failure's message, and null after an answer.
+// A new body restarts the wait of delay ms. soon skips that wait, for a body that is not one of a quick series. One post
+// runs at a time; post(body, seq, signal) resolves when the server answered and throws when it did not, and a post with
+// no answer after limit ms is aborted. Every outcome ends the same way: while the server has not answered the latest
+// number, the queue posts it again, at once after an answer and after a wait that doubles up to 8 s after a failure.
+// report gets each failure's message, and null after an answer.
 T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000,
   next = T.counter().next) => {
   let want = null, seq = 0, acked = 0, inFlight = null, t = 0, wait = delay;
@@ -66,13 +67,13 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     t = timer(flush, wait);
     wait = Math.min(wait * 2, 8000);
   };
-  const send = (body, again = false) => {
+  const send = (body, again = false, soon = false) => {
     if (again || !want || body !== want.body) {
       seq = next();
       want = { body, seq };
     }
     cancel(t);
-    t = timer(flush, delay);
+    t = timer(flush, soon ? 0 : delay);
   };
   send.latest = () => (want ? want.seq : 0);
   send.reset = () => {
