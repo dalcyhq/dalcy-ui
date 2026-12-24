@@ -40,12 +40,14 @@ const (
 	changed  = replaced | unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_CLOSE_WRITE
 )
 
-// recorder watches every directory of the folder but the output folder for changes during one preview job.
+// recorder watches every directory of the folder but the output folder for changes during one preview job. A watch
+// reports a write only under the name it was made with, so the stamps show one made through another hard link.
 type recorder struct {
 	folder, skip string
 	fd           int
 	dirs         map[int]string // watch descriptor to directory, relative to the folder
 	links        map[string]string
+	stamps       map[string]fileStamp // every regular file as it was before the job
 }
 
 // watch takes the link table and starts the watches before the job starts. It fails when a directory of the folder
@@ -59,13 +61,16 @@ func watch(folder, skip string) (*recorder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dalcy-ui cannot watch the folder: %w", err)
 	}
-	r := &recorder{folder: folder, skip: skip, fd: fd, dirs: map[int]string{}, links: links}
+	r := &recorder{folder: folder, skip: skip, fd: fd, dirs: map[int]string{}, links: links, stamps: map[string]fileStamp{}}
 	err = filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
 		case err != nil:
 			return fmt.Errorf("dalcy-ui cannot watch %s: %w", rel, err)
 		case !d.IsDir():
+			if fi, err := d.Info(); err == nil { // a file removed meanwhile has no stamp, and is no input that stands
+				r.stamps[rel] = regularStamp(fi)
+			}
 			return nil
 		case rel == skip:
 			return filepath.SkipDir
@@ -153,7 +158,11 @@ func (r *recorder) finish(ctx context.Context, inputs []string, cache *hashCache
 		return record{}, err
 	}
 	for _, p := range rec.files {
-		if touched(got, p) {
+		var now fileStamp
+		if fi, err := os.Lstat(filepath.Join(r.folder, p)); err == nil {
+			now = regularStamp(fi)
+		}
+		if touched(got, p) || now == (fileStamp{}) || now != r.stamps[p] {
 			return record{}, fmt.Errorf("%s changed while the preview ran", p)
 		}
 	}
@@ -166,6 +175,15 @@ func (r *recorder) finish(ctx context.Context, inputs []string, cache *hashCache
 		}
 	}
 	return rec, nil
+}
+
+// regularStamp returns the stamp of a regular file, and the zero stamp for anything else.
+func regularStamp(fi fs.FileInfo) fileStamp {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !fi.Mode().IsRegular() {
+		return fileStamp{}
+	}
+	return stampOf(st)
 }
 
 // resolve returns the real paths of inputs, relative to the folder and sorted. A file outside the folder, such as a
