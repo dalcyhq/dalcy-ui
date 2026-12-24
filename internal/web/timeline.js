@@ -126,6 +126,7 @@ const ACTIONS = [
   { name: "draft-here", run: () => draft() },
   { name: "next-preview", run: () => nextPreview() },
   { name: "full-preview", run: () => fullPreview() },
+  { name: "play-pause", local: true, run: () => togglePlayback() },
   { name: "stop-full-preview", local: true, run: () => stopFullPreview() },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
   { name: "ask-at-time", local: true, run: () => askAtTime() },
@@ -249,6 +250,7 @@ function controls() {
     "next-preview": ask || noProject ||
       (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
     "full-preview": ask || noProject || (typeof vw === "object" && vw.progressive?.active ? "A full preview is already running." : ""),
+    "play-pause": ask || noProject || (shown?.kind === "draft" ? "" : "There is no preview to play."),
     "stop-full-preview": typeof vw === "object" &&
       (vw.progressive?.active || vw.backgroundPreview?.active || vw.playback?.requested) ? "" :
       "No preview rendering is running.",
@@ -284,6 +286,7 @@ function controls() {
   for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason });
   $("full-preview").textContent = typeof vw === "object" && Number.isInteger(vw.resumeFrame) ?
     "Resume full preview" : "Full preview";
+  $("play-pause").textContent = typeof vw === "object" && vw.playback?.requested ? "Pause" : "Play";
   $("project-delete-confirm").hidden = launch;
   $("drawer-why").textContent = d.st?.status === "working" && send === agent + " is answering." ? "" : send;
   $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :
