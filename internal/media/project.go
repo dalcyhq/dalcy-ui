@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,7 +40,6 @@ type Project struct {
 
 	revision    string // the revision in Check
 	observed    string // checked revision, or file state before a failed check
-	stamp       string // the project file when the check began
 	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
@@ -112,10 +112,7 @@ func (a *App) watchProject(s *server.Session) {
 		}
 		if now := a.projectStamp(); now != seen {
 			a.loading.Lock()
-			a.mu.Lock()
-			checked := a.projects[s].stamp
-			a.mu.Unlock()
-			if now == checked || a.reloadLocked(s) {
+			if a.reloadLocked(s) {
 				seen = now
 			}
 			a.loading.Unlock()
@@ -142,6 +139,9 @@ func (a *App) reloadLocked(s *server.Session) bool {
 		a.look.invalid = a.look.stamp
 		return false
 	}
+	if p.State == "ready" && shown.State == "ready" && bytes.Equal(p.Check, shown.Check) {
+		return true // publishing the same project again would clear the selection
+	}
 	a.publishProject(s, p)
 	return true
 }
@@ -165,7 +165,7 @@ func (a *App) load(s *server.Session) {
 func (a *App) checkLocked(s *server.Session) Project {
 	a.work.active.Add(1)
 	defer a.work.active.Add(-1)
-	observed, stamp := a.projectState(), a.projectStamp()
+	observed := a.projectState()
 	p := Project{State: "none"}
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
 		p = a.check(s)
@@ -175,7 +175,6 @@ func (a *App) checkLocked(s *server.Session) Project {
 	} else {
 		p.observed = observed
 	}
-	p.stamp = stamp
 	return p
 }
 
