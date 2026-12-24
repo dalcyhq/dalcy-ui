@@ -15,9 +15,9 @@ import (
 const progressiveCacheKeysWait = 15 * time.Second
 
 // carryProgressiveCache moves the saved segments of an earlier revision to the project as it is now, and drops those the
-// edit changed. dalcy's key of a draft covers the FFmpeg version, the arguments and the filter graph, so a segment is
-// what a render would write now if its key is the same and no file it read has changed apart from the project file. It
-// returns nil when it cannot tell, or when no segment is left.
+// edit changed. dalcy's key of a draft covers the FFmpeg version, the arguments, the filter graph and the stamps of the
+// files it reads, so a segment is what a render would write now if its key is the same and the bytes of every file it
+// read but the project file are too. It returns nil when it cannot tell, or when no segment is left.
 func (a *App) carryProgressiveCache(ctx context.Context, m progressiveCacheManifest,
 	settings progressiveCacheSettings) *progressiveCacheManifest {
 	if m.Settings.Version != settings.Version || m.Settings.Runner != settings.Runner || m.Inputs == "" {
@@ -50,8 +50,12 @@ func (a *App) carryProgressiveCache(ctx context.Context, m progressiveCacheManif
 		return nil
 	}
 	m.Settings, m.Readset = settings, cachedReadset(old)
-	// The project was read by dalcy and hashed here, so both saw the settings' revision only if it is still there.
-	if !a.holds(settings.Revision) || !old.stillContext(ctx, a.folder, &a.hashes) {
+	// A file replaced while dalcy listed the keys is in the new digest, so the files are compared with those of the saved
+	// segments again after it was taken.
+	if inputs, err := a.progressiveCacheInputs(ctx, old); err != nil || inputs != m.Inputs {
+		return nil
+	}
+	if !old.stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) {
 		return nil
 	}
 	if err := a.writeProgressiveCacheManifest(ctx, m); err != nil {

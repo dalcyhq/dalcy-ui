@@ -569,6 +569,9 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 	if manifest.Inputs, err = a.progressiveCacheInputs(ctx, combined); err != nil {
 		return errors.New("project inputs could not be checked before saving the segment")
 	}
+	if !combined.stillContext(ctx, a.folder, &a.hashes) || !a.holds(settings.Revision) {
+		return fmt.Errorf("%w: project inputs changed while the segment was saved", errProgressiveCacheSafety)
+	}
 	if !validProgressiveCacheManifest(*manifest) {
 		return errors.New("saved Full preview manifest exceeded its safe limits")
 	}
