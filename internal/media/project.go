@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -77,81 +78,96 @@ type Selection struct {
 }
 
 const (
-	projectPoll = 100 * time.Millisecond // how often watchProject looks at the project file
-	errorHold   = time.Second            // how long the file must stay the same before its error replaces a good project
+	projectPoll   = 100 * time.Millisecond // how often watchProject looks at the project file
+	projectChecks = 3                      // how often content is checked that the shown project still differs from
+	errorHold     = time.Second            // how long content must stay the same before its error replaces a good project
 )
 
-// projectLook is the project file as it was last seen, and since when it has been so.
+// projectLook is the project file as it was last seen.
 type projectLook struct {
-	stamp   string
-	since   time.Time
-	invalid string // the stamp of a file that has an error which is not shown yet
-}
-
-// projectStamp changes with every write to the project file and when another file takes its place. On systems other than
-// Linux and macOS it stays the same if the size and modification time do.
-func (a *App) projectStamp() string {
-	st, err := os.Stat(filepath.Join(a.folder, projectFile))
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	changed, inode := changeStamp(st)
-	return fmt.Sprintf("%d %d %d %d", st.Size(), st.ModTime().UnixNano(), changed, inode)
+	stamp   string    // from projectStamp, of the file that was read
+	state   string    // its content, as projectState gives it
+	since   time.Time // when this content was first seen
+	checks  int       // the checks that did not make it the shown project
+	invalid bool      // it has an error which is not shown yet
 }
 
 // watchProject loads the project again when another program changed its file, until the session ends.
 func (a *App) watchProject(s *server.Session) {
 	tick := time.NewTicker(projectPoll)
 	defer tick.Stop()
-	seen := ""
 	for {
 		select {
 		case <-s.Context().Done():
 			return
 		case <-tick.C:
 		}
-		if now := a.projectStamp(); now != seen {
-			a.loading.Lock()
-			if a.reloadLocked(s) {
-				seen = now
-			}
-			a.loading.Unlock()
-		}
+		a.loading.Lock()
+		a.reloadLocked(s)
+		a.loading.Unlock()
 	}
 }
 
-// reloadLocked loads the project again if its file is not the one last checked. The caller holds a.loading. It returns
-// false when the file must be looked at again, since a program may still be writing it: it changed since the last look,
-// or it has an error, which would replace a good project, and has not been the same for errorHold.
-func (a *App) reloadLocked(s *server.Session) bool {
+// reloadLocked checks the project file if its content is not that of the shown project, at most projectChecks times for
+// the same content. It is called again and again, so it leaves content for later that a program may still be writing:
+// content that is new, or that has an error, which would replace a good project. The caller holds a.loading.
+func (a *App) reloadLocked(s *server.Session) {
 	same := a.unchangedLocked()
 	a.mu.Lock()
 	shown := a.projects[s]
 	a.mu.Unlock()
-	if shown.observed == "" || a.projectState() == shown.observed {
-		return true
+	if shown.observed == "" || a.look.state == shown.observed {
+		a.look.checks = 0
+		return
 	}
-	if same < projectPoll/2 || a.look.invalid == a.look.stamp && same < errorHold {
-		return false
+	if a.look.checks >= projectChecks || same < projectPoll/2 || a.look.invalid && same < errorHold {
+		return
 	}
+	a.look.checks++
 	p := a.checkLocked(s)
-	if p.State != "ready" && shown.State == "ready" && a.unchangedLocked() < errorHold {
-		a.look.invalid = a.look.stamp
-		return false
+	a.look.invalid = p.State != "ready" && shown.State == "ready"
+	if a.look.invalid && a.unchangedLocked() < errorHold {
+		return
 	}
 	if p.State == "ready" && shown.State == "ready" && bytes.Equal(p.Check, shown.Check) {
-		return true // publishing the same project again would clear the selection
+		return // publishing the same project again would clear the selection
 	}
 	a.publishProject(s, p)
-	return true
 }
 
-// unchangedLocked looks at the project file and returns for how long it has been the same.
+// unchangedLocked looks at the project file and returns for how long it has been the same. It opens the file only when
+// its stamp changed, since a preview records every file that is opened while it runs.
 func (a *App) unchangedLocked() time.Duration {
-	if now := a.projectStamp(); now != a.look.stamp {
+	st, err := os.Stat(filepath.Join(a.folder, projectFile))
+	if now := projectStamp(st, err); now != a.look.stamp {
 		a.look = projectLook{stamp: now, since: time.Now()}
+		var data []byte
+		err := a.inRoot(func(root *os.Root) error {
+			f, err := root.Open(projectFile)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = f.Close() }()
+			// The stamp is the opened file's, since the project's link may point to another file by now.
+			if st, err := f.Stat(); err == nil {
+				a.look.stamp = projectStamp(st, nil)
+			}
+			data, err = io.ReadAll(f)
+			return err
+		})
+		a.look.state = projectContent(data, err)
 	}
 	return time.Since(a.look.since)
+}
+
+// projectStamp changes with every write to the project file and when another file takes its place. On systems other than
+// Linux and macOS it stays the same if the size and modification time do.
+func projectStamp(st os.FileInfo, err error) string {
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	changed, inode := changeStamp(st)
+	return fmt.Sprintf("%d %d %d %d", st.Size(), st.ModTime().UnixNano(), changed, inode)
 }
 
 // load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
@@ -182,6 +198,11 @@ func (a *App) checkLocked(s *server.Session) Project {
 func (a *App) projectState() string {
 	var data []byte
 	err := a.inRoot(func(root *os.Root) (err error) { data, err = root.ReadFile(projectFile); return err })
+	return projectContent(data, err)
+}
+
+// projectContent is the revision of a project file with this content, or the error of reading it.
+func projectContent(data []byte, err error) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
