@@ -22,12 +22,10 @@ import (
 
 const appJobRoot = ".dalcy/ui/jobs"
 
-// A preview's record binds a plan card to the files its preview read (design section 3.4). The read set is every
-// file of the folder opened while the preview job ran, seen through inotify IN_OPEN on every directory of the folder;
-// inotify names the real file, so a file reached through a symlink is recorded under its real path. The link table is
-// every symlink of the folder with its text. The digest is SHA-256 over each read-set path with its file's SHA-256,
-// then each link with its text. Apply runs only while the recorded read set and the current link table still give
-// the recorded digest.
+// A preview's record binds a plan card to the files its preview read (design section 3.4). The read set is what dalcy
+// reports as the inputs of the preview, each under its real path. The link table is every symlink of the folder with
+// its text. The digest is SHA-256 over each read-set path with its file's SHA-256, then each link with its text. Apply
+// runs only while the recorded read set and the current link table still give the recorded digest.
 type record struct {
 	files  []string // the read set, relative to the folder, sorted
 	skip   string   // the job's output folder, relative to the folder: left out of the watches and the link table
@@ -35,25 +33,24 @@ type record struct {
 	links  map[string]string
 }
 
-// changed is every inotify event that changes a file that may be in the read set.
-const changed = unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_DELETE |
-	unix.IN_CREATE | unix.IN_CLOSE_WRITE
+// changed is every inotify event that changes a file that may be in the read set, and replaced every one that puts
+// another directory at a path or takes it away.
+const (
+	replaced = unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_DELETE | unix.IN_CREATE
+	changed  = replaced | unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_CLOSE_WRITE
+)
 
-// recorder watches every directory of the folder but the output folder for one preview job.
+// recorder watches every directory of the folder but the output folder for changes during one preview job.
 type recorder struct {
 	folder, skip string
-	ignoreRead   map[string]bool // app-owned draft output paths served while the next segment renders
-	ignorePrefix []string        // app-owned output paths that are never media inputs
-	inputs       map[string]bool // files the project names, never ignored as dalcy's or a watcher's; nil when not known
 	fd           int
 	dirs         map[int]string // watch descriptor to directory, relative to the folder
 	links        map[string]string
-	read         map[string]bool // files opened while they held what they held before the job: the inputs
 }
 
 // watch takes the link table and starts the watches before the job starts. It fails when a directory of the folder
 // cannot be watched (unreadable, or the watch limit reached), and the preview is then not made.
-func watch(folder, skip string, ignoreRead ...string) (*recorder, error) {
+func watch(folder, skip string) (*recorder, error) {
 	links, err := linkTable(folder, skip)
 	if err != nil {
 		return nil, err
@@ -62,33 +59,7 @@ func watch(folder, skip string, ignoreRead ...string) (*recorder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dalcy-ui cannot watch the folder: %w", err)
 	}
-	ignored := make(map[string]bool, len(ignoreRead))
-	for _, p := range ignoreRead {
-		if p == "" {
-			continue
-		}
-		clean := filepath.Clean(p)
-		if filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			_ = unix.Close(fd)
-			return nil, fmt.Errorf("dalcy-ui cannot ignore an unsafe previous artifact path")
-		}
-		ignored[clean] = true
-	}
-	prefixes := []string{}
-	for _, p := range ignoreRead {
-		if !strings.HasSuffix(p, string(filepath.Separator)) {
-			continue
-		}
-		clean := filepath.Clean(strings.TrimSuffix(p, string(filepath.Separator)))
-		if filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			_ = unix.Close(fd)
-			return nil, errors.New("dalcy-ui cannot ignore an unsafe previous artifact path")
-		}
-		prefixes = append(prefixes, clean+string(filepath.Separator))
-		delete(ignored, clean)
-	}
-	r := &recorder{folder: folder, skip: skip, ignoreRead: ignored, ignorePrefix: prefixes, fd: fd,
-		dirs: map[int]string{}, links: links, read: map[string]bool{}}
+	r := &recorder{folder: folder, skip: skip, fd: fd, dirs: map[int]string{}, links: links}
 	err = filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
@@ -99,7 +70,7 @@ func watch(folder, skip string, ignoreRead ...string) (*recorder, error) {
 		case rel == skip:
 			return filepath.SkipDir
 		}
-		wd, err := unix.InotifyAddWatch(fd, p, unix.IN_OPEN|changed|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
+		wd, err := unix.InotifyAddWatch(fd, p, changed|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
 		if err != nil {
 			return fmt.Errorf("dalcy-ui cannot watch %s: %w", rel, err)
 		}
@@ -116,10 +87,9 @@ func watch(folder, skip string, ignoreRead ...string) (*recorder, error) {
 // close closes the inotify descriptor. runJob, which made the recorder, is its one owner and calls it once.
 func (r *recorder) close() { _ = unix.Close(r.fd) }
 
-// drain reads every queued event and returns, by path, the events each file got. A file opened before the job made
-// it (created or moved it in) is an input, in r.read; one made first is an output. A queue overflow is an error: some
-// events were lost, so the read set is not known.
-func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) {
+// drain reads every queued event and returns, by path, the events each file and directory got. A queue overflow is an
+// error: some events were lost, so what changed is not known.
+func (r *recorder) drain(ctx context.Context) (map[string]uint32, error) {
 	got := map[string]uint32{}
 	buf := make([]byte, 64*1024)
 	for {
@@ -139,76 +109,95 @@ func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) 
 				"\x00")
 			off += unix.SizeofInotifyEvent + int(ev.Len)
 			if ev.Mask&unix.IN_Q_OVERFLOW != 0 {
-				return nil, errors.New("inotify's queue overflowed, so dalcy-ui does not know every file the preview read")
+				return nil, errors.New("inotify's queue overflowed, so dalcy-ui does not know every file that changed " +
+					"while the preview ran")
 			}
-			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" && ev.Mask&unix.IN_ISDIR == 0 {
-				p := filepath.Join(dir, name)
-				ignored := r.ignoreRead[p] || !r.inputs[p] && (watcherFile(p) || r.inputs != nil && dalcyTemp(p))
-				for _, prefix := range r.ignorePrefix {
-					ignored = ignored || strings.HasPrefix(p, prefix)
-				}
-				if ignored {
-					got[p] |= ev.Mask
-					continue
-				}
-				if ev.Mask&unix.IN_OPEN != 0 && got[p]&(unix.IN_CREATE|unix.IN_MOVED_TO) == 0 {
-					r.read[p] = true
-				}
-				got[p] |= ev.Mask
+			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" {
+				got[filepath.Join(dir, name)] |= ev.Mask
 			}
 		}
 	}
 }
 
-// finish turns the job's events into the preview's record once the job ended. It hashes the read set and reads the
-// events again, so a change to an input (rewritten, replaced by a rename, removed) before hashing ended, a changed link
-// table or an overflow throws the preview away: the error says why.
-func (r *recorder) finish(cache *hashCache) (record, error) {
-	return r.finishContext(context.Background(), cache)
+// touched reports whether the events in got changed the file or link p, or replaced a directory above it.
+func touched(got map[string]uint32, p string) bool {
+	if got[p]&changed != 0 {
+		return true
+	}
+	for dir := filepath.Dir(p); dir != "."; dir = filepath.Dir(dir) {
+		if got[dir]&replaced != 0 {
+			return true
+		}
+	}
+	return false
 }
 
-func (r *recorder) finishContext(ctx context.Context, cache *hashCache) (record, error) {
-	got, err := r.drainContext(ctx)
-	if err != nil {
+// finish makes the preview's record once the job ended. inputs are the absolute paths dalcy reported. A change since
+// watch to an input, to a link or to a directory above one throws the preview away: the error says why. So the links
+// that finish resolves are the ones the job followed, and the bytes it hashes are the ones the job read.
+func (r *recorder) finish(ctx context.Context, inputs []string, cache *hashCache) (record, error) {
+	rec := record{skip: r.skip, links: maps.Clone(r.links)}
+	var err error
+	if rec.files, err = r.resolve(inputs); err != nil {
 		return record{}, err
 	}
-	rec := record{skip: r.skip, links: maps.Clone(r.links)}
-	for p, m := range got {
-		if err := ctx.Err(); err != nil {
-			return record{}, err
-		}
-		if !r.read[p] {
-			continue // an output, or a file the job did not open
-		}
-		if fi, err := os.Lstat(filepath.Join(r.folder, p)); m&changed != 0 || err != nil || !fi.Mode().IsRegular() {
-			return record{}, fmt.Errorf("%s changed while the preview ran", p)
-		}
-		rec.files = append(rec.files, p)
-	}
-	slices.Sort(rec.files)
 	if rec.digest, err = digestContext(ctx, r.folder, rec.files, r.links, cache); err != nil {
 		return record{}, err
-	}
-	after, err := r.drainContext(ctx)
-	if err != nil {
-		return record{}, err
-	}
-	for _, p := range rec.files {
-		if err := ctx.Err(); err != nil {
-			return record{}, err
-		}
-		if after[p]&changed != 0 {
-			return record{}, fmt.Errorf("%s changed while dalcy-ui read it", p)
-		}
 	}
 	links, err := linkTableContext(ctx, r.folder, r.skip)
 	if err != nil {
 		return record{}, err
 	}
+	got, err := r.drain(ctx) // last, so it holds every change made before the reads above ended
+	if err != nil {
+		return record{}, err
+	}
+	for _, p := range rec.files {
+		if touched(got, p) {
+			return record{}, fmt.Errorf("%s changed while the preview ran", p)
+		}
+	}
 	if !maps.Equal(links, r.links) {
 		return record{}, errors.New("a link in the folder changed while the preview ran")
 	}
+	for p := range r.links {
+		if touched(got, p) { // also one that was changed back
+			return record{}, errors.New("a link in the folder changed while the preview ran")
+		}
+	}
 	return rec, nil
+}
+
+// resolve returns the real paths of inputs, relative to the folder and sorted. A file outside the folder, such as a
+// system font, is left out: the record is about the folder.
+func (r *recorder) resolve(inputs []string) ([]string, error) {
+	folder, err := filepath.EvalSymlinks(r.folder)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, p := range inputs {
+		file, err := filepath.EvalSymlinks(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			if rel, err := filepath.Rel(r.folder, p); err == nil {
+				p = rel
+			}
+			return nil, fmt.Errorf("%s changed while the preview ran", p)
+		}
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(folder, file)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if strings.HasPrefix(rel, r.skip+string(filepath.Separator)) { // not watched
+			return nil, fmt.Errorf("the preview read %s, which is in its own output folder", rel)
+		}
+		files = append(files, rel)
+	}
+	slices.Sort(files)
+	return slices.Compact(files), nil
 }
 
 // still reports whether the folder still gives the record's digest: its read set as it is now, with the current link

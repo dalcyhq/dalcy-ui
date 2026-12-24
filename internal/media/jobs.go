@@ -369,40 +369,13 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return end("failed", err.Error())
 	}
 	defer func() { _ = dir.Close() }()
-	var previousArtifact string
-	if cacheable || rangeCacheable || j.Progressive {
-		a.mu.Lock()
-		if j.viewer != nil {
-			displayed := j.viewer.pinned
-			if displayed == nil {
-				displayed = j.viewer.done
-			}
-			if displayed != nil && displayed.Kind == "draft" && displayed.Revision == j.Revision {
-				if _, retiring := j.viewer.retiring[displayed.dir]; !retiring {
-					previousArtifact = displayed.artifactPath
-				}
-			}
-		}
-		a.mu.Unlock()
-	}
 	var rec *recorder
 	if j.Plan != "" || cacheable || j.Progressive || rangeCacheable {
 		var err error
-		ignore := []string{previousArtifact, appJobRoot + string(filepath.Separator),
-			progressiveCacheRoot + string(filepath.Separator)}
-		source := projectFile
-		if j.Plan != "" {
-			source = ".dalcy/plans/" + j.Plan + "/" + projectFile
-			// The sessions' owners read the project while the preview runs. `dalcy edit apply` compares it with the
-			// plan's base.
-			ignore = append(ignore, projectFile, a.linkedProject())
-		}
-		inputs := a.projectInputs(ctx, source) // read before the watches, which would see it
-		if rec, err = watch(a.folder, j.dir, ignore...); err != nil {
+		if rec, err = watch(a.folder, j.dir); err != nil {
 			return end("discarded", err.Error())
 		}
 		defer rec.close()
-		rec.inputs = inputs
 	}
 	if a.jobProjectChanged(j) {
 		return a.changed(s, end, "after dalcy-ui checked it")
@@ -484,7 +457,11 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	var r record
 	if rec != nil {
-		if r, err = rec.finishContext(ctx, &a.hashes); err != nil {
+		inputs, ok := reportedInputs(res.Stdout)
+		if !ok {
+			return end("failed", tooOldDalcy)
+		}
+		if r, err = rec.finish(ctx, inputs, &a.hashes); err != nil {
 			if ctx.Err() != nil {
 				return stopped()
 			}
@@ -801,29 +778,20 @@ func (a *App) holds(revision string) bool {
 	return err == nil && projectRevision(b) == revision
 }
 
-// linkedProject returns the file of the folder that the project file links to, or "".
-func (a *App) linkedProject() string {
-	folder, err := filepath.EvalSymlinks(a.folder)
-	if err != nil {
-		return ""
-	}
-	file, err := filepath.EvalSymlinks(filepath.Join(folder, projectFile))
-	if err != nil {
-		return ""
-	}
-	rel, err := filepath.Rel(folder, file)
-	if err != nil || !filepath.IsLocal(rel) {
-		return ""
-	}
-	return rel
-}
-
 // changed ends a final whose project changed (when says when) as failed, and checks the project again, so the page
 // loads the new revision and Render video renders it.
 func (a *App) changed(s *server.Session, end func(string, string) ([]byte, record, bool), when string) ([]byte,
 	record, bool) {
 	a.kickProject(s)
 	return end("failed", "the project changed "+when+"; dalcy-ui is checking it again")
+}
+
+// reportedInputs returns the files that dalcy says it made a preview from. It reports false for a dalcy that does not
+// say.
+func reportedInputs(stdout []byte) ([]string, bool) {
+	var out struct{ Inputs []string }
+	err := json.Unmarshal(stdout, &out)
+	return out.Inputs, err == nil && len(out.Inputs) > 0
 }
 
 // artifact registers a file dalcy wrote, which must be under out, the folder dalcy writes to, where the job's own

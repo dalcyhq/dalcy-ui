@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -27,6 +26,10 @@ var checkName = regexp.MustCompile(`^check-[A-Z2-7]{26}\.yaml$`)
 
 // staleCopy is the age at which a copy can only be one that a crash left behind.
 const staleCopy = 24 * time.Hour
+
+// tooOldDalcy is the error for a dalcy that lacks something dalcy-ui needs from it.
+const tooOldDalcy = "the installed dalcy is too old for this dalcy-ui; run " +
+	"go install github.com/dalcyhq/dalcy/cmd/dalcy@main"
 
 var errCheckTime = errors.New("dalcy check ran out of time")
 
@@ -61,8 +64,7 @@ func (a *App) checkCopy(ctx context.Context, s *server.Session, data []byte) che
 	case err != nil:
 		answer.err = err.Error()
 	case oldDalcy(res):
-		answer.err = "the installed dalcy is too old for this dalcy-ui; run " +
-			"go install github.com/dalcyhq/dalcy/cmd/dalcy@main"
+		answer.err = tooOldDalcy
 	case res.ExitCode != 0:
 		answer.err = diagnostic(res)
 	case !answer.out.decode(res):
@@ -134,20 +136,4 @@ func sweepChecks(s *server.Session) {
 		}
 		_ = unix.Unlinkat(fd, name, 0)
 	}
-}
-
-// probeName is the form of the names dalcy gives the entries of its probe cache.
-var probeName = regexp.MustCompile(`^(seek-)?[0-9a-f]{32}(\.json)?$`)
-
-// watcherFile reports whether p, relative to the folder, is a file that checks and the project's owner open at any
-// time and that never is an input of a preview: a copy being checked, the applied-edits history, or an entry of
-// dalcy's probe cache. An entry's name is a hash of what it describes, so a changed input makes a new entry.
-func watcherFile(p string) bool {
-	if name, ok := strings.CutPrefix(p, checkRoot+"/"); ok {
-		return checkName.MatchString(name)
-	}
-	if name, ok := strings.CutPrefix(p, ".dalcy/probe/"); ok {
-		return probeName.MatchString(name)
-	}
-	return p == appliedFile
 }
