@@ -69,12 +69,11 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	}
 	args = append(args, "--json", path)
 	res, err := func() (sandbox.Result, error) {
-		select {
-		case a.queue <- struct{}{}:
-			defer func() { <-a.queue }()
-		case <-ctx.Done():
-			return sandbox.Result{}, ctx.Err()
+		leave, err := a.enter(ctx, nil)
+		if err != nil {
+			return sandbox.Result{}, err
 		}
+		defer leave()
 		if err := ctx.Err(); err != nil {
 			return sandbox.Result{}, err
 		}

@@ -30,6 +30,12 @@ job produced the picture. Open Jobs to see dalcy's recent sheets, drafts and sti
 time. Jobs run one at a time. A new draft or still supersedes the earlier viewer job. Only the newest page can
 start a job or write to the project. An older page asks the user to reload.
 
+Once a preview is ready, dalcy-ui prepares the project's other sections in the background. It renders two of them at
+once, the second at the lowest priority, while at least half of the processor time is free and 4 GiB of memory is
+available. The second render stops when other work leaves less than a quarter of the processor time or 2 GiB, when you
+ask for a preview or anything else that runs dalcy's renderer, and with Stop. Another one starts no sooner than 10
+seconds after a lack of room stopped one. A machine with fewer than four processors always renders one at a time.
+
 Render video renders the whole program (`dalcy render -o`) as a job that drafts and stills do not supersede. When it
 is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer render replaces the file only once it is
 done. The button stays disabled while any page of the session renders, and a render made before the project's

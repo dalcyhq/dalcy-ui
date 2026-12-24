@@ -297,8 +297,8 @@ func (a *App) apply(s *server.Session, c *Card) (int, string) {
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return code, note
 	}
-	a.queue <- struct{}{} // no preview writes while the digest is checked and dalcy applies
-	defer func() { <-a.queue }()
+	leave, _ := a.enter(context.Background(), nil) // no preview writes while the digest is checked and dalcy applies
+	defer leave()
 	ok := len(recs) > 0
 	for _, rec := range recs {
 		ok = ok && rec.still(a.folder, &a.hashes)

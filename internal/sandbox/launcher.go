@@ -262,7 +262,13 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 // at out with into.
 func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, into *os.File, args ...string) (Result,
 	error) {
-	return l.runInto(ctx, p, folder, out, into, "", nil, args...)
+	return l.runInto(ctx, p, folder, out, into, "", nil, false, args...)
+}
+
+// RunSpare is RunInto at the lowest processor priority, so that the command takes only what other programs leave.
+func (l *Launcher) RunSpare(ctx context.Context, p Profile, folder, out string, into *os.File, args ...string) (Result,
+	error) {
+	return l.runInto(ctx, p, folder, out, into, "", nil, true, args...)
 }
 
 // RunDetect runs a bounded detector command with only the configured model files mounted read-only. It gives the
@@ -289,7 +295,7 @@ func (l *Launcher) RunDetect(ctx context.Context, folder string, args ...string)
 	if err != nil {
 		return Result{}, err
 	}
-	return l.runInto(ctx, DalcyRead, folder, "", nil, "ui", &model,
+	return l.runInto(ctx, DalcyRead, folder, "", nil, "ui", &model, false,
 		append([]string{"detect", "--model", detectorModelPath(model.name), "--format", model.format,
 			"--classes", classArg}, filteredArgs...)...)
 }
@@ -389,7 +395,7 @@ func detectorModelPath(name string) string {
 const detectorRuntimePath = "/run/dalcy-ui-runtime"
 
 func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, into *os.File, chdir string,
-	detector *detectorModel, args ...string) (Result, error) {
+	detector *detectorModel, spare bool, args ...string) (Result, error) {
 	var root *os.File
 	if out == "." && into != nil {
 		if p != DalcyRead {
@@ -529,7 +535,11 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 		cwd = filepath.Join(folder, ".dalcy", "ui")
 	}
 	b := box{home: sandboxHome, mounts: mounts, env: env, checks: checks, info: 2 + len(files)}
-	cmd := exec.CommandContext(ctx, l.bwrap, b.args(cwd, append([]string{l.dalcy}, args...))...)
+	dalcy := []string{l.dalcy}
+	if spare {
+		dalcy = []string{"/usr/bin/sh", "-c", lowPriority, "sh", l.dalcy}
+	}
+	cmd := exec.CommandContext(ctx, l.bwrap, b.args(cwd, append(dalcy, args...))...)
 	cmd.Env = []string{}
 	cmd.ExtraFiles = files
 	var stdout, stderr bytes.Buffer
@@ -564,6 +574,11 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 	}
 	return res, nil
 }
+
+// lowPriority runs its arguments at the lowest priority, as `sh -c`. bubblewrap starts a new session, and a kernel that
+// groups processes by session compares the groups' priorities, so the script lowers the group's too where there is one.
+const lowPriority = `[ ! -w /proc/self/autogroup ] || { echo 19 >/proc/self/autogroup; } 2>/dev/null || :
+exec /usr/bin/nice -n 19 "$@"`
 
 // refusedMount is the exit status mountCheck exits with, after it printed refusedPrefix and the mount point.
 const refusedMount, refusedPrefix = 125, "dalcy-ui: refused mount "

@@ -73,12 +73,11 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 	if candidate == revision {
 		return false, "", nil
 	}
-	select {
-	case a.queue <- struct{}{}:
-		defer func() { <-a.queue }()
-	case <-ctx.Done():
-		return false, "", ctx.Err()
+	leave, err := a.enter(ctx, nil)
+	if err != nil {
+		return false, "", err
 	}
+	defer leave()
 	if !a.holds(revision) {
 		a.kickProject(s)
 		return false, "", errProjectChanged

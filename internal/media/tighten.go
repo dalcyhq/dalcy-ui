@@ -41,12 +41,11 @@ func (a *App) Tighten(ctx context.Context, s *server.Session, revision, clip, la
 	}
 	args = append(args, "--json")
 	res, err := func() (sandbox.Result, error) {
-		select {
-		case a.queue <- struct{}{}:
-			defer func() { <-a.queue }()
-		case <-ctx.Done():
-			return sandbox.Result{}, ctx.Err()
+		leave, err := a.enter(ctx, nil)
+		if err != nil {
+			return sandbox.Result{}, err
 		}
+		defer leave()
 		if err := ctx.Err(); err != nil {
 			return sandbox.Result{}, err
 		}
