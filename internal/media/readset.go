@@ -44,6 +44,7 @@ type recorder struct {
 	folder, skip string
 	ignoreRead   map[string]bool // app-owned draft output paths served while the next segment renders
 	ignorePrefix []string        // app-owned output paths that are never media inputs
+	inputs       map[string]bool // files the project names, never ignored as dalcy's or a watcher's; nil when not known
 	fd           int
 	dirs         map[int]string // watch descriptor to directory, relative to the folder
 	links        map[string]string
@@ -142,7 +143,7 @@ func (r *recorder) drainContext(ctx context.Context) (map[string]uint32, error) 
 			}
 			if dir, ok := r.dirs[int(ev.Wd)]; ok && name != "" && ev.Mask&unix.IN_ISDIR == 0 {
 				p := filepath.Join(dir, name)
-				ignored := r.ignoreRead[p] || watcherFile(p) || dalcyTemp(p)
+				ignored := r.ignoreRead[p] || !r.inputs[p] && (watcherFile(p) || r.inputs != nil && dalcyTemp(p))
 				for _, prefix := range r.ignorePrefix {
 					ignored = ignored || strings.HasPrefix(p, prefix)
 				}

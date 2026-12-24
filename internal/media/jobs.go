@@ -390,15 +390,19 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		var err error
 		ignore := []string{previousArtifact, appJobRoot + string(filepath.Separator),
 			progressiveCacheRoot + string(filepath.Separator)}
+		source := projectFile
 		if j.Plan != "" {
+			source = ".dalcy/plans/" + j.Plan + "/" + projectFile
 			// The sessions' owners read the project while the preview runs. `dalcy edit apply` compares it with the
 			// plan's base.
 			ignore = append(ignore, projectFile, a.linkedProject())
 		}
+		inputs := a.projectInputs(ctx, source) // read before the watches, which would see it
 		if rec, err = watch(a.folder, j.dir, ignore...); err != nil {
 			return end("discarded", err.Error())
 		}
 		defer rec.close()
+		rec.inputs = inputs
 	}
 	if a.jobProjectChanged(j) {
 		return a.changed(s, end, "after dalcy-ui checked it")
