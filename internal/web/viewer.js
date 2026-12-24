@@ -125,7 +125,7 @@ const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", re
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
   jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0,
   progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null, restoreRevision: "",
-  cacheCheckedRevision: "", fullPreviewRequested: false, requestRange: null,
+  cacheCheckedRevision: "", fullPreviewRequested: false, requestRange: null, watchedFrame: 0,
   savedSegments: [], manualSegments: [], transientSegments: [], selectedTransient: null,
   requestContinuation: false, timelineScrubbing: false, backgroundPreview: null,
   backgroundSeenSeq: 0, backgroundBlockedRevision: "",
@@ -175,6 +175,8 @@ function updatePreviewNavigation(c) {
       .some((range) => range.revision !== c.revision);
     vw.coverage = { revision: c.revision, frames: c.frames, fps: c.fps, ranges: [] };
     vw.resumeFrame = null;
+    // The position still holds the place watched before the edit; the preview of the edited project opens there.
+    vw.watchedFrame = projectChanged ? Number($("preview-position").value) || 0 : 0;
     if (projectChanged) {
       stopBackgroundPreview("Automatic preview stopped because the project changed.");
       vw.backgroundPreview = null;
@@ -585,8 +587,8 @@ function setJobs(list, refresh = false) {
       background.cursor = preview.to;
       background.seq = 0;
       background.pendingRange = null;
-      background.message = "Preview ready through " + T.timecode(preview.to, check()?.fps || 24) +
-        "; preparing the next section.";
+      background.message = "Preview ready for " + T.timecode(preview.from, check()?.fps || 24) + "–" +
+        T.timecode(preview.to, check()?.fps || 24) + "; preparing the next section.";
       show();
       queueMicrotask(() => requestBackgroundPreview(background));
     } else if (preview.state === "done" && preview.files?.video) {
@@ -617,7 +619,7 @@ function setJobs(list, refresh = false) {
 function startBackgroundPreview(cursor, preserveJob = vw.shown) {
   const c = check();
   if (!c || !preserveJob?.files?.video || preserveJob.state !== "done" || preserveJob.revision !== c.revision ||
-      !Number.isInteger(cursor) || cursor < 0 || cursor >= c.frames || tl.stale || tl.ended ||
+      !Number.isInteger(cursor) || cursor < 0 || cursor > c.frames || tl.stale || tl.ended ||
       !tl.online || tl.link === "failed" || vw.requestsPaused || vw.progressive?.active ||
       vw.cacheCheckedRevision !== c.revision || vw.backgroundPreview?.active ||
       vw.backgroundBlockedRevision === c.revision) return;
@@ -646,6 +648,11 @@ async function requestBackgroundPreview(background) {
     const covered = ranges.filter((range) => background.cursor >= range.from && background.cursor < range.to);
     if (covered.length) {
       background.cursor = Math.max(...covered.map((range) => range.to));
+      continue;
+    }
+    if (background.cursor >= c.frames && !background.wrapped) {
+      background.cursor = 0; // the preview may have opened past sections that are not ready
+      background.wrapped = true;
       continue;
     }
     if (background.cursor >= c.frames) {
@@ -1219,7 +1226,8 @@ function stopFullPreview() {
   });
 }
 
-// previewLive checks saved ranges before requesting the first playable section, then starts background preparation.
+// previewLive checks saved ranges before requesting the section at the watched place, the start for a project just
+// opened, then starts background preparation.
 function previewLive() {
   const c = check();
   if (!c || vw.revision === c.revision && !vw.fullPreviewRequested ||
@@ -1260,18 +1268,19 @@ function previewLive() {
       startFullPreview(c);
       return;
     }
-    const target = 0;
+    const target = Math.max(0, Math.min(vw.watchedFrame, c.frames - 1));
     const ranges = [...vw.savedSegments, ...vw.manualSegments]
       .filter((range) => range.revision === revision).sort((a, b) => a.from - b.from || b.to - a.to);
-    const ready = ranges.find((range) => target >= range.from && target < range.to);
-    if (ready) {
-      requestPreview("draft", target, false, false, false, 0, { from: ready.from, to: ready.to }, true);
-      return;
+    let range = ranges.find((range) => target >= range.from && target < range.to);
+    if (!range) {
+      const step = 4 * Math.max(c.fps, 1);
+      const from = Math.max(target - target % step, ...ranges.filter((r) => r.to <= target).map((r) => r.to));
+      const nextSaved = ranges.find((r) => r.from > target)?.from ?? c.frames;
+      range = { from, to: Math.min(from + step, c.frames, nextSaved) };
+      vw.coverageNotice = "";
     }
-    const nextSaved = ranges.find((range) => range.from > target)?.from ?? c.frames;
-    const to = Math.min(target + 4 * Math.max(c.fps, 1), c.frames, nextSaved);
-    vw.coverageNotice = "";
-    requestPreview("draft", target, false, false, false, 0, { from: target, to }, true);
+    if (target > range.from) vw.seekTarget = target;
+    requestPreview("draft", target, false, false, false, 0, { from: range.from, to: range.to }, true);
   })();
   return true;
 }
