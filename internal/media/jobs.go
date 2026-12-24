@@ -390,6 +390,10 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		var err error
 		ignore := []string{previousArtifact, appJobRoot + string(filepath.Separator),
 			progressiveCacheRoot + string(filepath.Separator)}
+		if j.Plan != "" {
+			// The page's poll reads the project while the preview runs. `dalcy edit apply` compares it with the plan's base.
+			ignore = append(ignore, projectFile)
+		}
 		if rec, err = watch(a.folder, j.dir, ignore...); err != nil {
 			return end("discarded", err.Error())
 		}
