@@ -605,6 +605,8 @@ function setJobs(list, refresh = false) {
       show();
     }
   } else if (preview?.kind === "draft" && preview.state === "done" && !preview.progressive &&
+      // A list from before the newest request still shows the preview before it, which must not replace that request.
+      preview.id === vw.send.latest() &&
       preview.cache_stored && preview.token === tl.token && preview.revision === check()?.revision &&
       !background?.active && vw.cacheCheckedRevision === preview.revision && vw.backgroundSeenSeq !== preview.id) {
     vw.backgroundSeenSeq = preview.id;
