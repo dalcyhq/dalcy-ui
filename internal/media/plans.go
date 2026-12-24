@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -207,8 +208,8 @@ func (a *App) write(file string, b []byte) error {
 func (a *App) texts(from, to string) ([]string, error) {
 	var x, y []byte
 	err := a.inRoot(func(r *os.Root) (err error) {
-		if x, err = r.ReadFile(from); err == nil {
-			y, err = r.ReadFile(to)
+		if x, _, err = readRegular(context.Background(), r, from, 0); err == nil {
+			y, _, err = readRegular(context.Background(), r, to, 0)
 		}
 		return err
 	})
@@ -313,7 +314,7 @@ func (a *App) apply(s *server.Session, c *Card) (int, string) {
 	_ = json.Unmarshal(res.Stdout, &out)
 	switch {
 	case res.ExitCode == 0 && (out.Status == "applied" || out.Status == "already_applied"):
-		a.work.Go(func() { a.load(s) })
+		a.kickProject(s)
 		return end(http.StatusNoContent, "applied", "")
 	case stale(res):
 		return end(http.StatusConflict, "stale", "the project changed; rebuild this plan")

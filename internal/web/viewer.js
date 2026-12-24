@@ -1294,7 +1294,9 @@ function showApplied() {
     tl.project.applied_ops || [], tl.project.applied_summaries || [], tl.project.applied_groups || []) : [];
   items.push(...V.transitions(c, tl.project.applied || []));
   $("applied-count").textContent = items.length ? "(" + items.length + ")" : "";
-  $("applied-empty").hidden = items.length > 0;
+  const unreadable = tl.project.applied_error;
+  $("applied-empty").textContent = unreadable || "No changes are applied yet.";
+  $("applied-empty").hidden = items.length > 0 && !unreadable;
   $("applied-list").replaceChildren(...items.map(({ title, detail }) => {
     const li = document.createElement("li");
     const disclosure = document.createElement("details"), summary = document.createElement("summary");

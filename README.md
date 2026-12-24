@@ -9,6 +9,12 @@ contact sheets from `dalcy sheet`. In a folder without a project, New edit runs 
 `edit.dalcy.yaml` with one clip per media file. New edit refuses to replace an existing file. A failed project
 check shows its diagnostic under Result and in Media.
 
+dalcy-ui looks at `edit.dalcy.yaml` five times a second and shows a project that another program saved once `dalcy
+check` passes. While the check fails, dalcy-ui runs it again at least every 30 seconds, so adding a missing media file
+clears the error without a save. `edit.dalcy.yaml` must be a regular file of at most 16 MiB, or a relative link to one
+inside the folder. When the opened folder is moved or another folder takes its place, the page reports that and shows
+no project until the folder is back at its path or you open the project again.
+
 Add clips, in Media, sends `.mp4`, `.mov` and `.m4v` files from the browser (a phone's camera roll, say)
 into the folder, one at a time, each up to 8 GiB, with its progress. A file is written as `.<name>.part` and moved to
 its name when it is whole, so a cut upload leaves no media file. dalcy-ui refuses a name that is already in the
@@ -109,7 +115,7 @@ compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. C
 face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
-current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@dd19dfbc4cc0bb09c7e9e73e2dd3f5e0a2ceab5b`.
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@eb350bc683a9b5c060b0e55fc61806ad05a9f513`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,16 +28,16 @@ type Project struct {
 	Error string            `json:"error,omitempty"`
 	Check json.RawMessage   `json:"check,omitempty"`
 	Media map[string]Source `json:"media,omitempty"`
-	// Ops are the project file's ops as written, sent only when the file read has the checked revision, so each one
-	// pairs with the Check step of its index.
+	// Ops are the project file's ops as written, of the bytes that were checked, so each one pairs with the Check step
+	// of its index.
 	Ops              []map[string]any `json:"ops,omitempty"`
 	Applied          []string         `json:"applied,omitempty"`
 	AppliedOps       []int            `json:"applied_ops,omitempty"`
 	AppliedSummaries []string         `json:"applied_summaries,omitempty"`
 	AppliedGroups    []int            `json:"applied_groups,omitempty"`
+	AppliedError     string           `json:"applied_error,omitempty"` // why the applied-edits history is unreadable
 
 	revision    string // the revision in Check
-	observed    string // checked revision, or file state before a failed check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
@@ -73,31 +74,7 @@ type Selection struct {
 	Seq int64 `json:"seq"`
 }
 
-// load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
-func (a *App) load(s *server.Session) {
-	observed := a.projectState()
-	p := Project{State: "none"}
-	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
-		p = a.check(s)
-	}
-	if p.State == "ready" {
-		p.observed = p.revision
-	} else {
-		p.observed = observed
-	}
-	a.publishProject(s, p)
-}
-
-// projectState records file changes even when dalcy cannot check the file.
-func (a *App) projectState() string {
-	var data []byte
-	err := a.inRoot(func(root *os.Root) (err error) { data, err = root.ReadFile(projectFile); return err })
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	return projectRevision(data)
-}
-
+// publishProject makes p the session's project and sends it as the "project" event. Only the session's owner calls it.
 func (a *App) publishProject(s *server.Session, p Project) {
 	var staleDirs []string
 	a.mu.Lock()
@@ -128,49 +105,37 @@ func (a *App) publishProject(s *server.Session, p Project) {
 	v := a.views[s]["viewer"]
 	markRetiring(v, staleDirs)
 	p.Rev = a.projects[s].Rev + 1
-	a.projects[s], a.sels[s] = p, nil // a new load may change the revision, so the old selection is dropped
+	if p.State != "ready" || p.revision != a.projects[s].revision {
+		a.sels[s] = nil // a selection names the revision it was made in
+	}
+	a.projects[s] = p
 	a.mu.Unlock()
-	a.removeRetired(v, staleDirs)
 	_ = s.Publish("project", p)
-}
-
-func (a *App) check(s *server.Session) Project {
-	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, "check", "--json")
-	if err != nil {
-		return Project{State: "error", Error: err.Error()}
+	if len(staleDirs) > 0 {
+		a.cleanup.Go(func() { a.removeRetired(v, staleDirs) }) // nothing shows a retiring draft
 	}
-	var out checkedProject
-	if !out.decode(res) {
-		return Project{State: "error", Error: diagnostic(res)}
-	}
-	return a.project(s, out, res.Stdout)
 }
 
-type checkedProject struct {
-	Revision string
-	Fps      float64
-	Frames   int
-	Clips    []struct{ Media string }
-}
-
-func (p *checkedProject) decode(res sandbox.Result) bool {
-	return res.ExitCode == 0 && json.Unmarshal(res.Stdout, p) == nil && p.Revision != ""
-}
-
-func (a *App) project(s *server.Session, out checkedProject, check []byte) Project {
-	p := Project{State: "ready", Check: check, Media: map[string]Source{}, revision: out.Revision, observed: out.Revision,
+// project builds the page's project from a good check of data, the project file's bytes, so the media names, the ops
+// and the revision belong together.
+func (a *App) project(s *server.Session, answer checkAnswer, data []byte, hist snapshot) Project {
+	out := answer.out
+	p := Project{State: "ready", Check: answer.stdout, Media: map[string]Source{}, revision: out.Revision,
 		fps: int(math.Round(out.Fps)), frames: out.Frames}
-	files, ops := readProject(a.folder, out.Revision)
-	p.Ops = ops
-	_ = a.inRoot(func(root *os.Root) error {
-		p.Applied, p.AppliedOps, p.AppliedSummaries, p.AppliedGroups = appliedAt(root, out.Revision)
-		return nil
-	})
+	var doc struct {
+		Media map[string]string
+		Ops   []map[string]any
+	}
+	if yaml.Unmarshal(data, &doc) != nil {
+		doc.Media, doc.Ops = nil, nil // the page shows the keys and the checked steps alone
+	}
+	p.Ops = doc.Ops
+	p.setApplied(hist)
 	for _, c := range out.Clips {
 		if c.Media == "" {
 			continue // a color or text clip
 		}
-		src := Source{File: files[c.Media]}
+		src := Source{File: doc.Media[c.Media]}
 		if src.File == "" {
 			src.Note = "no thumbnails: dalcy-ui could not read this key's file from " + projectFile
 		} else if url, err := s.Register(src.File); err != nil {
@@ -181,6 +146,21 @@ func (a *App) project(s *server.Session, out checkedProject, check []byte) Proje
 		p.Media[c.Media] = src
 	}
 	return p
+}
+
+// setApplied sets the applied edits that the history gives for the project's revision.
+func (p *Project) setApplied(hist snapshot) {
+	p.Applied, p.AppliedOps, p.AppliedSummaries, p.AppliedGroups = appliedAt(hist.data, p.revision)
+	p.AppliedError = ""
+	if hist.state == fileUnreadable {
+		p.AppliedError = hist.msg
+	}
+}
+
+func (p *Project) sameApplied(q Project) bool {
+	return p.AppliedError == q.AppliedError && slices.Equal(p.Applied, q.Applied) &&
+		slices.Equal(p.AppliedOps, q.AppliedOps) && slices.Equal(p.AppliedSummaries, q.AppliedSummaries) &&
+		slices.Equal(p.AppliedGroups, q.AppliedGroups)
 }
 
 // MosaicWindows maps a detected source-time range to each active clip occurrence in the loaded project. It keeps
@@ -283,7 +263,7 @@ func (a *App) timelineTrackKinds() ([]string, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	b, err := root.ReadFile(projectFile)
+	b, _, err := readRegular(context.Background(), root, projectFile, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +386,7 @@ func (a *App) clipSpatialReason(path string) string {
 		return "the clip's spatial effects could not be checked"
 	}
 	defer func() { _ = root.Close() }()
-	data, err := root.ReadFile(projectFile)
+	data, _, err := readRegular(context.Background(), root, projectFile, 0)
 	if err != nil {
 		return "the clip's spatial effects could not be checked"
 	}
@@ -440,29 +420,6 @@ func (a *App) clipSpatialReason(path string) string {
 	return ""
 }
 
-// readProject reads the project file for display: the media map (a file name per key), and the ops when the file's
-// bytes are the checked revision (dalcy names a revision by the SHA-256 of the file). dalcy-ui reads nothing else of
-// the project file. Any failure returns nothing, and the page shows the keys and the checked steps alone.
-func readProject(folder, revision string) (map[string]string, []map[string]any) {
-	root, err := os.OpenRoot(folder)
-	if err != nil {
-		return nil, nil
-	}
-	defer func() { _ = root.Close() }()
-	b, err := root.ReadFile(projectFile)
-	var doc struct {
-		Media map[string]string
-		Ops   []map[string]any
-	}
-	if err != nil || yaml.Unmarshal(b, &doc) != nil {
-		return nil, nil
-	}
-	if projectRevision(b) != revision {
-		return doc.Media, nil
-	}
-	return doc.Media, doc.Ops
-}
-
 // newEdit runs `dalcy init` for a folder without a project. The server refuses when the project exists, and dalcy
 // refuses again (without --force) when one appears in between, so an existing project is never replaced. Only the
 // session's newest page may ask.
@@ -486,7 +443,7 @@ func (a *App) newEdit(w http.ResponseWriter, r *http.Request, s *server.Session)
 	case res.ExitCode != 0:
 		http.Error(w, diagnostic(res), http.StatusConflict)
 	default:
-		a.load(s)
+		a.kickProject(s)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

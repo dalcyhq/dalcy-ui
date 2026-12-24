@@ -257,7 +257,9 @@ func (l *Launcher) Run(ctx context.Context, p Profile, folder string, args ...st
 // RunInto is Run with the open directory into, which the caller opened inside .dalcy, mounted at out (for DalcyRead):
 // dalcy writes the files it would write in out, a fixed folder of .dalcy such as .dalcy/preview, in into instead, so
 // each run can have a folder of its own. For out == ProjectFile, into is a project file mounted read-only,
-// so check can resolve paths relative to the live folder. mountCheck compares what is mounted at out with into.
+// so check can resolve paths relative to the live folder. For out == ".", into is the folder itself, opened by the
+// caller: it is mounted at folder in place of the directory that path leads to now. mountCheck compares what is mounted
+// at out with into.
 func (l *Launcher) RunInto(ctx context.Context, p Profile, folder, out string, into *os.File, args ...string) (Result,
 	error) {
 	return l.runInto(ctx, p, folder, out, into, "", nil, args...)
@@ -388,11 +390,19 @@ const detectorRuntimePath = "/run/dalcy-ui-runtime"
 
 func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, into *os.File, chdir string,
 	detector *detectorModel, args ...string) (Result, error) {
-	root, err := openDir(folder)
-	if err != nil {
-		return Result{}, err
+	var root *os.File
+	if out == "." && into != nil {
+		if p != DalcyRead {
+			return Result{}, errors.New("sandbox: an opened folder requires the read profile")
+		}
+		root, into = into, nil
+	} else {
+		var err error
+		if root, err = openDir(folder); err != nil {
+			return Result{}, err
+		}
+		defer func() { _ = root.Close() }()
 	}
-	defer func() { _ = root.Close() }()
 	files := []*os.File{root}
 	points := []string{folder}
 	var owned []*os.File

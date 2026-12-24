@@ -63,13 +63,15 @@ type App struct {
 	sheetLookups *sync.WaitGroup // cache lookups admitted by the sheet that owns queue
 	work         projectWork     // every goroutine that runs dalcy
 	cleanup      sync.WaitGroup
+	times        projectTimes
 	hashes       hashCache // the SHA-256 of the files previews read
 	// uploading is held while a file is added to the folder: one upload at a time.
 	uploading sync.Mutex
 
 	mu            sync.Mutex
 	lists         map[*server.Session]*Listing
-	projects      map[*server.Session]Project
+	owners        map[*server.Session]*projectOwner // the running ones
+	projects      map[*server.Session]Project       // written only by the session's owner
 	sels          map[*server.Session]*Selection
 	jobs          map[*server.Session][]*Job
 	views         map[*server.Session]map[string]*view
@@ -85,7 +87,8 @@ type App struct {
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
 func New(folder string, run Runner, web fs.FS) *App {
-	return &App{folder: folder, run: run, web: web, queue: make(chan struct{}, 1), lists: map[*server.Session]*Listing{},
+	return &App{folder: folder, run: run, web: web, queue: make(chan struct{}, 1), times: defaultProjectTimes,
+		lists: map[*server.Session]*Listing{}, owners: map[*server.Session]*projectOwner{},
 		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
 		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{},
 		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}, plans: map[*server.Session][]*Card{},
@@ -101,7 +104,8 @@ func (a *App) StartSession(s *server.Session) {
 	a.lists[s] = l
 	a.mu.Unlock()
 	a.work.Go(func() { a.open(s, l) })
-	a.work.Go(func() { a.load(s) })
+	a.ownProject(s)
+	a.cleanup.Go(func() { sweepChecks(s) })
 }
 
 type projectWork struct {
@@ -255,14 +259,6 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		b, _ := json.Marshal(listing)
 		_, _ = w.Write(b)
 	case "GET /api/media", "GET /api/project", "GET /api/jobs", "GET /api/plans":
-		if r.URL.Path == "/api/project" {
-			a.mu.Lock()
-			observed := a.projects[s].observed
-			a.mu.Unlock()
-			if observed != "" && a.projectState() != observed {
-				a.load(s)
-			}
-		}
 		a.mu.Lock()
 		state := map[string]any{"/api/media": a.lists[s], "/api/project": a.projects[s], "/api/jobs": a.jobsLocked(s),
 			"/api/plans": a.cardsLocked(s)}
