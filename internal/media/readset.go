@@ -65,6 +65,8 @@ func watch(folder, skip string) (*recorder, error) {
 	err = filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
+		case vanished(rel, err):
+			return nil
 		case err != nil:
 			return fmt.Errorf("dalcy-ui cannot watch %s: %w", rel, err)
 		case !d.IsDir():
@@ -76,6 +78,9 @@ func watch(folder, skip string) (*recorder, error) {
 			return filepath.SkipDir
 		}
 		wd, err := unix.InotifyAddWatch(fd, p, changed|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
+		if vanished(rel, err) {
+			return filepath.SkipDir
+		}
 		if err != nil {
 			return fmt.Errorf("dalcy-ui cannot watch %s: %w", rel, err)
 		}
@@ -246,6 +251,8 @@ func linkTableContext(ctx context.Context, folder, skip string) (map[string]stri
 		}
 		rel, _ := filepath.Rel(folder, p) // p is under folder
 		switch {
+		case vanished(rel, err):
+			return nil
 		case err != nil:
 			return fmt.Errorf("dalcy-ui cannot read %s: %w", rel, err)
 		case d.IsDir() && rel == skip:
@@ -254,11 +261,19 @@ func linkTableContext(ctx context.Context, folder, skip string) (map[string]stri
 			return nil
 		}
 		text, err := os.Readlink(p)
+		if vanished(rel, err) {
+			return nil
+		}
 		links[rel] = text
 		return err
 	})
 	return links, err
 }
+
+// vanished reports whether err says that rel, below the folder, was removed while the folder was walked. dalcy-ui
+// removes its own job folders at any time, so a walk skips what is gone. A removed link then differs from the recorded
+// link table, and a removed input fails to hash.
+func vanished(rel string, err error) bool { return rel != "." && errors.Is(err, fs.ErrNotExist) }
 
 // digest hashes the read set and the link table. Each file is opened through the folder's os.Root.
 func digestContext(ctx context.Context, folder string, files []string, links map[string]string, cache *hashCache) (string, error) {
