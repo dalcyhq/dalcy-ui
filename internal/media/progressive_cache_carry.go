@@ -1,0 +1,102 @@
+package media
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
+)
+
+// progressiveCacheKeysWait bounds the dalcy run that lists the keys of the saved segments.
+const progressiveCacheKeysWait = 15 * time.Second
+
+// carryProgressiveCache moves the saved segments of an earlier revision to the project as it is now, and drops those the
+// edit changed. dalcy's key of a draft covers the FFmpeg version, the arguments and the filter graph, so a segment is
+// what a render would write now if its key is the same and no file it read has changed apart from the project file. It
+// returns nil when it cannot tell, or when no segment is left.
+func (a *App) carryProgressiveCache(ctx context.Context, m progressiveCacheManifest,
+	settings progressiveCacheSettings) *progressiveCacheManifest {
+	if m.Settings.Version != settings.Version || m.Settings.Runner != settings.Runner || m.Inputs == "" {
+		return nil
+	}
+	old := m.Readset.record()
+	links, err := linkTableContext(ctx, a.folder, old.skip)
+	if err != nil {
+		return nil
+	}
+	old.links = links
+	if inputs, err := a.progressiveCacheInputs(ctx, old); err != nil || inputs != m.Inputs {
+		return nil
+	}
+	saved := slices.DeleteFunc(slices.Clone(m.Segments), func(s progressiveCacheSegment) bool {
+		return s.Key == "" || s.To > settings.Frames
+	})
+	if len(saved) == 0 {
+		return nil
+	}
+	keys, err := a.draftKeys(ctx, saved)
+	if err != nil {
+		return nil
+	}
+	m.Segments = slices.DeleteFunc(saved, func(s progressiveCacheSegment) bool { return keys[[2]int{s.From, s.To}] != s.Key })
+	if len(m.Segments) == 0 {
+		return nil
+	}
+	if old.digest, err = digestContext(ctx, a.folder, old.files, links, &a.hashes); err != nil {
+		return nil
+	}
+	m.Settings, m.Readset = settings, cachedReadset(old)
+	// The project was read by dalcy and hashed here, so both saw the settings' revision only if it is still there.
+	if !a.holds(settings.Revision) || !old.stillContext(ctx, a.folder, &a.hashes) {
+		return nil
+	}
+	if err := a.writeProgressiveCacheManifest(ctx, m); err != nil {
+		return nil
+	}
+	if err := a.removeProgressiveCacheOrphans(ctx, m); err != nil {
+		return nil
+	}
+	return &m
+}
+
+// progressiveCacheInputs is the digest of a read set without the project file.
+func (a *App) progressiveCacheInputs(ctx context.Context, r record) (string, error) {
+	files := slices.DeleteFunc(slices.Clone(r.files), func(p string) bool { return p == projectFile })
+	return digestContext(ctx, a.folder, files, r.links, &a.hashes)
+}
+
+// draftKeys asks dalcy for the key that a draft render of each segment would have now.
+func (a *App) draftKeys(ctx context.Context, segments []progressiveCacheSegment) (map[[2]int]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, progressiveCacheKeysWait)
+	defer cancel()
+	ranges := make([]string, len(segments))
+	for i, s := range segments {
+		ranges[i] = fmt.Sprintf("%df-%df", s.From, s.To)
+	}
+	res, err := a.run.Run(ctx, sandbox.DalcyRead, a.folder, "graph", "--draft-ranges", strings.Join(ranges, ","), "--json")
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("dalcy graph failed: %s", diagnostic(res))
+	}
+	var out struct {
+		Drafts []struct {
+			From int    `json:"from"`
+			To   int    `json:"to"`
+			Key  string `json:"key"`
+		} `json:"drafts"`
+	}
+	if err := json.Unmarshal(res.Stdout, &out); err != nil {
+		return nil, fmt.Errorf("dalcy graph printed an unexpected result: %w", err)
+	}
+	keys := make(map[[2]int]string, len(out.Drafts))
+	for _, d := range out.Drafts {
+		keys[[2]int{d.From, d.To}] = d.Key
+	}
+	return keys, nil
+}

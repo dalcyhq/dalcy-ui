@@ -70,11 +70,13 @@ type progressiveCacheSegment struct {
 	File   string `json:"file"`
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
+	Key    string `json:"key,omitempty"` // dalcy's key of the render, see carryProgressiveCache
 }
 
 type progressiveCacheManifest struct {
 	Settings progressiveCacheSettings  `json:"settings"`
 	Readset  draftCacheReadset         `json:"readset"`
+	Inputs   string                    `json:"inputs,omitempty"` // the digest of the read set without the project file
 	Segments []progressiveCacheSegment `json:"segments"`
 }
 
@@ -208,6 +210,15 @@ func (a *App) progressiveCacheManifestFor(ctx context.Context, j *Job,
 		return nil, progressiveCacheLookupManifestBad, nil
 	}
 	if manifest.Settings != settings {
+		if !a.holds(settings.Revision) {
+			return nil, progressiveCacheLookupRevision, nil // a request for an older project leaves the saved segments
+		}
+		if carried := a.carryProgressiveCache(ctx, *manifest, settings); carried != nil {
+			return carried, progressiveCacheLookupHit, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, progressiveCacheLookupReadsetCanceled, err
+		}
 		if err := a.clearProgressiveCache(ctx, manifest); err != nil {
 			return nil, progressiveCacheLookupManifestError,
 				fmt.Errorf("saved preview segments could not be reset: %w", err)
@@ -481,7 +492,7 @@ func (a *App) lookupProgressiveSegment(ctx context.Context, j *Job, settings pro
 }
 
 func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progressiveCacheSettings,
-	readset record, source string) error {
+	readset record, source, key string) error {
 	unlock, err := lockProgressiveCache(ctx, a.folder)
 	if err != nil {
 		return err
@@ -544,7 +555,7 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 	}
 	name := progressiveSegmentName(mode, j.From, j.To, sha)
 	manifest.Segments = append(manifest.Segments, progressiveCacheSegment{From: j.From, To: j.To, Mode: mode,
-		File: name, SHA256: sha, Size: size})
+		File: name, SHA256: sha, Size: size, Key: key})
 	slices.SortFunc(manifest.Segments, func(a, b progressiveCacheSegment) int {
 		if a.From != b.From {
 			return a.From - b.From
@@ -555,6 +566,9 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 		return strings.Compare(a.Mode, b.Mode)
 	})
 	manifest.Readset = cachedReadset(combined)
+	if manifest.Inputs, err = a.progressiveCacheInputs(ctx, combined); err != nil {
+		return errors.New("project inputs could not be checked before saving the segment")
+	}
 	if !validProgressiveCacheManifest(*manifest) {
 		return errors.New("saved Full preview manifest exceeded its safe limits")
 	}

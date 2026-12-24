@@ -516,6 +516,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		series.readset = &combined
 		a.mu.Unlock()
 	}
+	renderKey, _ := out["key"].(string)
 	var size int64
 	for key, role := range roles[j.Kind] {
 		file, _ := out[key].(string)
@@ -527,7 +528,8 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			}
 			if settings, ok := a.progressiveCacheConfig(j); ok {
 				physicalFile := filepath.Join(a.folder, j.dir, outRel)
-				if err := a.saveProgressiveSegment(ctx, j, settings, progressiveReadset, physicalFile); err != nil {
+				if err := a.saveProgressiveSegment(ctx, j, settings, progressiveReadset, physicalFile,
+					renderKey); err != nil {
 					if errors.Is(err, errProgressiveCacheSafety) {
 						return end("failed", err.Error())
 					}
@@ -555,7 +557,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 				return end("failed", "dalcy wrote a preview outside "+dst+"/")
 			}
 			physicalFile := filepath.Join(a.folder, j.dir, outRel)
-			err := a.saveProgressiveSegment(ctx, j, rangeSettings, r, physicalFile)
+			err := a.saveProgressiveSegment(ctx, j, rangeSettings, r, physicalFile, renderKey)
 			if err != nil {
 				if errors.Is(err, errProgressiveCacheSafety) {
 					return end("failed", err.Error())
