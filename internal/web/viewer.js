@@ -694,7 +694,7 @@ function awaitBackgroundPreview(background, frame) {
   background.promoteFrame = frame;
   if (!background.aheadRange) return;
   background.aheadRange = null;
-  void post("/api/view", { token: tl.token, alone: true }).catch(() => {}); // it is ready a little later without this
+  void post("/api/view", { alone: true }).catch(() => {}); // it is ready a little later without this
 }
 
 function stopBackgroundPreview(message = "Automatic preview stopped.", cancelServer = true, block = false) {
