@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
@@ -58,7 +59,8 @@ type App struct {
 	folder       string
 	run          Runner
 	web          fs.FS
-	queue        chan struct{} // holds the one job that runs (or applies a plan) at a time
+	queue        chan struct{} // holds the one job that runs (or applies a plan) at a time; enter takes it
+	machine      *machine
 	sheetMu      sync.Mutex
 	sheetLookups *sync.WaitGroup // cache lookups admitted by the sheet that owns queue
 	work         projectWork     // every goroutine that runs dalcy
@@ -83,12 +85,15 @@ type App struct {
 	planN         int64                      // the folder's last card number
 	jobDirs       map[*server.Session]string // each session's folder of job folders, which goes when the session ends
 	jobN          int64                      // the last job folder's number
+	ahead         *aheadRender               // the render beside the queue, until it ends or a background job takes it
+	aheadStopped  time.Time                  // when lack of room last stopped one
+	entering      int                        // how many wait in enter
 }
 
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
 func New(folder string, run Runner, web fs.FS) *App {
 	return &App{folder: folder, run: run, web: web, queue: make(chan struct{}, 1), times: defaultProjectTimes,
-		lists: map[*server.Session]*Listing{}, owners: map[*server.Session]*projectOwner{},
+		machine: newMachine(), lists: map[*server.Session]*Listing{}, owners: map[*server.Session]*projectOwner{},
 		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
 		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{},
 		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}, plans: map[*server.Session][]*Card{},

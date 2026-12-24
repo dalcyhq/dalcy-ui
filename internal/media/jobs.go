@@ -25,7 +25,8 @@ import (
 
 // Job is one dalcy command that writes a sheet, draft, still, scope or final render, as the progress strip shows it. dalcy writes them
 // under fixed names in .dalcy/preview/ or a plan's preview folder; each job has a folder of its own mounted there, so
-// no job writes over another's files. A plan's preview records what it read, so the folder runs jobs one at a time.
+// no job writes over another's files. A plan's preview records what it read, so the folder runs jobs one at a time,
+// but for an aheadRender.
 type Job struct {
 	Token int64  `json:"token"`          // the page token of the request; 0 for a sheet
 	ID    int64  `json:"id"`             // the page's request seq; 0 for a sheet
@@ -57,6 +58,7 @@ type Job struct {
 	dir            string // the job's own folder, which its owner removes: the job itself unless it is done
 	artifactPath   string // a draft's registered output path relative to the project folder
 	viewer         *view
+	ahead          *exactPreviewRange // the section to render beside a background job, until that render starts
 }
 
 type exactPreviewRange struct {
@@ -331,12 +333,12 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	} else if j.ReuseSavedRange {
 		a.setJob(s, j, func() { j.CacheLookupReason = progressiveCacheLookupIneligible })
 	}
-	select {
-	case a.queue <- struct{}{}:
-		defer func() { <-a.queue }()
-	case <-ctx.Done():
+	leave, err := a.enter(ctx, j)
+	if err != nil {
 		return stopped()
 	}
+	defer leave()
+	a.joinAhead(ctx, s, j)
 	if ctx.Err() != nil {
 		return stopped()
 	}
@@ -439,6 +441,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 	}
 	a.setJob(s, j, func() { j.State, j.started = "running", time.Now() })
+	a.startAhead(ctx, s, j)
 	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, dst, dir, args...)
 	switch {
 	case ctx.Err() != nil:
@@ -843,8 +846,8 @@ func (a *App) jobDir(s *server.Session) string {
 		a.cleanup.Add(1)
 		context.AfterFunc(s.Context(), func() {
 			defer a.cleanup.Done()
-			a.queue <- struct{}{}
-			defer func() { <-a.queue }()
+			leave, _ := a.enter(context.Background(), nil)
+			defer leave()
 			// Cache hits can materialize a job directory without the command queue.
 			unlock, _ := lockDraftCache(context.Background(), a.folder)
 			defer unlock()
@@ -885,10 +888,12 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		Displayed     *displayedDraft    `json:"displayed,omitempty"`
 		Range         *exactPreviewRange `json:"range,omitempty"`
 		ReuseSaved    bool               `json:"reuse_saved,omitempty"`
+		Ahead         *exactPreviewRange `json:"ahead,omitempty"` // the section a background request is followed by
+		Alone         bool               // the user waits for the running section: nothing renders beside it
 		Cancel        bool
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
-		(!req.Cancel && (roles[req.Kind] == nil || req.Kind == "sheet")) || req.Cancel && req.Progressive ||
+		(!req.Cancel && !req.Alone && (roles[req.Kind] == nil || req.Kind == "sheet")) || req.Cancel && req.Progressive ||
 		req.SegmentFrames < 0 || req.SegmentFrames > 0 && !req.Progressive ||
 		req.Continuation && (req.Kind != "draft" || req.Progressive || req.Cancel || req.SeriesStart) ||
 		req.SeriesStart && (req.Kind != "draft" || !req.Progressive || req.Cancel) {
@@ -900,9 +905,15 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	if !a.current(w, s, req.Token) {
 		return
 	}
+	if req.Alone {
+		a.renderAloneLocked(s)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if req.Cancel {
 		v, newer := a.take(s, "viewer", req.Token, req.Seq)
 		if newer {
+			a.renderAloneLocked(s)
 			v.series = nil
 			if v.cur != nil && (v.cur.State == "waiting" || v.cur.State == "running") {
 				v.stopRequested = true
@@ -941,6 +952,11 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	if req.Background && (req.Kind != "draft" || req.Progressive || req.Continuation || req.Cancel ||
 		req.Range == nil || !req.ReuseSaved || req.Displayed == nil || req.Displayed.Revision != req.Revision) {
 		http.Error(w, "background previews must reuse a checked draft range", http.StatusBadRequest)
+		return
+	}
+	if req.Ahead != nil && (!req.Background || req.Ahead.From < 0 || req.Ahead.To <= req.Ahead.From ||
+		req.Ahead.To > p.frames || req.Ahead.To-req.Ahead.From > 5*fps) {
+		http.Error(w, "only a background preview names the section after it, of at most five seconds", 400)
 		return
 	}
 	viewKind := cmp.Or(map[string]string{"scope": "scope", "final": "final"}[req.Kind], "viewer")
@@ -997,6 +1013,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 	}
 	a.startViewLocked(s, v, req.Kind, req.Revision, req.Frame, req.Token, req.Seq, false, req.Progressive,
 		req.Continuation, req.Range, req.ReuseSaved, req.Background)
+	v.cur.ahead = req.Ahead
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1057,7 +1074,7 @@ func (a *App) startViewLocked(s *server.Session, v *view, kind, revision string,
 		}
 		if exactRange != nil {
 			j.From, j.To = exactRange.From, exactRange.To
-			args = []string{"render", "--draft", "--range", fmt.Sprintf("%df-%df", j.From, j.To), "--json"}
+			args = draftRangeArgs(j.From, j.To)
 		}
 	}
 	if kind == "final" { // the whole program, saved as <folder>-<date>.mp4

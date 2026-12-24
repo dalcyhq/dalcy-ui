@@ -120,6 +120,21 @@ V.transitions = (c, edits) => (c?.clips || []).flatMap((clip) => {
     detail: clip.transition_frames + " frames at " + T.timecode(clip.start_frame, c.fps) }];
 });
 
+// nextSection is the next section to prepare from the frame cursor on: the first frames that no range covers, at most
+// four seconds. It starts over at frame 0 once, since the preview may have opened past sections that are not ready, and
+// returns null when every frame is covered.
+V.nextSection = (ranges, cursor, wrapped, frames, fps) => {
+  for (;;) {
+    const covering = ranges.filter((range) => cursor >= range.from && cursor < range.to);
+    if (covering.length) cursor = Math.max(...covering.map((range) => range.to));
+    else if (cursor < frames) break;
+    else if (wrapped) return null;
+    else [cursor, wrapped] = [0, true];
+  }
+  const nextReady = Math.min(frames, ...ranges.filter((range) => range.from > cursor).map((range) => range.from));
+  return { from: cursor, to: Math.min(cursor + 4 * Math.max(fps, 1), nextReady), wrapped };
+};
+
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
@@ -618,14 +633,14 @@ function setJobs(list, refresh = false) {
   showFinal();
 }
 
-function startBackgroundPreview(cursor, preserveJob = vw.shown) {
+function startBackgroundPreview(cursor, preserveJob = vw.shown, promoteFrame = null) {
   const c = check();
   if (!c || !preserveJob?.files?.video || preserveJob.state !== "done" || preserveJob.revision !== c.revision ||
       !Number.isInteger(cursor) || cursor < 0 || cursor > c.frames || tl.stale || tl.ended ||
       !tl.online || tl.link === "failed" || vw.requestsPaused || vw.progressive?.active ||
       vw.cacheCheckedRevision !== c.revision || vw.backgroundPreview?.active ||
       vw.backgroundBlockedRevision === c.revision) return;
-  vw.backgroundPreview = { active: true, revision: c.revision, cursor, seq: 0, displayedJob: preserveJob,
+  vw.backgroundPreview = { active: true, revision: c.revision, cursor, seq: 0, displayedJob: preserveJob, promoteFrame,
     message: "Automatically preparing the next playable section." };
   if (preserveJob?.revision === c.revision && preserveJob.state === "done" && preserveJob.files?.video) {
     vw.previous = preserveJob;
@@ -636,7 +651,7 @@ function startBackgroundPreview(cursor, preserveJob = vw.shown) {
 }
 
 async function requestBackgroundPreview(background) {
-  while (vw.backgroundPreview === background && background.active) {
+  if (vw.backgroundPreview === background && background.active) {
     const c = check();
     if (!c || c.revision !== background.revision || tl.stale || tl.ended || vw.requestsPaused ||
         vw.progressive?.active || !tl.online || tl.link === "failed") {
@@ -646,18 +661,9 @@ async function requestBackgroundPreview(background) {
       return;
     }
     const ranges = [...vw.savedSegments, ...vw.manualSegments]
-      .filter((range) => range.revision === background.revision).sort((a, b) => a.from - b.from || b.to - a.to);
-    const covered = ranges.filter((range) => background.cursor >= range.from && background.cursor < range.to);
-    if (covered.length) {
-      background.cursor = Math.max(...covered.map((range) => range.to));
-      continue;
-    }
-    if (background.cursor >= c.frames && !background.wrapped) {
-      background.cursor = 0; // the preview may have opened past sections that are not ready
-      background.wrapped = true;
-      continue;
-    }
-    if (background.cursor >= c.frames) {
+      .filter((range) => range.revision === background.revision);
+    const section = V.nextSection(ranges, background.cursor, background.wrapped, c.frames, c.fps);
+    if (!section) {
       background.active = false;
       background.finished = true;
       background.finishedSeq = vw.send.latest();
@@ -665,23 +671,30 @@ async function requestBackgroundPreview(background) {
       show();
       return;
     }
-    const nextSaved = ranges.find((range) => range.from > background.cursor)?.from ?? c.frames;
-    const to = Math.min(background.cursor + 4 * Math.max(c.fps, 1), c.frames, nextSaved);
-    if (to <= background.cursor) {
-      background.active = false;
-      background.message = "Automatic preview stopped because the next section has an invalid range.";
-      show();
-      return;
-    }
+    background.cursor = section.from;
+    background.wrapped = section.wrapped;
+    const to = section.to;
     background.message = "Rendering " + T.timecode(background.cursor, c.fps) + "–" + T.timecode(to, c.fps) +
       " in the background. Completed sections stay available.";
     background.pendingRange = { from: background.cursor, to };
+    // dalcy-ui renders this one too while the machine has room, unless the user waits for the section before it.
+    background.aheadRange = Number.isInteger(background.promoteFrame) ? null :
+      V.nextSection([...ranges, background.pendingRange], to, section.wrapped, c.frames, c.fps);
     requestPreview("draft", background.cursor, false, false, false, 0,
       { from: background.cursor, to }, true, true);
     background.seq = vw.send.latest();
     show();
     return;
   }
+}
+
+// awaitBackgroundPreview opens the background section that is rendering at frame once it is ready. The user now waits
+// for it, so dalcy-ui stops the render beside it.
+function awaitBackgroundPreview(background, frame) {
+  background.promoteFrame = frame;
+  if (!background.aheadRange) return;
+  background.aheadRange = null;
+  void post("/api/view", { token: tl.token, alone: true }).catch(() => {}); // it is ready a little later without this
 }
 
 function stopBackgroundPreview(message = "Automatic preview stopped.", cancelServer = true, block = false) {
@@ -854,7 +867,7 @@ function continuePlaybackAtBoundary() {
   const background = vw.backgroundPreview;
   if (background?.active && background.pendingRange && frame >= background.pendingRange.from &&
       frame < background.pendingRange.to) {
-    background.promoteFrame = frame;
+    awaitBackgroundPreview(background, frame);
     background.message = `Preparing playback at ${T.timecode(frame, c.fps)}.`;
     vw.seekTarget = frame;
     show();
@@ -862,9 +875,8 @@ function continuePlaybackAtBoundary() {
   }
   stopBackgroundPreview("Automatic preview moved to the playback position.", false);
   vw.coverageNotice = `Preparing the next section at ${T.timecode(frame, c.fps)}. Playback will resume when it is ready.`;
-  startBackgroundPreview(frame, vw.shown);
+  startBackgroundPreview(frame, vw.shown, frame);
   if (vw.backgroundPreview?.active) {
-    vw.backgroundPreview.promoteFrame = frame;
     vw.seekTarget = frame;
     show();
   } else {
@@ -1096,6 +1108,8 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
     const displayed = vw.backgroundPreview?.displayedJob;
     if (displayed) request.displayed = { token: displayed.token, id: displayed.id, revision: displayed.revision };
     request.background = true;
+    const ahead = vw.backgroundPreview?.aheadRange;
+    if (ahead) request.ahead = { from: ahead.from, to: ahead.to };
   }
   if (exactRange) request.range = { from: exactRange.from, to: exactRange.to };
   if (reuseSavedRange) request.reuse_saved = true;
@@ -1114,7 +1128,7 @@ function nextPreview() {
   const background = vw.backgroundPreview, pending = vw.preview;
   const runningRange = background?.pendingRange;
   if (background?.active && runningRange && frame >= runningRange.from && frame < runningRange.to) {
-    background.promoteFrame = frame;
+    awaitBackgroundPreview(background, frame);
     background.message = "Rendering the next section for playback at " + T.timecode(frame, c.fps) + ".";
     vw.seekTarget = frame;
     show();
