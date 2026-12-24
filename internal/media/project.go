@@ -39,6 +39,7 @@ type Project struct {
 
 	revision    string // the revision in Check
 	observed    string // checked revision, or file state before a failed check
+	stamp       string // the project file when the check began
 	fps, frames int    // the program's rate, rounded, and its length after the ops
 }
 
@@ -111,7 +112,10 @@ func (a *App) watchProject(s *server.Session) {
 		}
 		if now := a.projectStamp(); now != seen {
 			a.loading.Lock()
-			if a.reloadLocked(s) {
+			a.mu.Lock()
+			checked := a.projects[s].stamp
+			a.mu.Unlock()
+			if now == checked || a.reloadLocked(s) {
 				seen = now
 			}
 			a.loading.Unlock()
@@ -161,7 +165,7 @@ func (a *App) load(s *server.Session) {
 func (a *App) checkLocked(s *server.Session) Project {
 	a.work.active.Add(1)
 	defer a.work.active.Add(-1)
-	observed := a.projectState()
+	observed, stamp := a.projectState(), a.projectStamp()
 	p := Project{State: "none"}
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
 		p = a.check(s)
@@ -171,6 +175,7 @@ func (a *App) checkLocked(s *server.Session) Project {
 	} else {
 		p.observed = observed
 	}
+	p.stamp = stamp
 	return p
 }
 
