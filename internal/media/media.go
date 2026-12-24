@@ -63,7 +63,9 @@ type App struct {
 	sheetLookups *sync.WaitGroup // cache lookups admitted by the sheet that owns queue
 	work         projectWork     // every goroutine that runs dalcy
 	cleanup      sync.WaitGroup
-	hashes       hashCache // the SHA-256 of the files previews read
+	loading      sync.Mutex  // held while the project is checked, so that one change is checked once
+	look         projectLook // guarded by loading
+	hashes       hashCache   // the SHA-256 of the files previews read
 	// uploading is held while a file is added to the folder: one upload at a time.
 	uploading sync.Mutex
 
@@ -102,6 +104,7 @@ func (a *App) StartSession(s *server.Session) {
 	a.mu.Unlock()
 	a.work.Go(func() { a.open(s, l) })
 	a.work.Go(func() { a.load(s) })
+	a.cleanup.Go(func() { a.watchProject(s) })
 }
 
 type projectWork struct {
@@ -256,11 +259,10 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		_, _ = w.Write(b)
 	case "GET /api/media", "GET /api/project", "GET /api/jobs", "GET /api/plans":
 		if r.URL.Path == "/api/project" {
-			a.mu.Lock()
-			observed := a.projects[s].observed
-			a.mu.Unlock()
-			if observed != "" && a.projectState() != observed {
-				a.load(s)
+			// A check that runs already sends its result as an event, so the answer does not wait for it.
+			if a.loading.TryLock() {
+				a.reloadLocked(s)
+				a.loading.Unlock()
 			}
 		}
 		a.mu.Lock()

@@ -3,12 +3,14 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -73,8 +75,92 @@ type Selection struct {
 	Seq int64 `json:"seq"`
 }
 
+const (
+	projectPoll = 100 * time.Millisecond // how often watchProject looks at the project file
+	errorHold   = time.Second            // how long the file must stay the same before its error replaces a good project
+)
+
+// projectLook is the project file as it was last seen, and since when it has been so.
+type projectLook struct {
+	stamp   string
+	since   time.Time
+	invalid string // the stamp of a file that has an error which is not shown yet
+}
+
+// projectStamp changes with every write to the project file and when another file takes its place. On systems other than
+// Linux and macOS it stays the same if the size and modification time do.
+func (a *App) projectStamp() string {
+	st, err := os.Stat(filepath.Join(a.folder, projectFile))
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	changed, inode := changeStamp(st)
+	return fmt.Sprintf("%d %d %d %d", st.Size(), st.ModTime().UnixNano(), changed, inode)
+}
+
+// watchProject loads the project again when another program changed its file, until the session ends.
+func (a *App) watchProject(s *server.Session) {
+	tick := time.NewTicker(projectPoll)
+	defer tick.Stop()
+	seen := ""
+	for {
+		select {
+		case <-s.Context().Done():
+			return
+		case <-tick.C:
+		}
+		if now := a.projectStamp(); now != seen {
+			a.loading.Lock()
+			if a.reloadLocked(s) {
+				seen = now
+			}
+			a.loading.Unlock()
+		}
+	}
+}
+
+// reloadLocked loads the project again if its file is not the one last checked. The caller holds a.loading. It returns
+// false when the file must be looked at again, since a program may still be writing it: it changed since the last look,
+// or it has an error, which would replace a good project, and has not been the same for errorHold.
+func (a *App) reloadLocked(s *server.Session) bool {
+	same := a.unchangedLocked()
+	a.mu.Lock()
+	shown := a.projects[s]
+	a.mu.Unlock()
+	if shown.observed == "" || a.projectState() == shown.observed {
+		return true
+	}
+	if same < projectPoll/2 || a.look.invalid == a.look.stamp && same < errorHold {
+		return false
+	}
+	p := a.checkLocked(s)
+	if p.State != "ready" && shown.State == "ready" && a.unchangedLocked() < errorHold {
+		a.look.invalid = a.look.stamp
+		return false
+	}
+	a.publishProject(s, p)
+	return true
+}
+
+// unchangedLocked looks at the project file and returns for how long it has been the same.
+func (a *App) unchangedLocked() time.Duration {
+	if now := a.projectStamp(); now != a.look.stamp {
+		a.look = projectLook{stamp: now, since: time.Now()}
+	}
+	return time.Since(a.look.since)
+}
+
 // load runs `dalcy check --json` when the folder holds a project and sends the result as the "project" event.
 func (a *App) load(s *server.Session) {
+	a.loading.Lock()
+	defer a.loading.Unlock()
+	a.publishProject(s, a.checkLocked(s))
+}
+
+// checkLocked checks the project file. The caller holds a.loading.
+func (a *App) checkLocked(s *server.Session) Project {
+	a.work.active.Add(1)
+	defer a.work.active.Add(-1)
 	observed := a.projectState()
 	p := Project{State: "none"}
 	if _, err := os.Lstat(filepath.Join(a.folder, projectFile)); err == nil {
@@ -85,7 +171,7 @@ func (a *App) load(s *server.Session) {
 	} else {
 		p.observed = observed
 	}
-	a.publishProject(s, p)
+	return p
 }
 
 // projectState records file changes even when dalcy cannot check the file.
