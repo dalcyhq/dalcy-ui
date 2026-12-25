@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -57,13 +58,32 @@ type pendingStep struct {
 	Done    int    `json:"done"`
 }
 
-// settleHistory finishes an undo or redo that stopped halfway, or takes it back. The step happened if its staged file
-// is gone, renamed over the project: later saves of the project do not change that answer. The caller holds a.writes.
-func settleHistory(root *os.Root) error {
+// loadHistory reads the history file. One that exists but cannot be read is an error, since it may hold a step to finish.
+func loadHistory(root *os.Root) (changeHistory, error) {
 	var h changeHistory
 	b, _, err := readRegular(context.Background(), root, historyFile, 0)
-	if err != nil || json.Unmarshal(b, &h) != nil || h.Pending == nil {
-		return nil // no history, or one that readHistory starts again
+	if errors.Is(err, os.ErrNotExist) {
+		return h, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &h)
+	}
+	if err == nil && (h.Done < 0 || h.Done > len(h.Steps)) {
+		err = errors.New("it names a step it does not hold")
+	}
+	if err != nil {
+		return h, fmt.Errorf("the undo history could not be read; move %s away to go on without it: %w", historyFile, err)
+	}
+	return h, nil
+}
+
+// settleHistory finishes an undo or redo that stopped halfway, or takes it back. The step happened if its staged file
+// is gone, renamed over the project: later saves of the project do not change that answer. The caller holds a.writes,
+// or no session has started.
+func settleHistory(root *os.Root) error {
+	h, err := loadHistory(root)
+	if err != nil || h.Pending == nil {
+		return err
 	}
 	p := h.Pending
 	h.Pending = nil
@@ -84,13 +104,11 @@ func settleHistory(root *os.Root) error {
 }
 
 // readHistory reads the history as the project at revision live has it. The history is written before the project file,
-// so a change that stopped between the two is a step on the wrong side, or one that never happened. An unreadable
-// history is an empty one.
-func readHistory(root *os.Root, live string) changeHistory {
-	var h changeHistory
-	b, _, err := readRegular(context.Background(), root, historyFile, 0)
-	if err != nil || json.Unmarshal(b, &h) != nil || h.Done < 0 || h.Done > len(h.Steps) {
-		return changeHistory{}
+// so a change that stopped between the two is a step on the wrong side, or one that never happened.
+func readHistory(root *os.Root, live string) (changeHistory, error) {
+	h, err := loadHistory(root)
+	if err != nil {
+		return h, err
 	}
 	if h.Done > 0 && h.Steps[h.Done-1].Before.Revision == live {
 		h.Done--
@@ -100,12 +118,15 @@ func readHistory(root *os.Root, live string) changeHistory {
 	} else if h.Done < len(h.Steps) && h.Steps[h.Done].After.Revision == live {
 		h.Done++
 	}
-	return h
+	return h, nil
 }
 
-// writeHistory saves the newest steps that fit.
+// writeHistory saves the newest steps that fit, beside the pending one.
 func writeHistory(root *os.Root, h changeHistory) error {
 	size := 0
+	if h.Pending != nil {
+		size = len(h.Pending.Applied)
+	}
 	for i := len(h.Steps) - 1; i >= 0; i-- {
 		for _, s := range []projectState{h.Steps[i].Before, h.Steps[i].After} {
 			size += len(s.Project) + len(s.Applied)
@@ -119,6 +140,9 @@ func writeHistory(root *os.Root, h changeHistory) error {
 		}
 	}
 	b, err := json.Marshal(h)
+	if err == nil && len(b) > maxProjectBytes {
+		err = errors.New("the undo history is too large to be read again")
+	}
 	if err != nil {
 		return err
 	}
@@ -155,7 +179,10 @@ func recordChange(root *os.Root, live []byte, next string) (back func(), err err
 		applied = nil
 	}
 	before := projectState{Revision: projectRevision(live), Project: live, Applied: applied}
-	h := readHistory(root, before.Revision)
+	h, err := readHistory(root, before.Revision)
+	if err != nil {
+		return nil, err
+	}
 	old := changeHistory{Steps: slices.Clone(h.Steps), Done: h.Done}
 	h.Steps = append(h.Steps[:h.Done], historyStep{Before: before, After: projectState{Revision: next}})
 	h.Done++
@@ -191,7 +218,9 @@ func (a *App) stepHistory(s *server.Session, req editRequest) error {
 		if projectRevision(live) != req.Revision {
 			return errProjectChanged
 		}
-		h = readHistory(root, req.Revision)
+		if h, err = readHistory(root, req.Revision); err != nil {
+			return err
+		}
 		old = changeHistory{Steps: slices.Clone(h.Steps), Done: h.Done}
 		if req.Action == "redo" {
 			if h.Done == len(h.Steps) {
