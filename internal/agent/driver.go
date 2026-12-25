@@ -108,7 +108,7 @@ type run struct {
 	corrections     int
 	planCreated     bool
 	noPlanNoticed   bool
-	cutNoted        bool // the user was told that a cut blocks the mosaic
+	lateNoted       bool // the user was told that a mosaic after a cut blocks the new one
 	detected        bool // a detection ran in this turn
 	codex           *codexRun
 }
@@ -225,7 +225,7 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
-	r.planCreated, r.noPlanNoticed, r.cutNoted, r.detected = false, false, false, false
+	r.planCreated, r.noPlanNoticed, r.lateNoted, r.detected = false, false, false, false
 	if target := mosaicTargetForText(text); target != "" {
 		c.mosaicTarget = target
 	}
@@ -364,6 +364,10 @@ func (c *conv) prompt(edit bool) string {
 			"Each window lists the layers of the project. If one has same_clip true, the clip already has a mosaic there: set " +
 			"replace to true and use its id for the new layer, so that the clip does not get a second one. If it covers a different " +
 			"subject, such as another person, leave replace out and put its id in another_subject. " +
+			"If the windows list cuts, the project has a range.cut. dalcy-ui then puts the mosaic before the first cut, so the plan, " +
+			"timeline_windows and the clips of get_selection count the frames before all cuts. The user sees the finished video: take " +
+			"a program time from the user back through the cuts, from the last to the first, by adding to−from when the frame is at " +
+			"or after from. In your answer give times of the finished video. Plan no other layer together with the mosaic. " +
 			"Do not omit a supported window silently. Do not require one selected clip to fill the frame. After detection, " +
 			"call propose_plan; a valid mosaic plan creates a review card directly. Report failed source-time ranges " +
 			"separately as uncovered. Do not edit the project file directly. Only the user's Apply changes the project. If you cannot build " +
@@ -649,17 +653,18 @@ func (c *conv) markMatteRequested(r *run, detection mosaicDetection) {
 	}
 }
 
-// noteCut tells the user, once in a turn, that a cut keeps the asked mosaic from being placed, and what to do.
-func (c *conv) noteCut(r *run, windows []server.MosaicWindow) {
+// noteLateMosaic tells the user, once in a turn, that a mosaic after a cut keeps the asked one from being placed, and what
+// to do.
+func (c *conv) noteLateMosaic(r *run, windows []server.MosaicWindow) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	blocked := slices.ContainsFunc(windows, func(w server.MosaicWindow) bool { return w.Reason == server.CutBeforeMosaic })
-	if !blocked || r == nil || c.run != r || c.mosaicTarget == "" || r.cutNoted {
+	i := slices.IndexFunc(windows, func(w server.MosaicWindow) bool { return w.LateMosaic != "" })
+	if i < 0 || r == nil || c.run != r || c.mosaicTarget == "" || r.lateNoted {
 		return
 	}
-	r.cutNoted = true
-	c.notice("This project already has a cut, and dalcy-ui cannot place or change a mosaic after a cut. Undo the cut, change the " +
-		"mosaic, then cut again.")
+	r.lateNoted = true
+	c.notice(fmt.Sprintf("The mosaic %q was placed after a cut, so dalcy-ui cannot place or change a mosaic in this project. "+
+		"Delete it under Applied changes, then ask again.", windows[i].LateMosaic))
 	c.publish()
 }
 
@@ -761,9 +766,10 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 	}
 	var known []server.AppliedLayer // every window lists all layers of the project
 	fps := 0
+	var cuts [][2]int
 	for _, l := range layers {
 		if l.mosaic {
-			known, fps = l.window.Layers, l.window.FPS
+			known, fps, cuts = l.window.Layers, l.window.FPS, l.window.Cuts
 		}
 	}
 	for _, l := range layers {
@@ -773,15 +779,16 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		}
 		for _, old := range present {
 			if l.mosaic && old.UnclearClip {
-				if replaced[old.ID] && old.ID != l.id {
-					continue // another layer of the plan names it
+				where := shownSpan(old.FromFrame, old.ToFrame, fps, cuts)
+				if where == "" || replaced[old.ID] && old.ID != l.id {
+					continue // a cut removes it, or another layer of the plan names it
 				}
 				change := fmt.Sprintf("the new mosaic %q goes on top of it", l.id)
 				if replaced[old.ID] {
 					change = "the new mosaic takes its place"
 				}
 				warnings = append(warnings, fmt.Sprintf("The mosaic %q lies only in %s, where a transition shows %s and another clip. "+
-					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, server.FrameSpan(old.FromFrame, old.ToFrame, fps), l.window.Clip, change))
+					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, where, l.window.Clip, change))
 				continue
 			}
 			if p.Replace && old.ID == l.id && (old.Mosaic || l.mosaic) && (!l.mosaic || !old.SameClip) {
@@ -807,9 +814,8 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		}
 		// Only the replacement counts: another mosaic on these frames can cover another subject.
 		for _, lost := range [][2]int{{old.FromFrame, min(old.ToFrame, layers[i].from)}, {max(old.FromFrame, layers[i].to), old.ToFrame}} {
-			if lost[0] < lost[1] {
-				warnings = append(warnings, fmt.Sprintf("The replaced mosaic %q also covered %s; the new one does not.", old.ID,
-					server.FrameSpan(lost[0], lost[1], fps)))
+			if where := shownSpan(lost[0], lost[1], fps, cuts); where != "" {
+				warnings = append(warnings, fmt.Sprintf("The replaced mosaic %q also covered %s; the new one does not.", old.ID, where))
 			}
 		}
 	}
@@ -883,6 +889,9 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			windows[key] = window
 		}
 	}
+	cut := slices.ContainsFunc(detections, func(d mosaicDetection) bool {
+		return slices.ContainsFunc(d.Windows, func(w server.MosaicWindow) bool { return len(w.Cuts) > 0 })
+	})
 	var mosaicOps []mosaicLayer
 	for _, raw := range ops {
 		var op struct {
@@ -910,6 +919,9 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			}
 			mosaic, ok := effect["mosaic"]
 			if !ok {
+				if cut {
+					return false, nil, "The project has a cut, and the layers of a mosaic plan go before it. Plan any other layer on its own."
+				}
 				continue
 			}
 			value, plain := plainMosaic(raw, mosaic, len(op.Effects)*len(effect))
@@ -1030,7 +1042,7 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			return false, nil, gap.refusal()
 		}
 		warnings = append(warnings, fmt.Sprintf("Without a mosaic: %s from %s in %s. %s", gap.clip, gap.source,
-			server.FrameSpan(gap.from, gap.to, gap.fps), gap.omitted))
+			shownSpan(gap.from, gap.to, gap.fps, gap.cuts), gap.omitted))
 	}
 	warnings = append(warnings, emptyWarnings(detections, mosaicOps)...)
 	return true, append(warnings, sharedWarnings(detections, mosaicOps)...), ""
@@ -1068,13 +1080,15 @@ type mosaicGap struct {
 	clip, source string
 	from, to     int
 	fps          int
+	cuts         [][2]int
 	why          string // why no matte can cover it, if none can
 	omitted      string // the reason the plan gives for leaving it out
 }
 
 func (g mosaicGap) names(o mosaicOmission) bool {
 	return o.MatteFile == "" && o.Clip == g.clip && filepath.ToSlash(filepath.Clean(o.Source)) == g.source &&
-		o.FromFrame == g.from && o.ToFrame == g.to && strings.TrimSpace(o.Reason) != ""
+		server.AfterCuts(o.FromFrame, g.cuts) == server.AfterCuts(g.from, g.cuts) &&
+		server.AfterCuts(o.ToFrame, g.cuts) == server.AfterCuts(g.to, g.cuts) && strings.TrimSpace(o.Reason) != ""
 }
 
 func (g mosaicGap) refusal() string {
@@ -1087,8 +1101,18 @@ func (g mosaicGap) refusal() string {
 		server.FrameSpan(g.from, g.to, g.fps), advice, g.from, g.to)
 }
 
+// shownSpan is server.FrameSpan in the finished program, for a range that counts the frames before the cuts. It is "" when the cuts
+// remove the whole range.
+func shownSpan(from, to, fps int, cuts [][2]int) string {
+	from, to = server.AfterCuts(from, cuts), server.AfterCuts(to, cuts)
+	if from >= to {
+		return ""
+	}
+	return server.FrameSpan(from, to, fps)
+}
+
 // mosaicGaps gives the visible frames of each detected clip that no layer covers. The parts that no matte can cover are
-// gaps of their own, with the reason.
+// gaps of their own, with the reason. Frames that a cut removes are in no gap, or in the middle of one.
 func mosaicGaps(detections []mosaicDetection, layers []mosaicLayer) []mosaicGap {
 	var gaps []mosaicGap
 	seen := make(map[string]bool)
@@ -1118,6 +1142,9 @@ func mosaicGaps(detections []mosaicDetection, layers []mosaicLayer) []mosaicGap 
 			}
 			open := false
 			for frame := window.ClipFrom; frame < window.ClipTo; frame++ {
+				if server.AfterCuts(frame, window.Cuts) == server.AfterCuts(frame+1, window.Cuts) {
+					continue
+				}
 				if covered(frame) {
 					open = false
 					continue
@@ -1129,7 +1156,7 @@ func mosaicGaps(detections []mosaicDetection, layers []mosaicLayer) []mosaicGap 
 				}
 				open = true
 				gaps = append(gaps, mosaicGap{clip: window.Clip, source: detection.Source, from: frame, to: frame + 1,
-					fps: window.FPS, why: reason})
+					fps: window.FPS, cuts: window.Cuts, why: reason})
 			}
 		}
 	}
@@ -1147,9 +1174,14 @@ func emptyWarnings(detections []mosaicDetection, layers []mosaicLayer) []string 
 			if !planned || len(window.Empty) == 0 {
 				continue
 			}
-			spans := make([]string, len(window.Empty))
-			for i, r := range window.Empty {
-				spans[i] = server.FrameSpan(r.FromFrame, r.ToFrame, window.FPS)
+			var spans []string
+			for _, r := range window.Empty {
+				if where := shownSpan(r.FromFrame, r.ToFrame, window.FPS, window.Cuts); where != "" {
+					spans = append(spans, where)
+				}
+			}
+			if len(spans) == 0 {
+				continue
 			}
 			warnings = append(warnings, fmt.Sprintf("The detector found nothing to cover, so nothing is pixelated, in %s: %s. "+
 				"Look at these times before you apply the plan.", window.Clip, strings.Join(spans, ", ")))
@@ -1167,9 +1199,9 @@ func sharedWarnings(detections []mosaicDetection, layers []mosaicLayer) []string
 				covered := slices.ContainsFunc(layers, func(l mosaicLayer) bool {
 					return l.clip == r.Clip && l.from <= r.FromFrame && r.ToFrame <= l.to
 				})
-				warning := fmt.Sprintf("In %s the transition also shows %s, which has no mosaic there.",
-					server.FrameSpan(r.FromFrame, r.ToFrame, window.FPS), r.Clip)
-				if !covered && !slices.Contains(warnings, warning) {
+				where := shownSpan(r.FromFrame, r.ToFrame, window.FPS, window.Cuts)
+				warning := fmt.Sprintf("In %s the transition also shows %s, which has no mosaic there.", where, r.Clip)
+				if !covered && where != "" && !slices.Contains(warnings, warning) {
 					warnings = append(warnings, warning)
 				}
 			}

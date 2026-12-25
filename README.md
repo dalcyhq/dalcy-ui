@@ -20,7 +20,7 @@ folder: `.mp4`, `.mov`, `.m4v`, `.mkv`, `.webm`, `.avi`, `.mxf`, `.m4a`, `.wav`,
 and `.jpeg`. A new project needs at least one video. The files go one at a time, each up to 8 GiB, and the page shows
 the progress of each. A file is written as `.<name>.part` and moved to its name when it is whole, so a cut upload leaves
 no media file. dalcy-ui refuses a name that is already in the folder, a name with a path or a leading dot, and a second
-upload while one runs. It then lists, probes and sheets the new file. New edit waits until every picked file is in.
+upload while one runs. It then lists, probes and sheets the new file. A new project starts when the first video is in.
 
 Result shows the preview as one video that grows while dalcy renders the whole project in sections of up to four
 seconds. It starts by itself when a project loads, and after a change to the project it starts again at the frame you
@@ -130,7 +130,9 @@ so the chat names the frames that stay without a mosaic. Dalcy reads a frame eve
 often when the range is longer than about 290 seconds.
 
 A new mosaic over a clip that already has one takes the place of the old one, so that an edit does not add a second
-mosaic by accident. Two people in one clip can each have their own mosaic; the agent then names the mosaic that stays.
+mosaic by accident. In a project with a cut, a new mosaic goes before the first cut, so that the cut takes the same
+frames from the mosaic as from the picture. Two people in one clip can each have their own mosaic; the agent then names
+the mosaic that stays.
 
 In the turn that runs a detection the agent changes the project only through a review plan. In later turns it can edit the
 project directly again, but it can only remove a mosaic, not change one, and it cannot change the frame rate while there is
@@ -158,7 +160,7 @@ compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. C
 face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
-current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@ba33e80c5c6645536eef76f20508a936b82a7eb5`.
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@06faa929dcd951a73dd9d0d699b4122a610db465`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on

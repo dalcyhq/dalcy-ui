@@ -197,20 +197,21 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 	}
 	timeline.ops = p.Ops
 	file = filepath.ToSlash(filepath.Clean(file))
-	if slices.ContainsFunc(p.Ops, func(op map[string]any) bool { return op["op"] == "range.cut" }) {
-		return []server.MosaicWindow{{Clip: file, Source: file, Reason: server.CutBeforeMosaic}}
+	layers, cuts := timeline.layers()
+	if i := slices.IndexFunc(layers, func(l layerStep) bool { return l.mosaic && l.late }); i >= 0 {
+		return []server.MosaicWindow{{Clip: file, Source: file, LateMosaic: layers[i].ID, Reason: fmt.Sprintf("the mosaic %q was "+
+			"placed after a cut, so its frames cannot be compared with the clips", layers[i].ID)}}
 	}
 	if hasSpatialLayer(p.Ops) {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "a layer changes only a part of the picture; this matte cannot be aligned safely"}}
 	}
 	var windows []server.MosaicWindow
-	layers, _ := timeline.layers()
 	for _, clip := range timeline.Clips {
 		if clip.Media == "" || clip.Kind != "media" || filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
 			continue
 		}
 		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: timeline.FPS, Width: timeline.Width,
-			ClipFrom: clip.Start, ClipTo: clip.End}
+			ClipFrom: clip.Start, ClipTo: clip.End, Cuts: cuts}
 		sourceFile := p.Media[clip.Media].File
 		sourceAspect, probeErr := a.videoDisplayAspect(s.Context(), sourceFile)
 		if probeErr != "" {
@@ -250,6 +251,10 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		if window.Reason == "" {
 			shareFrames(&window, timeline.overlaps(clip), clip)
 		}
+		gone := func(r server.MosaicRange) bool {
+			return server.AfterCuts(r.FromFrame, cuts) == server.AfterCuts(r.ToFrame, cuts)
+		}
+		window.Shared, window.Bare = slices.DeleteFunc(window.Shared, gone), slices.DeleteFunc(window.Bare, gone)
 		if window.Reason == "" {
 			window.Layers = appliedLayers(window, layers, timeline.Clips, clip)
 		}

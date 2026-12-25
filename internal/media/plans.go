@@ -127,9 +127,9 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 }
 
 // makePlan writes the card's ops to .dalcy/ui/ops/<key>.json, runs `dalcy edit plan` on them, and then previews the
-// plan. With replace, a layer.add with the ID of a layer in the project takes its place. It returns dalcy's plan JSON, or
-// why there is no plan.
-func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replace bool) ([]byte, error) {
+// plan. With replace, a layer.add with the ID of a layer in the project takes its place. With
+// beforeCuts the new layers go before the project's first cut. It returns dalcy's plan JSON, or why there is no plan.
+func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replace, beforeCuts bool) ([]byte, error) {
 	fail := func(state, note string) ([]byte, error) {
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return nil, errors.New(note)
@@ -142,6 +142,9 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replac
 	args := []string{"edit", "plan", "--base", c.Base, "--ops", file, "--json"}
 	if replace {
 		args = append(args, "--replace")
+	}
+	if beforeCuts {
+		args = append(args, "--before-cuts")
 	}
 	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, args...)
 	if err != nil {
@@ -187,10 +190,23 @@ func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result) ([]byte
 		c.fps = candidate.Output.FPS
 		if c.atOp {
 			var steps []struct {
-				From int `json:"from_frame"`
+				Index int `json:"index"`
+				From  int `json:"from_frame"`
+			}
+			var live struct {
+				Steps []checkedStep `json:"steps"`
 			}
 			if json.Unmarshal(c.Steps, &steps) == nil && len(steps) > 0 {
-				c.Frame = max(0, min(steps[0].From, c.Frames-1))
+				// The step counts the frames at its place in the list; the project's later cuts move them.
+				var later [][2]int
+				if p := a.projects[s]; p.revision == c.Base && json.Unmarshal(p.Check, &live) == nil {
+					for i, step := range live.Steps {
+						if step.Op == "range.cut" && i >= steps[0].Index {
+							later = append(later, [2]int{step.From, step.To})
+						}
+					}
+				}
+				c.Frame = max(0, min(server.AfterCuts(steps[0].From, later), c.Frames-1))
 			}
 		}
 	})
@@ -355,7 +371,7 @@ func stale(res sandbox.Result) bool {
 }
 
 // ProposePlan runs the agent's propose_plan and returns dalcy's plan JSON or the reason there is none.
-func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage, replace bool) ([]byte, error) {
+func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage, replace, beforeCuts bool) ([]byte, error) {
 	a.mu.Lock()
 	frame := -1
 	if sel := a.sels[s]; sel != nil && sel.Program != nil {
@@ -367,7 +383,7 @@ func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMess
 		return nil, errors.New(msg)
 	}
 	a.setCards(s, func() {})
-	return a.makePlan(s, c, ops, replace)
+	return a.makePlan(s, c, ops, replace, beforeCuts)
 }
 
 // planPost takes the page's requests for cards: a new plan of a user action, a preview, Apply and Discard. Each kind
@@ -423,7 +439,7 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		if c, code, msg = a.newCard(s, "user", req.Name, req.Revision, req.Ops, req.Frame, true); c != nil {
 			code = http.StatusNoContent
 			a.setCards(s, func() {})
-			a.work.Go(func() { _, _ = a.makePlan(s, c, req.Ops, false) })
+			a.work.Go(func() { _, _ = a.makePlan(s, c, req.Ops, false, false) })
 		}
 	case c == nil:
 		code, msg = http.StatusNotFound, "this session made no such plan"
