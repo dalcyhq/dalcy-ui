@@ -62,6 +62,113 @@ function tag(name, cls, text) {
   return e;
 }
 
+// The agent's Markdown is shown as elements that hold its text as text nodes; none of it is ever read as HTML. It
+// covers bold, inline code, code blocks, lists and simple tables. Anything else, such as a mark whose end has not
+// arrived yet, stays as the agent wrote it.
+const MD_INLINE = /(?<!`)(`+)(?!`)([^]*?[^`])\1(?!`)|\*\*(?!\s)([^]*?\S)\*\*/;
+const MD_FENCE = /^\s*(`{3,}|~{3,})([^`]*)$/;
+const MD_ITEM = /^(\s*)(?:[-*+]|(\d{1,9})[.)])\s+(\S.*)$/;
+const MD_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+function mdInline(parent, text) {
+  for (let m; (m = MD_INLINE.exec(text)); text = text.slice(m.index + m[0].length)) {
+    if (m.index) parent.append(text.slice(0, m.index));
+    if (m[1]) parent.append(tag("code", "", m[2].replace(/^ (.*\S.*) $/, "$1")));
+    else parent.append(mdInline(tag("strong"), m[3]));
+  }
+  if (text) parent.append(text);
+  return parent;
+}
+
+function mdCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/)
+    .map((c) => c.trim().replaceAll("\\|", "|"));
+}
+
+function mdTableAt(lines, i) {
+  return lines[i].includes("|") && MD_RULE.test(lines[i + 1] ?? "") &&
+    mdCells(lines[i]).length === mdCells(lines[i + 1]).length;
+}
+
+function mdTable(rows) {
+  const align = mdCells(rows[1]).map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : ""));
+  const row = (line, name) => {
+    const tr = tag("tr"), cells = mdCells(line);
+    tr.append(...align.map((side, i) => {
+      const cell = mdInline(tag(name), cells[i] ?? "");
+      if (side) cell.style.textAlign = side;
+      return cell;
+    }));
+    return tr;
+  };
+  const box = tag("div", "table"), table = tag("table"), head = tag("thead"), body = tag("tbody");
+  head.append(row(rows[0], "th"));
+  body.append(...rows.slice(2).map((line) => row(line, "td")));
+  table.append(head, body);
+  box.append(table);
+  return box;
+}
+
+// mdList builds the lists of items, one inside another by their indent, and returns the outermost ones.
+function mdList(items) {
+  const top = [], open = []; // open: the lists the next item can join, the innermost last
+  for (const { indent, number, text } of items) {
+    while (open.length > 1 && indent < open.at(-1).indent && indent <= open.at(-2).indent + 1) open.pop();
+    const kind = number === undefined ? "ul" : "ol", last = open.at(-1), inner = last && indent > last.indent + 1;
+    if (!last || inner || last.kind !== kind) {
+      const list = tag(kind), parent = inner ? last : open.at(-2);
+      if (kind === "ol") list.start = Number(number);
+      if (last && !inner) open.pop();
+      if (parent) parent.item.append(list);
+      else top.push(list);
+      open.push({ list, kind, indent });
+    }
+    open.at(-1).item = mdInline(tag("li"), text.join("\n"));
+    open.at(-1).list.append(open.at(-1).item);
+  }
+  return top;
+}
+
+function markdown(text) {
+  const lines = text.split(/\r?\n/), out = [];
+  const item = (line) => {
+    const m = MD_ITEM.exec(line ?? "");
+    return m && { indent: m[1].length, number: m[2], text: [m[3]] };
+  };
+  for (let i = 0; i < lines.length;) {
+    const fence = MD_FENCE.exec(lines[i]), first = item(lines[i]), start = i;
+    if (!lines[i].trim()) {
+      i++;
+    } else if (fence) {
+      const end = lines.findIndex((l, n) => n > i && l.trim().startsWith(fence[1]) && !l.trim().replaceAll(fence[1][0], ""));
+      const pre = tag("pre");
+      pre.append(tag("code", "", lines.slice(i + 1, end < 0 ? undefined : end).join("\n")));
+      out.push(pre);
+      i = end < 0 ? lines.length : end + 1;
+    } else if (mdTableAt(lines, i)) {
+      for (i += 2; lines[i]?.includes("|");) i++;
+      out.push(mdTable(lines.slice(start, i)));
+    } else if (first) {
+      const items = [first];
+      for (i++; i < lines.length; i++) {
+        const next = item(lines[i]);
+        if (next) items.push(next);
+        else if (MD_FENCE.test(lines[i])) break;
+        else if (/^\s+\S/.test(lines[i])) items.at(-1).text.push(lines[i].trim());
+        else if (lines[i].trim() || !item(lines[i + 1])) break;
+      }
+      out.push(...mdList(items));
+    } else {
+      // As in Markdown, a numbered line continues a paragraph unless its number is 1.
+      const ends = (n) => !lines[n].trim() || MD_FENCE.test(lines[n]) || mdTableAt(lines, n) ||
+        (item(lines[n]) && (item(lines[n]).number ?? "1") === "1");
+      for (i++; i < lines.length && !ends(i);) i++;
+      out.push(mdInline(tag("p"), lines.slice(start, i).join("\n")));
+    }
+  }
+  return out;
+}
+
 function toolStep(text) {
   const name = text.split(/\s/)[0];
   if (/^dalcy check/.test(text)) return "Checking the project…";
@@ -130,7 +237,7 @@ function showChat(st) {
   $("drawer-log").replaceChildren(...st.messages.filter((m) => m.role !== "tool" && (m !== stoppedNotice || st.lost)).map((m) => {
     const li = tag("li", "msg " + m.role + (m.partial ? " partial" : ""));
     if (m.chips) li.append(tag("span", "turn-chips", m.chips.join(" · ")));
-    li.append(m.text);
+    li.append(...(m.role === "assistant" ? markdown(m.text) : [m.text]));
     return li;
   }));
   dw.cards = [];
