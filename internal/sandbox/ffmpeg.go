@@ -16,7 +16,7 @@ import (
 type libraries struct {
 	mounts  []string // the bubblewrap arguments that mount them
 	files   []string // their paths, in order
-	missing []string // the names that no file was found for
+	missing []string // the names or paths that no file was found for
 }
 
 // linkedLibraries asks ldd which libraries the programs load, in the environment of the sandbox, so without
@@ -35,29 +35,34 @@ func linkedLibraries(programs ...string) libraries {
 		cmd.Env = []string{"LC_ALL=C"}
 		out, _ := cmd.Output()
 		for _, line := range strings.Split(string(out), "\n") {
-			name, path, found := strings.Cut(strings.TrimSpace(line), " => ")
-			if !found {
-				path = name // the loader itself
+			if i := strings.LastIndex(line, " (0x"); i >= 0 {
+				line = line[:i]
 			}
-			if path == "not found" {
+			// A name before "=>" is a path when the program names a file: its own loader, which ldd replaces with the
+			// system's, or a library linked by its path. The program asks for that path.
+			name, file, _ := strings.Cut(strings.TrimSpace(line), " => ")
+			if file == "not found" {
 				l.missing = append(l.missing, name)
 				continue
 			}
-			if i := strings.LastIndex(path, " (0x"); i >= 0 {
-				path = path[:i]
-			}
-			// The path can hold "..", as in bin/../lib/libz.so.1. The sandbox has no symlink on the way to it, so there
-			// the clean path is the same file, once each directory before a ".." exists.
-			clean := filepath.Clean(path)
-			if !filepath.IsAbs(path) || inSystem(clean) {
-				continue
-			}
-			for i := range path {
-				if strings.HasPrefix(path[i:], "/../") {
-					dirs = append(dirs, filepath.Clean(path[:i]))
+			for _, path := range []string{name, file} {
+				// The path can hold "..", as in bin/../lib/libz.so.1. The sandbox has no symlink on the way to it, so
+				// there the clean path is the same file, once each directory before a ".." exists.
+				clean := filepath.Clean(path)
+				if !filepath.IsAbs(path) || inSystem(clean) {
+					continue
 				}
+				if !fileExists(path) {
+					l.missing = append(l.missing, path) // ldd does not look for the program's own loader
+					continue
+				}
+				for i := range path {
+					if strings.HasPrefix(path[i:], "/../") {
+						dirs = append(dirs, filepath.Clean(path[:i]))
+					}
+				}
+				seen[clean] = path
 			}
-			seen[clean] = path
 		}
 	}
 	slices.Sort(l.missing)
