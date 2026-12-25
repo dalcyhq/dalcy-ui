@@ -59,6 +59,16 @@ type mosaicTimelineClip struct {
 	Speed string `json:"speed"`
 }
 
+// rate is the clip's constant speed, or false for a speed that varies.
+func (clip mosaicTimelineClip) rate() (server.Speed, bool) {
+	if clip.Speed == "" {
+		return server.Speed{P: 1, Q: 1}, true
+	}
+	var s server.Speed
+	n, err := fmt.Sscanf(clip.Speed, "%d/%d", &s.P, &s.Q)
+	return s, err == nil && n == 2 && s.P > 0 && s.Q > 0
+}
+
 // Source is one media key's file. File is empty when the project's media map could not be read; the page then shows
 // the key. URL is empty when the file cannot be served, and Note says why.
 type Source struct {
@@ -170,8 +180,8 @@ func (p *Project) sameApplied(q Project) bool {
 		slices.Equal(p.AppliedGroups, q.AppliedGroups)
 }
 
-// MosaicWindows maps a detected source-time range to each active clip occurrence in the loaded project. It keeps
-// retimed clips unsupported until their matte playback can be proven frame-aligned.
+// MosaicWindows maps a detected source-time range to each active clip occurrence in the loaded project. A clip with a
+// constant speed needs a matte with that speed; one whose speed varies is unsupported.
 func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to float64) []server.MosaicWindow {
 	a.mu.Lock()
 	p := a.projects[s]
@@ -229,21 +239,33 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			windows = append(windows, window)
 			continue
 		}
-		clipFrom, clipTo := float64(clip.In)/float64(timeline.FPS), float64(clip.Out)/float64(timeline.FPS)
+		speed, _ := clip.rate() // movedReason refused a varying one
 		requestedFromFrame := math.Round(from * float64(timeline.FPS))
 		if math.Abs(from*float64(timeline.FPS)-requestedFromFrame) > 1e-6 || float64(clip.In) > requestedFromFrame {
 			window.Reason = "the clip starts after the matte's first frame, so the mask would be shifted in time"
 			windows = append(windows, window)
 			continue
 		}
-		mappedFrom, mappedTo := math.Max(from, clipFrom), math.Min(to, clipTo)
-		if to <= from || mappedTo <= mappedFrom {
+		if speed.P != speed.Q {
+			window.Reason = retimedReason(a.videoRate(s.Context(), sourceFile), timeline.FPS, int(requestedFromFrame))
+			if window.Reason != "" {
+				windows = append(windows, window)
+				continue
+			}
+		}
+		// The matte's first and last frames, as source frames of the clip.
+		first := int(requestedFromFrame) - clip.In
+		last := min(int(math.Ceil(to*float64(timeline.FPS)-1e-6)), clip.Out) - clip.In
+		if to <= from || last <= first {
 			window.Reason = "the detected range does not cover this clip occurrence"
 			windows = append(windows, window)
 			continue
 		}
-		window.FromFrame = clip.Start + int(math.Round((mappedFrom-clipFrom)*float64(timeline.FPS)))
-		window.ToFrame = clip.Start + int(math.Ceil((mappedTo-clipFrom)*float64(timeline.FPS)-1e-9))
+		window.FromFrame, window.ToFrame = clip.Start+speed.Frame(first), clip.Start+speed.Frame(last)
+		window.Speed, window.Skipped = speed, first
+		if speed.P != speed.Q {
+			window.MatteSpeed, window.MatteFrom = float64(speed.P)/float64(speed.Q), fmt.Sprintf("%df", first)
+		}
 		if window.FromFrame < clip.Start || window.ToFrame > clip.End || window.ToFrame <= window.FromFrame {
 			window.FromFrame, window.ToFrame = 0, 0
 			window.Reason = "the detected range falls outside the active clip frames"
@@ -317,7 +339,7 @@ type layerStep struct {
 	checkedStep
 	mosaic, late bool
 	mosaics      int
-	mattes       []string
+	mattes       []matteUse
 }
 
 // layers gives the project's layers, and the frames that each range.cut removes, counted before that cut.
@@ -329,9 +351,9 @@ func (t videoTimeline) layers() (layers []layerStep, cuts [][2]int) {
 		case "layer.add":
 			layer := layerStep{checkedStep: step, late: len(cuts) > 0}
 			if i < len(t.ops) {
-				mattes := mosaicsOf(t.ops[i])
-				layer.mosaics, layer.mosaic = len(mattes), len(mattes) > 0
-				layer.mattes = slices.DeleteFunc(mattes, func(matte string) bool { return matte == "" })
+				mosaics := mosaicsOf(t.ops[i], t.FPS)
+				layer.mosaics, layer.mosaic = len(mosaics), len(mosaics) > 0
+				layer.mattes = slices.DeleteFunc(mosaics, func(m matteUse) bool { return m.file == "" })
 			}
 			layers = append(layers, layer)
 		}
@@ -339,8 +361,16 @@ func (t videoTimeline) layers() (layers []layerStep, cuts [][2]int) {
 	return layers, cuts
 }
 
-// mosaicsOf gives the matte file of each mosaic of a layer, or "" for a mosaic without one.
-func mosaicsOf(op map[string]any) (mattes []string) {
+// matteUse is the matte of a mosaic: its file, its speed, 1 when it has none, and the source frame of the clip that a
+// matte with a speed starts at. A start that cannot be read is -1, which fits no clip.
+type matteUse struct {
+	file  string
+	speed float64
+	from  int
+}
+
+// mosaicsOf gives the matte of each mosaic of a layer. A mosaic without one has no file.
+func mosaicsOf(op map[string]any, fps int) (mosaics []matteUse) {
 	effects, _ := op["effects"].([]any)
 	for _, effect := range effects {
 		fields, _ := effect.(map[string]any)
@@ -348,17 +378,39 @@ func mosaicsOf(op map[string]any) (mattes []string) {
 		if !ok {
 			continue
 		}
-		for _, key := range []string{"mask", "matte", "file"} {
+		for _, key := range []string{"mask", "matte"} {
 			fields, _ = value.(map[string]any)
 			value = fields[key]
 		}
-		matte, _ := value.(string)
-		if matte != "" {
-			matte = filepath.ToSlash(filepath.Clean(matte))
+		fields, _ = value.(map[string]any)
+		m := matteUse{speed: 1}
+		if file, _ := fields["file"].(string); file != "" {
+			m.file = filepath.ToSlash(filepath.Clean(file))
 		}
-		mattes = append(mattes, matte)
+		if speed, err := strconv.ParseFloat(fmt.Sprint(fields["speed"]), 64); err == nil {
+			m.speed = speed
+		}
+		if from, set := fields["from"]; set && m.speed != 1 {
+			m.from = frameOf(fmt.Sprint(from), fps)
+		}
+		mosaics = append(mosaics, m)
 	}
-	return mattes
+	return mosaics
+}
+
+// frameOf reads a time such as 10f or 1.5s as dalcy does, or gives -1.
+func frameOf(text string, fps int) int {
+	unit := 1.0
+	number, ok := strings.CutSuffix(strings.TrimSpace(text), "f")
+	if !ok {
+		number, ok = strings.CutSuffix(number, "s")
+		unit = float64(fps)
+	}
+	n, err := strconv.ParseFloat(number, 64)
+	if !ok || err != nil || n < 0 || n > math.MaxInt32 {
+		return -1
+	}
+	return int(math.Round(n * unit))
 }
 
 // layerOnClip reports whether a layer over the given frames was made for the clip, as far as the frames tell. The mosaic
@@ -408,7 +460,49 @@ type timelineTrack struct {
 			Kind string `yaml:"kind"`
 		} `yaml:"transition"`
 		Effects []map[string]any `yaml:"effects"`
+		Smooth  bool             `yaml:"smooth"`
 	} `yaml:"clips"`
+}
+
+// videoRate is a source's nominal frame rate as numerator and denominator, or zero when it is unknown.
+func (a *App) videoRate(ctx context.Context, file string) [2]int {
+	probe, failed := a.probe(ctx, file)
+	var out struct {
+		Video struct {
+			Num int `json:"rate_num"`
+			Den int `json:"rate_den"`
+		} `json:"video"`
+	}
+	if failed != "" || json.Unmarshal(probe, &out) != nil || out.Video.Num <= 0 || out.Video.Den <= 0 {
+		return [2]int{}
+	}
+	return [2]int{out.Video.Num, out.Video.Den}
+}
+
+// framesShown is how many program frames show each frame of a source, or 0 when that is not the same whole number for all.
+func framesShown(rate [2]int, fps int) int {
+	if rate[0] <= 0 || fps*rate[1]%rate[0] != 0 {
+		return 0
+	}
+	return fps * rate[1] / rate[0]
+}
+
+// retimedReason says why a matte that starts at the given program frame of the source would not follow it on a clip with a
+// changed speed, or "". Matte and picture round to program frames from different starts, so they can be up to one source
+// frame apart. The matte's padding covers that for a source with at least 20 frames per second.
+func retimedReason(rate [2]int, fps, frame int) string {
+	shown := framesShown(rate, fps)
+	switch {
+	case rate[0] <= 0 || rate[0] >= fps*rate[1]:
+		return ""
+	case shown > 0 && frame%shown != 0:
+		return fmt.Sprintf("the clip's speed was changed, and the matte starts while a frame of the source is still shown; detect "+
+			"again from source second %.6g", float64((frame/shown+1)*shown)/float64(fps))
+	case shown == 0 && rate[0] < 20*rate[1]:
+		return fmt.Sprintf("the clip's speed was changed, and its source has only %.3g frames per second, which do not fit evenly "+
+			"into the program's %d, so the matte would not follow the picture", float64(rate[0])/float64(rate[1]), fps)
+	}
+	return ""
 }
 
 func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, string) {
@@ -511,15 +605,16 @@ func shareFrames(window *server.MosaicWindow, overlaps []server.MosaicRange, cli
 		return
 	}
 	// The overlap is at the window's first frame: a detection must start after it.
-	next := from
+	next, speed := from, window.Speed
 	for _, r := range window.Bare {
 		if r.FromFrame <= from && r.ToFrame > next {
 			next, window.Reason = r.ToFrame, r.Reason
 		}
 	}
-	if next < clip.End {
-		window.Reason += fmt.Sprintf("; for the frames from %d on, detect again from source second %.6g", next,
-			float64(clip.In+next-clip.Start)/float64(window.FPS))
+	// The first source frame that no frame before next shows.
+	if start := speed.Source(next-clip.Start-1) + 1; next < clip.End && clip.In+start < clip.Out {
+		window.Reason += fmt.Sprintf("; for the frames from %d on, detect again from source second %.6g",
+			clip.Start+speed.Frame(start), float64(clip.In+start)/float64(window.FPS))
 	}
 	window.FromFrame, window.ToFrame, window.Shared = 0, 0, nil
 }
@@ -590,8 +685,11 @@ func (t videoTimeline) movedReason(clip mosaicTimelineClip) string {
 			}
 		}
 	}
-	if clip.Speed != "" && clip.Speed != "1/1" {
-		return "the clip is retimed, so the detector matte cannot be aligned safely"
+	if _, constant := clip.rate(); !constant {
+		return "the clip's speed varies, and a matte can follow only a constant speed"
+	}
+	if t.tracks[track].Clips[index].Smooth {
+		return "the clip has smooth slow motion, whose added pictures lie between two frames of a matte"
 	}
 	return ""
 }
