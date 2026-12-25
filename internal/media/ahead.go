@@ -30,6 +30,7 @@ type spareRunner interface {
 // the folder's queue: App.enter stops it for any work but the job of its own section, which takes it over.
 type aheadRender struct {
 	session  *server.Session
+	owner    *Job // the job it renders beside
 	revision string
 	from, to int
 	cancel   context.CancelFunc
@@ -88,6 +89,16 @@ func (a *App) renderAloneLocked(s *server.Session) {
 	}
 }
 
+// dropAhead stops the render ahead that j started and keeps j from starting one.
+func (a *App) dropAhead(j *Job) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	j.ahead = nil
+	if a.ahead != nil && a.ahead.owner == j {
+		a.ahead.cancel()
+	}
+}
+
 // joinAhead takes over the running render ahead of j's section, if there is one, and waits for it, so the section is
 // then a saved one unless the render had to stop. j holds the folder's queue.
 func (a *App) joinAhead(ctx context.Context, s *server.Session, j *Job) {
@@ -135,7 +146,7 @@ func (a *App) startAhead(ctx context.Context, s *server.Session, j *Job) {
 			FPS: j.FPS, ProgramFrames: j.ProgramFrames, dir: a.jobDir(s)}
 		j.ahead = nil
 		renderCtx, cancel := context.WithCancel(s.Context())
-		r := &aheadRender{session: s, revision: next.Revision, from: next.From, to: next.To, cancel: cancel,
+		r := &aheadRender{session: s, owner: j, revision: next.Revision, from: next.From, to: next.To, cancel: cancel,
 			done: make(chan struct{})}
 		a.ahead = r
 		a.mu.Unlock()

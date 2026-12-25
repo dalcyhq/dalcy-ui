@@ -249,6 +249,9 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	a.mu.Unlock()
 	_ = s.Publish("jobs", jobs)
 	end := func(state, msg string) ([]byte, record, bool) {
+		if state == "failed" || state == "discarded" {
+			a.dropAhead(j) // nothing comes to take over the section after a section that failed
+		}
 		a.setJob(s, j, func() { j.State, j.Error, j.ended = state, msg, time.Now() })
 		_ = a.remove(j.dir) // nothing shows a job that is not done
 		return nil, record{}, false

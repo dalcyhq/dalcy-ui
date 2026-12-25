@@ -730,7 +730,7 @@ function togglePlayback() {
   const p = vw.progressive, checked = vw.cacheCheckedRevision === c.revision;
   vw.playback = { requested: true, revision: c.revision, pendingFrame: null };
   if (!p || p.revision !== c.revision || p.error || !p.active && !p.current) {
-    const at = vw.seekTarget ?? vw.watchedFrame;
+    const at = vw.seekTarget ?? (p?.error && p.revision === c.revision ? p.failedSeek : null) ?? vw.watchedFrame;
     if (checked) startFullPreview(c, p?.error && p.current && p.revision === c.revision ? null : at);
     else previewLive();
     // The pause of a video whose source changes does not end playback that waits for a frame.
@@ -741,7 +741,8 @@ function togglePlayback() {
     if (!p.current && vw.seekTarget === null) newSeek(0); // nothing to play yet
     if (vw.seekTarget !== null) vw.playback.pendingFrame = vw.seekTarget; // playback starts there, once it is here
     else if (video.ended && !p.complete) {
-      seekFullPreview(p, p.current.job.to);
+      // A clip that ends at the program's end has its gaps before that.
+      seekFullPreview(p, p.current.job.to < c.frames ? p.current.job.to : firstMissing(p, c) ?? 0);
       vw.playback.pendingFrame = vw.seekTarget;
     } else video.play().catch(playbackRefused);
   }
@@ -771,6 +772,7 @@ function failProgressive(p, message, cancelServer = true) {
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
+  p.failedSeek = vw.seekTarget; // Play tries that frame again
   newSeek(null);
   // A video that plays goes on to the end of the clip.
   if (vw.playback?.revision === p.revision && (!p.current || $("viewer-video").paused)) vw.playback.requested = false;
@@ -978,7 +980,8 @@ function startFullPreview(c, at = null) {
   }
   // After an error the sections are asked for again, since the project's files may have changed. The position stays.
   const old = vw.progressive;
-  const watched = at ?? (old?.error && old.current && old.revision === c.revision ? watchedFrame(old, c) : 0);
+  const watched = at ?? (old?.error && old.current && old.revision === c.revision ?
+    old.failedSeek ?? watchedFrame(old, c) : 0);
   const video = $("viewer-video");
   video.pause();
   if (!old || old.revision === c.revision) {
