@@ -115,7 +115,7 @@ function showChat(st) {
   const agent = st.agent || "Claude";
   if (dw.switching?.target === agent) dw.switching = null;
   $("drawer-heading").textContent = agent;
-  $("drawer-agent").hidden = $("drawer-agent-help").hidden = !st.unavailable;
+  $("drawer-agent").hidden = !st.unavailable;
   $("agent-claude").setAttribute("aria-pressed", String(agent === "Claude"));
   $("agent-codex").setAttribute("aria-pressed", String(agent === "Codex"));
   $("drawer").setAttribute("aria-label", agent);
@@ -138,13 +138,13 @@ function showChat(st) {
     const li = tag("li", "card why-scope " + q.state);
     const plan = /propose_plan/.test(q.tool);
     li.append(tag("h2", "", plan ? "Prepare a review plan" : agent + " proposes a plan"),
-      tag("pre", "", JSON.stringify(q.input, null, 2)), tag("p", "why note-line",
-        plan ? "This checks the proposed edit and creates a review card. It does not change your project." : ""));
+      tag("pre", "", JSON.stringify(q.input, null, 2)), tag("p", "why note-line"));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
       const b = tag("button", "", allow ? (plan ? "Create review plan" : "Prepare preview") : "Decline");
       b.type = "button";
       Object.assign(b.dataset, { action: "answer", id: q.id, allow: String(allow) });
+      if (allow && plan) b.dataset.tip = "Makes a review card. Your project does not change.";
       dw.cards.push(b);
       li.append(b);
     }

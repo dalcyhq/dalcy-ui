@@ -40,6 +40,10 @@ type machine struct {
 
 func newMachine() *machine { return &machine{proc: "/proc", cores: runtime.GOMAXPROCS(0)} }
 
+// SetMachine makes the app read the processors and memory from another /proc folder, as a test with a browser does to
+// make sure that the section ahead renders. It is called before the app's first session.
+func (a *App) SetMachine(proc string, cores int) { a.machine = &machine{proc: proc, cores: cores} }
+
 // cpuTimes are the ticks all processors spent since boot. nice are those of low-priority processes, which the second
 // render is, so they are free to any other work.
 type cpuTimes struct{ idle, nice, total int64 }

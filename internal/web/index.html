@@ -34,33 +34,21 @@
     <div class="workspace-heading">
       <h2 id="preview-title">Result</h2>
       <div id="render-tools" class="tools" hidden>
-        <button id="draft-here" type="button">Render preview</button>
-        <button id="next-preview" type="button">Next 4 seconds</button>
-        <button id="full-preview" type="button">Full preview</button>
-        <button id="stop-full-preview" type="button">Stop preview rendering</button>
+        <button id="stop-full-preview" type="button"
+          data-tip="Stop rendering. What is ready stays; Play renders on.">Stop preview rendering</button>
       </div>
-      <p class="facts-line">Preview sections are prepared automatically from the current position while you watch. Existing
-        checked sections are reused before new ones are rendered. Rendering does not start playback. Seek or edit to
-        prioritize that section, or use Stop preview rendering to stop preparation. Full preview remains available
-        when you want one checked snapshot; after a jump or stop, resuming starts a fresh snapshot.
-        Use the timeline to jump anywhere.
-        Green sections can play now; gold sections need another preview; gray sections are not rendered in this
-        input snapshot. Verified preview sections stay available across reloads, up to 4 GiB per project. If storage is
-        full, the current segment can play but must render again after reload. One Play continues through adjacent ready
-        sections and pauses at a gap while preparation continues. A Full preview renders to the end while the video
-        plays or stays paused. Stop cancels automatic resume. A seek during playback continues at the new position; a
-        paused seek stays paused.</p>
     </div>
-    <div id="preview-navigation" aria-label="Full project preview timeline" hidden>
+    <div id="preview-navigation" aria-label="Preview timeline" hidden>
       <label for="preview-position">Preview timeline</label>
       <input id="preview-position" type="range" min="0" max="0" value="0" step="1"
-        aria-label="Navigate the full project preview timeline">
+        aria-label="Preview timeline"
+        data-tip="Click anywhere: a part that is not rendered yet is rendered first">
       <p id="preview-coverage" class="facts-line" aria-live="off">No timeline preview has been rendered.</p>
       <div class="preview-legend" aria-label="Preview timeline key">
-        <span><i class="preview-ready"></i>Ready to play</span>
-        <span><i class="preview-evicted"></i>Rendered, prepare again</span>
+        <span data-tip="Plays now"><i class="preview-ready"></i>Ready</span>
+        <span data-tip="Renders again when you go there"><i class="preview-evicted"></i>Rendered before</span>
         <span><i class="preview-rendering"></i>Rendering</span>
-        <span><i class="preview-pending"></i>Not rendered in this snapshot</span>
+        <span data-tip="Click there to render it first"><i class="preview-pending"></i>Not rendered</span>
       </div>
     </div>
     <p id="project-error" class="note-line" role="alert"></p>
@@ -70,6 +58,7 @@
       <video id="viewer-video" controls playsinline preload="metadata" hidden></video>
       <img id="viewer-still" alt="Still from the current project" hidden>
       <div id="viewer-updating" role="status" hidden>Updating the video…</div>
+      <div id="viewer-wait" aria-hidden="true" hidden></div>
     </div>
     <div class="workspace-heading">
       <p id="viewer-label" class="facts-line" role="status">Loading the project…</p>
@@ -97,7 +86,7 @@
       <ol id="jobs" aria-label="Jobs"></ol>
     </details>
     <details id="applied" open>
-      <summary>Applied changes <span id="applied-count" class="facts-line"></span></summary>
+      <summary data-tip="Oldest first. Use the chat to change or undo one.">Applied changes <span id="applied-count" class="facts-line"></span></summary>
       <ol id="applied-list" aria-label="Applied changes"></ol>
       <p id="edits-note" class="note-line" role="status"></p>
       <p id="applied-empty" class="note-line">No changes are applied yet.</p>
@@ -107,12 +96,11 @@
   <aside id="drawer" class="why-scope" aria-label="Claude">
   <div class="drawer-header">
     <h2 id="drawer-heading">Claude</h2>
-    <div id="drawer-agent" role="group" aria-label="Chat agent" aria-describedby="drawer-agent-help">
-      <button id="agent-claude" type="button" aria-pressed="true">Claude</button>
-      <button id="agent-codex" type="button" aria-pressed="false">Codex</button>
+    <div id="drawer-agent" role="group" aria-label="Chat agent">
+      <button id="agent-claude" type="button" data-tip="Each agent keeps its own conversation" aria-pressed="true">Claude</button>
+      <button id="agent-codex" type="button" data-tip="Each agent keeps its own conversation" aria-pressed="false">Codex</button>
     </div>
   </div>
-  <p id="drawer-agent-help" class="note-line">First use starts a new conversation. Switching back resumes it.</p>
   <p id="drawer-agent-note" class="note-line" role="status"></p>
   <p id="drawer-status" class="facts-line">Connecting…</p>
   <p class="facts-line"><button id="new-conversation" type="button">New conversation</button>
@@ -158,8 +146,7 @@
       <button type="button" data-action="close-youtube" aria-label="Close YouTube">×</button>
     </div>
     <p id="youtube-state" role="status"></p>
-    <p id="youtube-signed-out">Sign in to upload to your YouTube channel.
-      <button id="youtube-signin" type="button">Sign in to YouTube</button></p>
+    <p id="youtube-signed-out"><button id="youtube-signin" type="button">Sign in to YouTube</button></p>
     <p id="youtube-signed-in" hidden><button id="youtube-signout" type="button">Sign out</button></p>
     <p id="youtube-needs-render" hidden>Render the video before uploading.
       <button id="youtube-render" type="button">Render video</button></p>

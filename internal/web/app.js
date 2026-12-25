@@ -277,7 +277,7 @@ async function ensureDemoCopy() {
         agentID: null, seenAgent: null, final: null, render: null, err: "", finalErr: "",
         jobsLive: false, previewAck: 0, previewChecked: 0, previewRejected: 0, progressive: null, coverage: null,
         resumeFrame: null, coverageNotice: "", seekTarget: null, restoreRevision: "", cacheCheckedRevision: "",
-        fullPreviewRequested: false, savedSegments: [], timelineScrubbing: false, coverageLabelKey: "", videoSource: "" });
+        savedSegments: [], timelineScrubbing: false, coverageLabelKey: "", videoSource: "" });
       await loadProjects();
       for (let i = 0; i < 100 && !tl.project; i++) {
         await loadProject();

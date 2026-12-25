@@ -25,20 +25,22 @@ type spareRunner interface {
 		error)
 }
 
-// aheadRender renders the section after the one a background job renders, while the machine has room for both. It
-// saves the section for the page's next request and shows nothing itself. It runs beside the job that holds the
-// folder's queue: App.enter stops it for any work but the background job of its own section, which takes it over.
+// aheadRender renders the section after the one a background or Full preview job renders, while the machine has room
+// for both. It saves the section for the page's next request and shows nothing itself. It runs beside the job that holds
+// the folder's queue: App.enter stops it for any work but the job of its own section, which takes it over.
 type aheadRender struct {
 	session  *server.Session
+	owner    *Job // the job it renders beside
 	revision string
 	from, to int
 	cancel   context.CancelFunc
 	done     chan struct{} // closed when no process of the render is left
 }
 
-// serves reports whether j is the background job of the section r renders.
+// serves reports whether j is the background or Full preview job of the section r renders.
 func (r *aheadRender) serves(j *Job) bool {
-	return j != nil && j.Background && j.viewer != nil && r.revision == j.Revision && r.from == j.From && r.to == j.To
+	return j != nil && (j.Background || j.Progressive) && j.viewer != nil && r.revision == j.Revision &&
+		r.from == j.From && r.to == j.To
 }
 
 // enter waits for the folder's queue on behalf of j, or of other work when j is nil. It stops a render ahead that is
@@ -77,13 +79,22 @@ func (a *App) stopAheadLocked(j *Job) *aheadRender {
 	return r
 }
 
-// renderAloneLocked stops the session's render ahead and keeps its running background job from starting one. a.mu is
-// held.
+// renderAloneLocked stops the session's render ahead and keeps its running job from starting one. a.mu is held.
 func (a *App) renderAloneLocked(s *server.Session) {
 	if v := a.views[s]["viewer"]; v != nil && v.cur != nil {
 		v.cur.ahead = nil
 	}
 	if a.ahead != nil && a.ahead.session == s {
+		a.ahead.cancel()
+	}
+}
+
+// dropAhead stops the render ahead that j started and keeps j from starting one.
+func (a *App) dropAhead(j *Job) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	j.ahead = nil
+	if a.ahead != nil && a.ahead.owner == j {
 		a.ahead.cancel()
 	}
 }
@@ -130,11 +141,12 @@ func (a *App) startAhead(ctx context.Context, s *server.Session, j *Job) {
 			a.mu.Unlock()
 			return
 		}
-		next := &Job{Kind: "draft", Revision: j.Revision, From: j.ahead.From, To: j.ahead.To, FPS: j.FPS,
-			ProgramFrames: j.ProgramFrames, dir: a.jobDir(s)}
+		// Progressive saves the section as the one the page asks for next: a Full preview's or a background one.
+		next := &Job{Kind: "draft", Progressive: j.Progressive, Revision: j.Revision, From: j.ahead.From, To: j.ahead.To,
+			FPS: j.FPS, ProgramFrames: j.ProgramFrames, dir: a.jobDir(s)}
 		j.ahead = nil
 		renderCtx, cancel := context.WithCancel(s.Context())
-		r := &aheadRender{session: s, revision: next.Revision, from: next.From, to: next.To, cancel: cancel,
+		r := &aheadRender{session: s, owner: j, revision: next.Revision, from: next.From, to: next.To, cancel: cancel,
 			done: make(chan struct{})}
 		a.ahead = r
 		a.mu.Unlock()

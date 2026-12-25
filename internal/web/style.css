@@ -129,7 +129,7 @@ dialog form { float: right; }
 .drawer-header h2 { margin: 0; font-size: 16px; font-weight: 650; }
 #drawer-agent:not([hidden]) { display: flex; gap: 4px; }
 #drawer-agent button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
-#drawer-agent-help, #drawer-agent-note { margin: 0; }
+#drawer-agent-note { margin: 0; }
 #drawer-log, #drawer-requests, #drawer-chips { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 #drawer-log { flex: 1; overflow-y: auto; align-content: start; grid-template-columns: minmax(0, 1fr); }
 #drawer-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -190,6 +190,9 @@ main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); g
 #result-picture { position: relative; margin-top: 8px; }
 #viewer-updating { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 8px;
   background: rgb(0 0 0 / 65%); color: white; font-weight: 600; }
+#viewer-wait { position: absolute; left: 8px; right: 8px; top: 8px; padding: 8px 12px; border-radius: 8px;
+  background: rgb(0 0 0 / 70%); color: white; font-weight: 600; text-align: center; pointer-events: none; }
+#result-picture:has(#viewer-wait:not([hidden])) { min-height: 3.5em; }
 #result-picture.updating-empty { aspect-ratio: 16 / 9; max-height: 54dvh; background: #242922; border-radius: 8px; }
 #viewer-video, #viewer-still { border-radius: 8px; aspect-ratio: 16 / 9; max-height: 54dvh; }
 #youtube[open] { width: min(calc(100% - 20px), 540px); max-height: calc(100dvh - 20px); overflow: auto; }
