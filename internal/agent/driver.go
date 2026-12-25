@@ -106,6 +106,7 @@ type run struct {
 	corrections     int
 	planCreated     bool
 	noPlanNoticed   bool
+	cutNoted        bool // the user was told that a cut blocks the mosaic
 	codex           *codexRun
 }
 
@@ -220,7 +221,7 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
-	r.planCreated, r.noPlanNoticed = false, false
+	r.planCreated, r.noPlanNoticed, r.cutNoted = false, false, false
 	if target := mosaicTargetForText(text); target != "" {
 		c.mosaicTarget = target
 	}
@@ -331,6 +332,8 @@ func (c *conv) prompt(edit bool) string {
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
 	}
+	text += " To change a layer that the project already has with propose_plan, give the layer.add its id and set replace to true; " +
+		"it then keeps its place in the list."
 	text += "\n\nDetector and privacy edits:\n"
 	if !c.app.cfg.DetectorConfigured {
 		text += "No local object detector is configured. If the user requests automatic detection or masking, say so and do not claim that you checked footage. "
@@ -354,6 +357,9 @@ func (c *conv) prompt(edit bool) string {
 			"detector window, include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
 			"to_frame and reason. Use only exact windows returned in timeline_windows; do not invent frame ranges for failed scans. " +
 			"Name each range under bare in an omission of its own with an empty matte_file. " +
+			"Each window lists the layers of the project. If one has same_clip true, the clip already has a mosaic there: set " +
+			"replace to true and use its id for the new layer, so that the clip does not get a second one. If it covers a different " +
+			"subject, such as another person, leave replace out and put its id in another_subject. " +
 			"Do not omit a supported window silently. Do not require one selected clip to fill the frame. After detection, " +
 			"call propose_plan; a valid mosaic plan creates a review card directly. Report failed source-time ranges " +
 			"separately as uncovered. Do not edit the project file directly. Only the user's Apply changes the project. If you cannot build " +
@@ -629,6 +635,20 @@ func (c *conv) markMatteRequested(r *run, detection mosaicDetection) {
 	}
 }
 
+// noteCut tells the user, once in a turn, that a cut keeps the asked mosaic from being placed, and what to do.
+func (c *conv) noteCut(r *run, windows []server.MosaicWindow) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	blocked := slices.ContainsFunc(windows, func(w server.MosaicWindow) bool { return w.Reason == server.CutBeforeMosaic })
+	if !blocked || r == nil || c.run != r || c.mosaicTarget == "" || r.cutNoted {
+		return
+	}
+	r.cutNoted = true
+	c.notice("This project already has a cut, and dalcy-ui cannot place or change a mosaic after a cut. Undo the cut, change the " +
+		"mosaic, then cut again.")
+	c.publish()
+}
+
 func (c *conv) mosaicPlanRequired(r *run) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -658,7 +678,128 @@ func (p mosaicPlanInput) covers(detections []mosaicDetection, target string) (bo
 		return false, nil, "The project changed after the detection, so its timeline_windows are out of date. " +
 			"Call get_selection and detect_objects again, then plan with the new windows and mattes."
 	}
-	return mosaicOpsCoverDetections(p.Ops, current, target, p.Omissions, p.AskedSize)
+	ok, warnings, reason := mosaicOpsCoverDetections(p.Ops, current, target, p.Omissions, p.AskedSize)
+	if !ok {
+		return false, nil, reason
+	}
+	applied, reason := p.settleApplied(current)
+	return reason == "", append(warnings, applied...), reason
+}
+
+// settleApplied checks the plan's layers against those that the project already has. A second mosaic over the same clip
+// must take the place of the first, or the plan must say that the first covers another subject. It returns what the user
+// must know, or why the plan is refused.
+func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings []string, refusal string) {
+	type layer struct {
+		id     string
+		matte  string
+		mosaic bool
+		from   int
+		to     int
+		window server.MosaicWindow
+	}
+	var layers []layer
+	replaced := make(map[string]bool)
+	for _, raw := range p.Ops {
+		var op struct {
+			ID      string          `json:"id"`
+			From    json.RawMessage `json:"from"`
+			To      json.RawMessage `json:"to"`
+			Effects []struct {
+				Mosaic *mosaicEffect `json:"mosaic"`
+			} `json:"effects"`
+		}
+		_ = json.Unmarshal(raw, &op) // mosaicOpsCoverDetections has read it
+		l := layer{id: op.ID}
+		for _, effect := range op.Effects {
+			for _, d := range detections {
+				if effect.Mosaic == nil || filepath.Clean(effect.Mosaic.Mask.Matte.File) != filepath.Clean(d.MatteFile) {
+					continue
+				}
+				l.from, _ = planFrame(op.From, d.Windows)
+				l.to, _ = planFrame(op.To, d.Windows)
+				for _, w := range d.Windows {
+					if w.Reason == "" && w.FromFrame == l.from && w.ToFrame == l.to {
+						l.mosaic, l.window, l.matte = true, w, filepath.Clean(d.MatteFile)
+					}
+				}
+			}
+		}
+		layers = append(layers, l)
+		replaced[op.ID] = p.Replace
+	}
+	for i, l := range layers {
+		if !l.mosaic {
+			continue
+		}
+		for _, other := range layers[:i] {
+			if !other.mosaic || other.window.Clip != l.window.Clip || other.from >= l.to || l.from >= other.to {
+				continue
+			}
+			named := slices.Contains(p.AnotherSubject, other.id) || slices.Contains(p.AnotherSubject, l.id)
+			if other.matte == l.matte || !named {
+				return nil, fmt.Sprintf("The mosaic layers %q and %q of the plan overlap on clip %q. Keep one, or detect ranges that "+
+					"only touch. Only if they have different mattes for different subjects, add one id to another_subject.", other.id, l.id, l.window.Clip)
+			}
+			warnings = append(warnings, fmt.Sprintf("%s then has two mosaics for different subjects: %q and %q.", l.window.Clip,
+				other.id, l.id))
+		}
+	}
+	var known []server.AppliedLayer // every window lists all layers of the project
+	fps := 0
+	for _, l := range layers {
+		if l.mosaic {
+			known, fps = l.window.Layers, l.window.FPS
+		}
+	}
+	for _, l := range layers {
+		present := known
+		if l.mosaic {
+			present = l.window.Layers // SameClip is about this window
+		}
+		for _, old := range present {
+			if l.mosaic && old.UnclearClip {
+				if replaced[old.ID] && old.ID != l.id {
+					continue // another layer of the plan names it
+				}
+				change := fmt.Sprintf("the new mosaic %q goes on top of it", l.id)
+				if replaced[old.ID] {
+					change = "the new mosaic takes its place"
+				}
+				warnings = append(warnings, fmt.Sprintf("The mosaic %q lies only in %s, where a transition shows %s and another clip. "+
+					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, frameSpan(old.FromFrame, old.ToFrame, fps), l.window.Clip, change))
+				continue
+			}
+			if p.Replace && old.ID == l.id && (old.Mosaic || l.mosaic) && (!l.mosaic || !old.SameClip) {
+				return nil, fmt.Sprintf("The new layer %q would take the place of a layer that does something else, in program "+
+					"frames %d–%d. Give the new layer an id that the project does not have.", l.id, old.FromFrame, old.ToFrame)
+			}
+			if !l.mosaic || !old.SameClip || replaced[old.ID] {
+				continue
+			}
+			if !slices.Contains(p.AnotherSubject, old.ID) {
+				return nil, fmt.Sprintf("Clip %q already has the mosaic layer %q in program frames %d–%d. To change it, set replace to "+
+					"true and give the new layer the id %q. Only if %q covers a different subject, add it to another_subject; ask the "+
+					"user if you do not know.", l.window.Clip, old.ID, old.FromFrame, old.ToFrame, old.ID, old.ID)
+			}
+			warnings = append(warnings, fmt.Sprintf("%s then has two mosaics: %q stays for another subject, and %q is new.",
+				l.window.Clip, old.ID, l.id))
+		}
+	}
+	for _, old := range known {
+		i := slices.IndexFunc(layers, func(l layer) bool { return l.mosaic && l.id == old.ID })
+		if !old.Mosaic || !p.Replace || i < 0 {
+			continue
+		}
+		// Only the replacement counts: another mosaic on these frames can cover another subject.
+		for _, lost := range [][2]int{{old.FromFrame, min(old.ToFrame, layers[i].from)}, {max(old.FromFrame, layers[i].to), old.ToFrame}} {
+			if lost[0] < lost[1] {
+				warnings = append(warnings, fmt.Sprintf("The replaced mosaic %q also covered %s; the new one does not.", old.ID,
+					frameSpan(lost[0], lost[1], fps)))
+			}
+		}
+	}
+	return warnings, ""
 }
 
 func (c *conv) markPlanCreated(r *run, warnings []string) {
@@ -693,6 +834,10 @@ type mosaicPlanInput struct {
 	Ops       []json.RawMessage `json:"ops"`
 	Omissions []mosaicOmission  `json:"omissions"`
 	AskedSize float64           `json:"asked_block_size"` // the size the user asked for, or 0
+	// Replace lets a layer.add with the ID of a layer in the project take its place. AnotherSubject are the IDs of applied
+	// mosaics over the same clip that stay, because they cover another subject.
+	Replace        bool     `json:"replace,omitempty"`
+	AnotherSubject []string `json:"another_subject,omitempty"`
 }
 
 func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetection, target string,

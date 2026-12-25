@@ -127,8 +127,9 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 }
 
 // makePlan writes the card's ops to .dalcy/ui/ops/<key>.json, runs `dalcy edit plan` on them, and then previews the
-// plan. It returns dalcy's plan JSON, or why there is no plan.
-func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage) ([]byte, error) {
+// plan. With replace, a layer.add with the ID of a layer in the project takes its place. It returns dalcy's plan JSON, or
+// why there is no plan.
+func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replace bool) ([]byte, error) {
 	fail := func(state, note string) ([]byte, error) {
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return nil, errors.New(note)
@@ -138,8 +139,11 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage) ([]byt
 	if err := a.write(file, b); err != nil {
 		return fail("failed", err.Error())
 	}
-	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, "edit", "plan", "--base", c.Base, "--ops", file,
-		"--json")
+	args := []string{"edit", "plan", "--base", c.Base, "--ops", file, "--json"}
+	if replace {
+		args = append(args, "--replace")
+	}
+	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, args...)
 	if err != nil {
 		return fail("failed", err.Error())
 	}
@@ -351,7 +355,7 @@ func stale(res sandbox.Result) bool {
 }
 
 // ProposePlan runs the agent's propose_plan and returns dalcy's plan JSON or the reason there is none.
-func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error) {
+func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMessage, replace bool) ([]byte, error) {
 	a.mu.Lock()
 	frame := -1
 	if sel := a.sels[s]; sel != nil && sel.Program != nil {
@@ -363,7 +367,7 @@ func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMess
 		return nil, errors.New(msg)
 	}
 	a.setCards(s, func() {})
-	return a.makePlan(s, c, ops)
+	return a.makePlan(s, c, ops, replace)
 }
 
 // planPost takes the page's requests for cards: a new plan of a user action, a preview, Apply and Discard. Each kind
@@ -419,7 +423,7 @@ func (a *App) planPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		if c, code, msg = a.newCard(s, "user", req.Name, req.Revision, req.Ops, req.Frame, true); c != nil {
 			code = http.StatusNoContent
 			a.setCards(s, func() {})
-			a.work.Go(func() { _, _ = a.makePlan(s, c, req.Ops) })
+			a.work.Go(func() { _, _ = a.makePlan(s, c, req.Ops, false) })
 		}
 	case c == nil:
 		code, msg = http.StatusNotFound, "this session made no such plan"

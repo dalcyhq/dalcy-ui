@@ -24,6 +24,9 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`Name frames of a clip that no matte covers with an empty matte_file. ` +
 	`", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
 	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}, ` +
+	`"replace":{"type":"boolean","description":"Let a layer.add with the id of a layer in the project take its place"},` +
+	`"another_subject":{"type":"array","items":{"type":"string"},"description":"Ids of applied mosaic layers over the same clip ` +
+	`that stay because they cover a different subject"},` +
 	`"asked_block_size":{"type":"number","description":"Mosaic block size in pixels, only if the user asked for one"},` +
 	`"omissions":{"type":"array","items":{"type":"object","required":["matte_file","clip","reason"],` +
 	`"properties":{"matte_file":{"type":"string"},"source":{"type":"string"},"clip":{"type":"string"},"from_frame":{"type":"integer"},` +

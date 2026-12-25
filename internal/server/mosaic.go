@@ -19,6 +19,22 @@ type MosaicWindow struct {
 	Bare   []MosaicRange `json:"bare,omitempty"`
 	// Empty are frames of the window in which the matte is black: the detector drew no box there.
 	Empty []MosaicRange `json:"empty,omitempty"`
+	// Layers are the layers that the project already has.
+	Layers []AppliedLayer `json:"layers,omitempty"`
+}
+
+// CutBeforeMosaic is the Reason of a window in a project that has a cut.
+const CutBeforeMosaic = "earlier cuts move clip frames, so no mosaic can be placed or changed after a cut; the cut must be undone first"
+
+// AppliedLayer is a layer of the project. SameClip reports a mosaic over the clip and frames of the window that lists
+// it. UnclearClip reports one that lies only in frames that this clip and another both show, so it can belong to either.
+type AppliedLayer struct {
+	ID          string `json:"id"`
+	FromFrame   int    `json:"from_frame"`
+	ToFrame     int    `json:"to_frame"`
+	Mosaic      bool   `json:"mosaic"`
+	SameClip    bool   `json:"same_clip"`
+	UnclearClip bool   `json:"unclear_clip,omitempty"`
 }
 
 // MosaicRange is a part of a clip's frames, with the other clip that is visible there and why no matte can cover it.
