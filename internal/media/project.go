@@ -493,14 +493,14 @@ func framesShown(rate [2]int, fps int) int {
 func retimedReason(rate [2]int, fps, frame int) string {
 	shown := framesShown(rate, fps)
 	switch {
-	case rate[0] <= 0 || rate[0] >= fps*rate[1]:
+	case rate[0] <= 0 || rate[1] <= 0 || fps <= 0 || rate[0]%(fps*rate[1]) == 0:
 		return ""
-	case shown > 0 && frame%shown != 0:
-		return fmt.Sprintf("the clip's speed was changed, and the matte starts while a frame of the source is still shown; detect "+
-			"again from source second %.6g", float64((frame/shown+1)*shown)/float64(fps))
 	case shown == 0 && rate[0] < 20*rate[1]:
 		return fmt.Sprintf("the clip's speed was changed, and its source has only %.3g frames per second, which do not fit evenly "+
 			"into the program's %d, so the matte would not follow the picture", float64(rate[0])/float64(rate[1]), fps)
+	case shown > 0 && frame%shown != 0:
+		return fmt.Sprintf("the clip's speed was changed, and the matte starts while a frame of the source is still shown; detect "+
+			"again from source second %.6g", float64((frame/shown+1)*shown)/float64(fps))
 	}
 	return ""
 }
