@@ -185,7 +185,7 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 || checked.Width <= 0 || checked.Height <= 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current project does not expose frame-accurate clip timing"}}
 	}
-	trackKinds, err := a.timelineTrackKinds()
+	tracks, err := a.timelineTracks()
 	if err != nil {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current video tracks could not be checked"}}
 	}
@@ -196,17 +196,18 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 	var windows []server.MosaicWindow
 	var videoClips []mosaicTimelineClip
 	for _, clip := range checked.Clips {
-		if clip.Track >= 0 && clip.Track < len(trackKinds) && trackKinds[clip.Track] == "video" {
+		if clip.Track >= 0 && clip.Track < len(tracks) && tracks[clip.Track].Kind == "video" {
 			videoClips = append(videoClips, clip)
 		}
 	}
 	for _, clip := range checked.Clips {
-		if clip.Track < 0 || clip.Track >= len(trackKinds) || trackKinds[clip.Track] != "video" ||
+		if clip.Track < 0 || clip.Track >= len(tracks) || tracks[clip.Track].Kind != "video" ||
 			clip.Media == "" || clip.Kind != "media" ||
 			filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
 			continue
 		}
-		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS}
+		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS,
+			ClipFrom: clip.Start, ClipTo: clip.End}
 		sourceFile := p.Media[clip.Media].File
 		sourceAspect, probeErr := a.videoDisplayAspect(s.Context(), sourceFile)
 		if probeErr != "" {
@@ -249,9 +250,8 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			window.FromFrame, window.ToFrame = 0, 0
 			window.Reason = "the detected range falls outside the active clip frames"
 		}
-		if window.Reason == "" && overlapsOtherVideo(videoClips, clip.Path, window.FromFrame, window.ToFrame) {
-			window.FromFrame, window.ToFrame = 0, 0
-			window.Reason = "another video clip overlaps this time range, so source coordinates are ambiguous"
+		if window.Reason == "" {
+			shareFrames(&window, tracks, videoClips, clip)
 		}
 		windows = append(windows, window)
 	}
@@ -261,7 +261,17 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 	return windows
 }
 
-func (a *App) timelineTrackKinds() ([]string, error) {
+// timelineTrack is a track of the project file, with the transition of each clip.
+type timelineTrack struct {
+	Kind  string `yaml:"kind"`
+	Clips []struct {
+		Transition struct {
+			Kind string `yaml:"kind"`
+		} `yaml:"transition"`
+	} `yaml:"clips"`
+}
+
+func (a *App) timelineTracks() ([]timelineTrack, error) {
 	root, err := os.OpenRoot(a.folder)
 	if err != nil {
 		return nil, err
@@ -272,18 +282,12 @@ func (a *App) timelineTrackKinds() ([]string, error) {
 		return nil, err
 	}
 	var doc struct {
-		Tracks []struct {
-			Kind string `yaml:"kind"`
-		} `yaml:"tracks"`
+		Tracks []timelineTrack `yaml:"tracks"`
 	}
 	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return nil, err
 	}
-	kinds := make([]string, len(doc.Tracks))
-	for i, track := range doc.Tracks {
-		kinds[i] = track.Kind
-	}
-	return kinds, nil
+	return doc.Tracks, nil
 }
 
 func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, string) {
@@ -375,13 +379,81 @@ func hasSpatialKey(value any) bool {
 	return false
 }
 
-func overlapsOtherVideo(clips []mosaicTimelineClip, target string, from, to int) bool {
-	for _, clip := range clips {
-		if clip.Path != target && clip.Kind == "media" && clip.Start < to && from < clip.End {
-			return true
+// stillTransitions are the transitions that leave both pictures where they are, so that a matte still lies on its
+// subject. The others move, scale or smear a picture.
+var stillTransitions = strings.Fields(`dissolve scatter fadeblack fadewhite fadegrays fadefast fadeslow distance pixelize
+	wipeleft wiperight wipeup wipedown wipetl wipetr wipebl wipebr circleopen circleclose circlecrop rectcrop radial
+	smoothleft smoothright smoothup smoothdown vertopen vertclose horzopen horzclose diagtl diagtr diagbl diagbr
+	hlslice hrslice vuslice vdslice hlwind hrwind vuwind vdwind`)
+
+// shareFrames settles the frames of the window in which another video clip is visible too. In a transition that leaves
+// the pictures in place both clips can have their matte. The window ends before any other overlap: the matte's first
+// frame is the window's, so the frames after the overlap need a detection of their own.
+func shareFrames(window *server.MosaicWindow, tracks []timelineTrack, clips []mosaicTimelineClip, clip mosaicTimelineClip) {
+	from, to := window.FromFrame, window.ToFrame
+	for _, other := range clips {
+		start, end := max(clip.Start, other.Start), min(clip.End, other.End)
+		if other.Path == clip.Path || other.Kind != "media" || start >= end {
+			continue
+		}
+		kind, joined := transitionBetween(tracks, clip.Path, other.Path)
+		if slices.Contains(stillTransitions, kind) {
+			if s, e := max(start, from), min(end, to); s < e {
+				window.Shared = append(window.Shared, server.MosaicRange{Clip: other.Path, FromFrame: s, ToFrame: e})
+			}
+			continue
+		}
+		reason := "another video clip overlaps this time range, so source coordinates are ambiguous"
+		if joined && kind != "" {
+			reason = "the " + kind + " transition moves or changes the picture, so the matte would not follow it"
+		}
+		window.Bare = append(window.Bare, server.MosaicRange{Clip: other.Path, FromFrame: start, ToFrame: end, Reason: reason})
+		if end > from {
+			window.ToFrame = min(window.ToFrame, max(start, from))
 		}
 	}
-	return false
+	if window.ToFrame > from {
+		window.Shared = slices.DeleteFunc(window.Shared, func(r server.MosaicRange) bool { return r.FromFrame >= window.ToFrame })
+		for i := range window.Shared {
+			window.Shared[i].ToFrame = min(window.Shared[i].ToFrame, window.ToFrame)
+		}
+		return
+	}
+	// The overlap is at the window's first frame: a detection must start after it.
+	next := from
+	for _, r := range window.Bare {
+		if r.FromFrame <= from && r.ToFrame > next {
+			next, window.Reason = r.ToFrame, r.Reason
+		}
+	}
+	if next < clip.End {
+		window.Reason += fmt.Sprintf("; for the frames from %d on, detect again from source second %.6g", next,
+			float64(clip.In+next-clip.Start)/float64(window.FPS))
+	}
+	window.FromFrame, window.ToFrame, window.Shared = 0, 0, nil
+}
+
+// transitionBetween gives the kind of the transition between two neighbouring clips of one track, and whether the clips
+// are such neighbours.
+func transitionBetween(tracks []timelineTrack, a, b string) (string, bool) {
+	trackA, x, okA := clipPlace(a)
+	trackB, y, okB := clipPlace(b)
+	later := max(x, y)
+	if !okA || !okB || trackA != trackB || x-y != 1 && y-x != 1 || trackA >= len(tracks) ||
+		later >= len(tracks[trackA].Clips) {
+		return "", false
+	}
+	return tracks[trackA].Clips[later].Transition.Kind, true
+}
+
+// clipPlace reads a clip's path, such as tracks[0].clips[2].
+func clipPlace(path string) (track, index int, ok bool) {
+	trackText, rest, cut := strings.Cut(strings.TrimPrefix(path, "tracks["), "].clips[")
+	indexText, suffix := strings.CutSuffix(rest, "]")
+	track, trackErr := strconv.Atoi(trackText)
+	index, indexErr := strconv.Atoi(indexText)
+	return track, index, strings.HasPrefix(path, "tracks[") && cut && suffix && trackErr == nil && indexErr == nil &&
+		track >= 0 && index >= 0
 }
 
 func (a *App) clipSpatialReason(path string) string {
@@ -404,13 +476,8 @@ func (a *App) clipSpatialReason(path string) string {
 	if yaml.Unmarshal(data, &doc) != nil {
 		return "the clip's spatial effects could not be checked"
 	}
-	trackText, rest, ok := strings.Cut(strings.TrimPrefix(path, "tracks["), "].clips[")
-	indexText, suffixOK := strings.CutSuffix(rest, "]")
-	track, trackErr := strconv.Atoi(trackText)
-	index, indexErr := strconv.Atoi(indexText)
-	if !strings.HasPrefix(path, "tracks[") || !ok || !suffixOK || trackErr != nil || indexErr != nil || track < 0 ||
-		track >= len(doc.Tracks) ||
-		index < 0 || index >= len(doc.Tracks[track].Clips) {
+	track, index, ok := clipPlace(path)
+	if !ok || track >= len(doc.Tracks) || index >= len(doc.Tracks[track].Clips) {
 		return "the clip's spatial effects could not be checked"
 	}
 	for _, effect := range doc.Tracks[track].Clips[index].Effects {
