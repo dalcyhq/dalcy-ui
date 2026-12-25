@@ -86,7 +86,8 @@ dialog form { float: right; }
 #viewer button { font-size: 20px; background: none; border: 0; }
 .label { font-size: 12px; font-weight: 500; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); }
 .facts-line, .note-line { color: var(--muted); font-size: 13px; font-weight: 400; }
-.note-line:empty { display: none; }
+.note-line:empty, .plan-warning:empty { display: none; }
+.plan-warning { font-weight: 600; white-space: pre-line; }
 .tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 .chip { font-size: 13px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 12px;
   font-variant-numeric: tabular-nums; }

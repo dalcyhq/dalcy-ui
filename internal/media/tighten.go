@@ -73,7 +73,7 @@ func (a *App) Tighten(ctx context.Context, s *server.Session, revision, clip, la
 			return nil, errors.New(msg)
 		}
 		a.setCards(s, func() {})
-		if _, err := a.finishPlan(s, c, res); err != nil {
+		if _, err := a.finishPlan(s, c, res, nil); err != nil {
 			return nil, err
 		}
 	}

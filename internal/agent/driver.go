@@ -1290,9 +1290,46 @@ func planFrame(raw json.RawMessage, windows []server.MosaicWindow) (int, bool) {
 	return 0, false
 }
 
+// onlyKeepsMosaics reports whether the text names a mosaic only to say that it stays: "keep both mosaics". Text that could
+// also ask for a change counts as a request, because a request missed here would leave the plan without its checks.
+func onlyKeepsMosaics(text string) bool {
+	words := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	}
+	all := words(text)
+	for i, word := range all {
+		negated := i > 0 && slices.Contains([]string{"not", "t", "never"}, all[i-1])
+		if !negated && slices.Contains(mosaicChanges, word) {
+			return false
+		}
+	}
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(".!?;\n", r) }) {
+		kept, before := false, ""
+		for _, word := range words(sentence) {
+			switch {
+			case slices.Contains([]string{"keep", "keeping", "leave", "leaving", "preserve", "preserving", "retain", "without", "not", "t"}, word):
+				kept = true
+			case strings.Contains(word, "pixelat"), strings.HasPrefix(word, "mosaic") && !kept,
+				word != "mosaics" && strings.HasPrefix(word, "mosaic") && !slices.Contains(mosaicArticles, before):
+				return false // "keep the dissolve and mosaic her face" asks for one
+			}
+			before = word
+		}
+	}
+	return true
+}
+
+// mosaicChanges are words that ask for another mosaic, or for a change of one.
+var mosaicChanges = []string{"add", "apply", "bigger", "blur", "but", "change", "cover", "covers", "detect", "except", "extend", "fix",
+	"give", "hide", "larger", "longer", "make", "mask", "move", "new", "place", "put", "redo", "replace", "shorter", "smaller",
+	"update", "use"}
+
+// mosaicArticles are the words before "mosaic" that make it a noun for one that is there.
+var mosaicArticles = []string{"the", "this", "that", "each", "every", "existing", "current", "old", "my", "our", "his", "her", "their"}
+
 func mosaicTargetForText(text string) string {
 	text = strings.ToLower(text)
-	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") {
+	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") || onlyKeepsMosaics(text) {
 		return ""
 	}
 	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })

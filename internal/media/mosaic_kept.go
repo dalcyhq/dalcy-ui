@@ -189,12 +189,13 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 	return lost
 }
 
-// uncoveredNotes compares the mosaics of the live project with those of an edit of it.
-func uncoveredNotes(live, liveCheck, edit, editCheck []byte) []string {
+// uncoveredNotes compares the mosaics of the live project with those of an edit of it, except the layers in settled.
+func uncoveredNotes(live, liveCheck, edit, editCheck []byte, settled ...string) []string {
 	if project, err := decodeProject(live); err == nil && !hasKey(project, "matte") {
 		return nil
 	}
 	before, err := readMosaicProject(live, liveCheck)
+	before.mattes = slices.DeleteFunc(before.mattes, func(l layerStep) bool { return slices.Contains(settled, l.ID) })
 	if err == nil && len(before.mattes) == 0 {
 		return nil
 	}
@@ -283,6 +284,17 @@ func lostMosaic(live []map[string]any, ops []json.RawMessage, checked bool) stri
 		}
 	}
 	return ""
+}
+
+// layerIDs gives the IDs of the layers that ops add.
+func layerIDs(ops []json.RawMessage) (ids []string) {
+	for _, raw := range ops {
+		var op struct{ Op, ID string }
+		if json.Unmarshal(raw, &op) == nil && op.Op == "layer.add" && op.ID != "" {
+			ids = append(ids, op.ID)
+		}
+	}
+	return ids
 }
 
 // anyBlockSize is a copy of the layer without the block sizes of its mosaics.

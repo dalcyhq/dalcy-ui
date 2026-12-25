@@ -84,7 +84,7 @@ function showProposal() {
 }
 
 function makeCard(key) {
-  const li = tag("li", "card plan why-scope"), title = tag("h3"), status = tag("p", "plan-status");
+  const li = tag("li", "card plan why-scope"), title = tag("h3"), status = tag("p", "plan-status"), warning = tag("p", "plan-warning");
   status.setAttribute("role", "status");
   const steps = tag("ol", "steps"), diff = tag("details"), preview = split();
   const draft = Object.assign(tag("video"), { controls: true, muted: true, playsInline: true });
@@ -97,9 +97,9 @@ function makeCard(key) {
     Object.assign(b.dataset, { action, key });
     buttons.append(b);
   }
-  li.append(title, status, preview, draft, steps, diff, buttons, tag("p", "why note-line"));
+  li.append(title, status, warning, preview, draft, steps, diff, buttons, tag("p", "why note-line"));
   $("plans").append(li);
-  const parts = { li, title, status, steps, diff, preview, draft, rebuild: buttons.lastChild,
+  const parts = { li, title, status, warning, steps, diff, preview, draft, rebuild: buttons.lastChild,
     refresh: buttons.querySelector('[data-action="plan-refresh"]'), card: {} };
   pl.nodes.set(key, parts);
   return parts;
@@ -107,12 +107,13 @@ function makeCard(key) {
 
 // Keep the split input, draft and action buttons mounted while server updates change the card's state.
 function updateCard(parts, c) {
-  const { li, title, status, steps, diff, preview, draft, rebuild, refresh, card } = parts;
+  const { li, title, status, warning, steps, diff, preview, draft, rebuild, refresh, card } = parts;
   const state = planState(c);
   li.className = "card plan why-scope " + state;
   title.textContent = c.name + (c.origin === "agent" ? " · from chat" : "");
   const text = planStates[state] + (state === c.state && c.note ? " " + c.note : "");
   if (status.textContent !== text) status.textContent = text;
+  warning.textContent = (c.warnings || []).join("\n");
   if (JSON.stringify(card.steps) !== JSON.stringify(c.steps)) {
     steps.replaceChildren(...(c.steps || []).map((s, i) => tag("li", "", T.stepLabel(s, i))));
   }
