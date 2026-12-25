@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -271,7 +272,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		var warnings []string
 		mosaicReview := c != nil && c.mosaicPlanRequired(active)
 		if mosaicReview {
-			valid, omissions, reason := c.mosaicPlanValidation(active, plan.Ops, plan.Omissions)
+			valid, omissions, reason := c.mosaicPlanValidation(active, plan)
 			if !valid {
 				if reason == "" {
 					reason = "The review plan must apply pixelated mosaic with each matching detector matte and exact frame range, or name that known window as an omission. Blur cannot fulfill a mosaic request."
@@ -379,6 +380,15 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 				File      string   `json:"file"`
 				Classes   []string `json:"classes"`
 				MatteFile string   `json:"matte_file"`
+				Coverage  struct {
+					Uncovered []sourceRange `json:"uncovered_ranges"`
+				} `json:"matte_coverage"`
+				Samples []struct {
+					Objects []struct {
+						Confidence float64    `json:"confidence"`
+						Box        [4]float64 `json:"box"` // left, top, right and bottom, as parts of the picture
+					} `json:"objects"`
+				} `json:"samples"`
 			}
 			if json.Unmarshal(b, &report) != nil || report.MatteFile == "" || report.File == "" ||
 				filepath.ToSlash(filepath.Clean(report.File)) != filepath.ToSlash(filepath.Clean(input.File)) ||
@@ -398,9 +408,20 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			if provider, ok := a.next.(mosaicWindowProvider); ok {
 				windows = provider.MosaicWindows(s, input.Revision, report.File, input.From, input.To)
 			}
+			markEmptyFrames(windows, input.From, report.Coverage.Uncovered)
+			widest := 0.0
+			for _, sample := range report.Samples {
+				for _, object := range sample.Objects {
+					if object.Confidence >= 0.5 { // a weaker box is often not a face at all
+						widest = max(widest, object.Box[2]-object.Box[0])
+					}
+				}
+			}
+			block := min(128, max(24, math.Ceil(widest*float64(windows[0].Width)/8)))
 			c.markMatteRequested(active, mosaicDetection{MatteFile: report.MatteFile, Source: report.File,
-				Classes: classes, From: input.From, To: input.To, Windows: windows})
-			b, err = addTimelineWindows(b, windows)
+				Classes: classes, From: input.From, To: input.To, Windows: windows, Block: block,
+				Revision: input.Revision})
+			b, err = addTimelineWindows(b, windows, block)
 			if err != nil {
 				http.Error(w, "the detector result could not be linked to the project timeline", http.StatusConflict)
 				return
@@ -409,6 +430,30 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		_, _ = w.Write(b)
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+// sourceRange is a part of a source file in seconds.
+type sourceRange struct {
+	From float64 `json:"from"`
+	To   float64 `json:"to"`
+}
+
+// markEmptyFrames adds the black parts of the matte to the windows, in program frames. The matte starts at source second
+// from, on the first frame of each window. A frame that is black in part counts as empty.
+func markEmptyFrames(windows []server.MosaicWindow, from float64, uncovered []sourceRange) {
+	for i := range windows {
+		w := &windows[i]
+		if w.Reason != "" {
+			continue
+		}
+		for _, r := range uncovered {
+			start := w.FromFrame + int(math.Floor((r.From-from)*float64(w.FPS)+1e-6))
+			end := w.FromFrame + int(math.Ceil((r.To-from)*float64(w.FPS)-1e-6))
+			if start, end = max(start, w.FromFrame), min(end, w.ToFrame); start < end {
+				w.Empty = append(w.Empty, server.MosaicRange{Clip: w.Clip, FromFrame: start, ToFrame: end})
+			}
+		}
 	}
 }
 
@@ -427,11 +472,11 @@ func detectionClassNames(classes string) []string {
 	return names
 }
 
-func addTimelineWindows(data []byte, windows []server.MosaicWindow) ([]byte, error) {
+func addTimelineWindows(data []byte, windows []server.MosaicWindow, block float64) ([]byte, error) {
 	var report map[string]any
 	if err := json.Unmarshal(data, &report); err != nil {
 		return nil, err
 	}
-	report["timeline_windows"] = windows
+	report["timeline_windows"], report["block_size"] = windows, block
 	return json.Marshal(report)
 }

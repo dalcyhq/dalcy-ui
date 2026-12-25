@@ -124,8 +124,9 @@ For mosaics, the agent can request a detector matte and propose a masked pixelat
 detector boxes, not object silhouettes. Configure `--detect-classes` with the right class for the model. A face
 detector only finds faces; it does not establish that every person was found. Detection samples frames and can miss
 people between samples or during fast movement. The report names uncovered intervals, and the matte leaves long gaps
-uncovered. Dalcy reads a frame every 0.1 seconds for the matte, or less often when the range is longer than about
-290 seconds.
+uncovered. A mosaic also covers its clip during a dissolve, a fade or a wipe. It cannot follow a slide, a zoom or a cover,
+so the chat names the frames that stay without a mosaic. Dalcy reads a frame every 0.1 seconds for the matte, or less
+often when the range is longer than about 290 seconds.
 
 A short or weak detection of a real face can stay uncovered. Dalcy UI passes `--matte-track-peak 0.8` and
 `--matte-track-support 0.5`, which draw a tracked face only when one of its boxes scores 0.8 or three score 0.5, and
