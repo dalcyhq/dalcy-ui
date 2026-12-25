@@ -276,7 +276,10 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 		_, _ = w.Write(sel)
 	case "/agent/tool/propose_plan":
-		c.askReview(active) // before the request is read, so that a malformed one counts too
+		if !c.askReview(active) { // before the request is read, so that a malformed one counts too
+			http.Error(w, turnEnding, http.StatusConflict)
+			return
+		}
 		var plan mosaicPlanInput
 		if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
@@ -312,7 +315,10 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 		_, _ = w.Write(b)
 	case "/agent/tool/tighten":
-		c.askReview(active)
+		if !c.askReview(active) {
+			http.Error(w, turnEnding, http.StatusConflict)
+			return
+		}
 		var input struct { // the page reads these names in a request from Codex
 			Revision string `json:"revision"`
 			Clip     string `json:"clip"`
