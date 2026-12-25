@@ -27,7 +27,8 @@ const maxDetectionResponse = 900 << 10
 const matteEvery = "0.1"
 
 // These rules leave weak boxes on water, hands and foliage out of the matte. dalcy draws a track when one of its boxes
-// reaches matteTrackPeak or three reach matteTrackSupport, and draws its boxes only near one that reaches the support.
+// reaches matteTrackPeak or three reach matteTrackSupport, and draws its boxes only near one that reaches the support
+// or in a short weak stretch between two such parts.
 // A short or weak detection of a real face can stay uncovered. The README says how to make a matte without them.
 const (
 	matteTrackPeak    = "0.8"
