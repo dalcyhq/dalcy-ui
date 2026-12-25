@@ -311,12 +311,13 @@ func readTimeline(project, check []byte) (videoTimeline, error) {
 	return t, nil
 }
 
-// layerStep is a layer of the project. matte is the matte file of its mosaic. A late layer follows a cut, so its frames
+// layerStep is a layer of the project. mattes are the matte files of its mosaics. A late layer follows a cut, so its frames
 // do not count like those of the clips.
 type layerStep struct {
 	checkedStep
 	mosaic, late bool
-	matte        string
+	mosaics      int
+	mattes       []string
 }
 
 // layers gives the project's layers, and the frames that each range.cut removes, counted before that cut.
@@ -328,7 +329,9 @@ func (t videoTimeline) layers() (layers []layerStep, cuts [][2]int) {
 		case "layer.add":
 			layer := layerStep{checkedStep: step, late: len(cuts) > 0}
 			if i < len(t.ops) {
-				layer.mosaic, layer.matte = mosaicOf(t.ops[i])
+				mattes := mosaicsOf(t.ops[i])
+				layer.mosaics, layer.mosaic = len(mattes), len(mattes) > 0
+				layer.mattes = slices.DeleteFunc(mattes, func(matte string) bool { return matte == "" })
 			}
 			layers = append(layers, layer)
 		}
@@ -336,8 +339,8 @@ func (t videoTimeline) layers() (layers []layerStep, cuts [][2]int) {
 	return layers, cuts
 }
 
-// mosaicOf reports whether a layer has a mosaic, and gives the matte file of that mosaic.
-func mosaicOf(op map[string]any) (mosaic bool, matte string) {
+// mosaicsOf gives the matte file of each mosaic of a layer, or "" for a mosaic without one.
+func mosaicsOf(op map[string]any) (mattes []string) {
 	effects, _ := op["effects"].([]any)
 	for _, effect := range effects {
 		fields, _ := effect.(map[string]any)
@@ -345,16 +348,17 @@ func mosaicOf(op map[string]any) (mosaic bool, matte string) {
 		if !ok {
 			continue
 		}
-		mosaic = true
 		for _, key := range []string{"mask", "matte", "file"} {
 			fields, _ = value.(map[string]any)
 			value = fields[key]
 		}
-		if file, _ := value.(string); file != "" {
-			return true, filepath.ToSlash(filepath.Clean(file))
+		matte, _ := value.(string)
+		if matte != "" {
+			matte = filepath.ToSlash(filepath.Clean(matte))
 		}
+		mattes = append(mattes, matte)
 	}
-	return mosaic, ""
+	return mattes
 }
 
 // layerOnClip reports whether a layer over the given frames was made for the clip, as far as the frames tell. The mosaic

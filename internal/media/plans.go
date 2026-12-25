@@ -37,9 +37,11 @@ type Card struct {
 	Gen       int64           `json:"gen"` // the preview generation the stills and the draft are of
 	// State is making, previewing, ready (Apply may run), discarded (the preview was thrown away), changed (files
 	// changed since the preview), applying, applied, stale (the project changed) or failed.
-	State        string `json:"state"`
-	Note         string `json:"note,omitempty"`
-	ApplyRequest string `json:"apply_request,omitempty"` // the browser request that produced this Apply state
+	State string `json:"state"`
+	Note  string `json:"note,omitempty"`
+	// Warnings name the frames that the plan leaves without the mosaic they have.
+	Warnings     []string `json:"warnings,omitempty"`
+	ApplyRequest string   `json:"apply_request,omitempty"` // the browser request that produced this Apply state
 
 	records []record  // what each preview of the card read; Apply needs every one to still hold
 	atOp    bool      // use the first proposed step when the user supplied no program frame
@@ -116,7 +118,7 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if p := a.projects[s]; p.State != "ready" || p.revision != revision {
-		return nil, http.StatusConflict, "the project changed; get_selection gives the new revision"
+		return nil, http.StatusConflict, projectChanged
 	}
 	a.planN++
 	c := &Card{Key: a.planN, Origin: origin, Name: name, Base: revision, Frame: max(frame, 0), State: "making",
@@ -125,6 +127,8 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 	a.planRev[s]++
 	return c, 0, ""
 }
+
+const projectChanged = "the project changed; get_selection gives the new revision"
 
 // makePlan writes the card's ops to .dalcy/ui/ops/<key>.json, runs `dalcy edit plan` on them, and then previews the
 // plan. With replace, a layer.add with the ID of a layer in the project takes its place. With
@@ -150,10 +154,20 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replac
 	if err != nil {
 		return fail("failed", err.Error())
 	}
-	return a.finishPlan(s, c, res)
+	var settled []string
+	if beforeCuts { // the plan answers a detection, and the agent package has compared these layers with the old ones
+		for _, layer := range layerAdds(ops) {
+			if id, named := layer["id"].(string); named {
+				settled = append(settled, id)
+			}
+		}
+	}
+	return a.finishPlan(s, c, res, settled)
 }
 
-func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result) ([]byte, error) {
+// finishPlan puts the plan that dalcy made on the card and starts its preview. The card warns of the frames that lose a
+// mosaic, except one of the layers in settled.
+func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result, settled []string) ([]byte, error) {
 	fail := func(state, note string) ([]byte, error) {
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return nil, errors.New(note)
@@ -184,9 +198,11 @@ func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result) ([]byte
 	if err := yaml.Unmarshal([]byte(texts[1]), &candidate); err != nil || candidate.Output.FPS < 1 {
 		return fail("failed", "the saved plan has no valid output frame rate")
 	}
+	warnings := a.planWarnings(s, c.Base, out.Plan, texts, settled)
 	a.setCards(s, func() {
 		c.Plan, c.Candidate, c.Frames, c.Steps, c.Project, c.State = out.Plan, out.Candidate, out.Frames, out.Steps,
 			texts, "previewing"
+		c.Warnings = warnings
 		c.fps = candidate.Output.FPS
 		if c.atOp {
 			var steps []struct {
@@ -211,7 +227,39 @@ func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result) ([]byte
 		}
 	})
 	a.work.Go(func() { a.preview(s, c, "still") })
-	return res.Stdout, nil
+	if len(warnings) == 0 {
+		return res.Stdout, nil
+	}
+	var reply map[string]json.RawMessage
+	if err := json.Unmarshal(res.Stdout, &reply); err != nil {
+		return nil, err
+	}
+	reply["mosaic_warnings"], _ = json.Marshal(warnings) // strings always marshal
+	return json.Marshal(reply)
+}
+
+// planWarnings compares the mosaics of the plan with those of the project at base; texts are the two project files.
+func (a *App) planWarnings(s *server.Session, base, plan string, texts, settled []string) []string {
+	if doc, err := decodeProject([]byte(texts[0])); err == nil && !hasKey(doc, "matte") {
+		return nil
+	}
+	a.mu.Lock()
+	var live []byte
+	if p := a.projects[s]; p.revision == base {
+		live = p.Check
+	}
+	a.mu.Unlock()
+	// Without a check of the plan the warning says that the mosaics could not be compared.
+	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, "check", "--plan", plan, "--json")
+	if err != nil || res.ExitCode != 0 {
+		res.Stdout = nil
+	}
+	notes := uncoveredNotes([]byte(texts[0]), live, []byte(texts[1]), res.Stdout, settled...)
+	for i := range notes {
+		notes[i] = strings.NewReplacer("Undo the edit", "Discard this plan", "This edit", "This plan", "After this edit",
+			"After this plan").Replace(notes[i])
+	}
+	return notes
 }
 
 // write writes a file of the folder, making its folder first.
@@ -377,7 +425,14 @@ func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMess
 	if sel := a.sels[s]; sel != nil && sel.Program != nil {
 		frame = *sel.Program
 	}
+	p := a.projects[s]
 	a.mu.Unlock()
+	if p.State != "ready" || p.revision != revision {
+		return nil, errors.New(projectChanged)
+	}
+	if msg := mosaicRefusal(p.Ops, ops, replace, beforeCuts); msg != "" {
+		return nil, errors.New(msg)
+	}
 	c, _, msg := a.newCard(s, "agent", "Suggested edit", revision, ops, frame, true)
 	if c == nil {
 		return nil, errors.New(msg)
