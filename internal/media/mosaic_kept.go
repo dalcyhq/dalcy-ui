@@ -132,7 +132,7 @@ func (p mosaicProject) covers(matte string, start matteStart, clip mosaicTimelin
 			return false
 		}
 		kind, joined := transitionBetween(p.tracks, clip.Path, other.Path)
-		return (joined || other.Kind == "media") && !slices.Contains(stillTransitions, kind)
+		return movesClip(kind, joined, other)
 	})
 }
 

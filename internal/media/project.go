@@ -430,25 +430,7 @@ func hasSpatialLayer(ops []map[string]any) bool {
 			if _, ok := op["rect"]; ok {
 				return true
 			}
-			if hasSpatialKey(op["effects"]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func hasSpatialKey(value any) bool {
-	switch value := value.(type) {
-	case map[string]any:
-		for key, nested := range value {
-			if key == "transform" || key == "crop" || hasSpatialKey(nested) {
-				return true
-			}
-		}
-	case []any:
-		for _, item := range value {
-			if hasSpatialKey(item) {
+			if hasKey(op["effects"], "transform") || hasKey(op["effects"], "crop") {
 				return true
 			}
 		}
@@ -474,12 +456,8 @@ func shareFrames(window *server.MosaicWindow, tracks []timelineTrack, clips []mo
 			continue
 		}
 		kind, joined := transitionBetween(tracks, clip.Path, other.Path)
-		still := slices.Contains(stillTransitions, kind)
-		if other.Kind != "media" && (!joined || still) {
-			continue // a title, color or image over the clip, or blended with it, does not move the clip
-		}
-		if still {
-			if s, e := max(start, from), min(end, to); s < e {
+		if !movesClip(kind, joined, other) {
+			if s, e := max(start, from), min(end, to); s < e && other.Kind == "media" {
 				window.Shared = append(window.Shared, server.MosaicRange{Clip: other.Path, FromFrame: s, ToFrame: e})
 			}
 			continue
@@ -512,6 +490,12 @@ func shareFrames(window *server.MosaicWindow, tracks []timelineTrack, clips []mo
 			float64(clip.In+next-clip.Start)/float64(window.FPS))
 	}
 	window.FromFrame, window.ToFrame, window.Shared = 0, 0, nil
+}
+
+// movesClip reports whether a matte cannot lie on a clip while other is visible too, given the transition between them. A
+// title, color or image over the clip, or blended with it, does not move the clip.
+func movesClip(kind string, joined bool, other mosaicTimelineClip) bool {
+	return (joined || other.Kind == "media") && !slices.Contains(stillTransitions, kind)
 }
 
 // transitionBetween gives the kind of the transition between two neighbouring clips of one track, and whether the clips
