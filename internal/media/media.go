@@ -273,7 +273,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		_, _ = w.Write(b)
-	case "GET /", "GET /app.js", "GET /timeline.js", "GET /viewer.js", "GET /drawer.js", "GET /plans.js",
+	case "GET /", "GET /app.js", "GET /timeline.js", "GET /clip.js", "GET /viewer.js", "GET /drawer.js", "GET /plans.js",
 		"GET /style.css":
 		web.ServeFiles(w, r, a.web)
 	default:

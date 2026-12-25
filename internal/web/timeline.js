@@ -248,7 +248,7 @@ function controls() {
     "project-delete-confirm": projectAction,
     "draft-here": ask || noProject,
     "next-preview": ask || noProject ||
-      (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
+      (shown?.kind === "draft" && nextStart() < p.check.frames ? "" : "There is no later preview to play."),
     "full-preview": ask || noProject || (typeof vw === "object" && vw.progressive?.active ? "A full preview is already running." : ""),
     // Pausing needs nothing from dalcy-ui, and playback may wait for a section while the page reconnects.
     "play-pause": typeof vw === "object" && vw.playback?.requested ? "" :
