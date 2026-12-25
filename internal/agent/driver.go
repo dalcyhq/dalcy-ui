@@ -339,8 +339,10 @@ func (c *conv) prompt(edit bool) string {
 	}
 	if supportsMosaic(c.app.cfg.Guide) && c.app.cfg.DetectorConfigured {
 		text += "The installed dalcy guide supports the mosaic effect. For each eligible clip, use its detector matte as " +
-			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: 24}`; never substitute blur. Read the project " +
-			"and selection. Detect each clip's whole visible source time, from its in to its out, transitions included. " +
+			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: <pixels>}`; never substitute blur. " +
+			"Use the block size the user asks for, from 8 to 128. If the user names none, make the blocks an eighth as wide as the widest detected face in that layer, " +
+			"in project pixels: (box[2] - box[0]) * project width / 8, rounded, at least 24 and at most 128. " +
+			"Name the size you used in your answer. Read the project and selection. Detect each clip's whole visible source time, from its in to its out, transitions included. " +
 			"The detector result includes timeline_windows. Match every layer's from/to exactly to those " +
 			"program-frame ranges. Never reuse a matte on another source or time range. For an uncovered or unsupported " +
 			"detector window, include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
