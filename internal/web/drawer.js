@@ -1,6 +1,16 @@
 "use strict";
 
 // Chat state is streamed by revision. The optional point is a program time from the shown preview.
+// requestButtons is each button of a request in the chat: its key, its name and what it does. dalcy-ui reads the list as
+// JSON and gives the names to the chat agent (web.Buttons).
+const requestButtons = [
+  ["plan", "Create review plan", "in the chat, lets the agent make a plan to review; the project does not change"],
+  ["preview", "Prepare preview", "in the chat, allows what the agent asks for"],
+  ["decline", "Decline", "in the chat, refuses what the agent asks for"],
+  ["mosaic", "Prepare mosaic plan", "in the chat, asks the agent for the plan that a finished detection still lacks"]
+];
+const requestNames = Object.fromEntries(requestButtons);
+
 const dw = { st: null, missing: false, point: null, cards: [], confirm: false, clearing: null, switching: null,
   json: new Set() }; // json: the requests whose JSON is open
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
@@ -283,7 +293,7 @@ function showChat(st) {
     li.children[1].append(...askedLines(q).map((line) => tag("li", "", line)));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
-      const b = tag("button", "", allow ? (plan ? "Create review plan" : "Prepare preview") : "Decline");
+      const b = tag("button", "", requestNames[!allow ? "decline" : plan ? "plan" : "preview"]);
       b.type = "button";
       Object.assign(b.dataset, { action: "answer", id: q.id, allow: String(allow) });
       if (allow && plan) b.dataset.tip = "Makes a review card. Your project does not change.";
@@ -296,7 +306,7 @@ function showChat(st) {
     const li = tag("li", "card why-scope pending");
     li.append(tag("h2", "", "Prepare the mosaic review plan"),
       tag("p", "why note-line", "Detection finished, but no plan exists and the project is unchanged."));
-    const button = tag("button", "", "Prepare mosaic plan");
+    const button = tag("button", "", requestNames.mosaic);
     button.type = "button";
     button.dataset.action = "prepare-mosaic";
     li.append(button);

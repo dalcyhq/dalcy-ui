@@ -19,10 +19,13 @@
   <div id="project-picker" hidden>
     <label for="project-select">Project</label>
     <select id="project-select"></select>
-    <button id="project-create" type="button">+ New project</button>
+    <button id="project-create" type="button"
+        data-help="makes a new project and opens it">+ New project</button>
     <div class="project-actions">
-      <button id="project-rename" type="button">Rename</button>
-      <button id="project-delete" type="button" aria-haspopup="dialog">Delete</button>
+      <button id="project-rename" type="button"
+        data-help="gives the open project another name">Rename</button>
+      <button id="project-delete" type="button" aria-haspopup="dialog"
+        data-help="moves the open project to the trash after a question">Delete</button>
     </div>
   </div>
   <p id="project-status" class="note-line" role="alert"></p>
@@ -35,7 +38,8 @@
       <h2 id="preview-title">Result</h2>
       <div id="render-tools" class="tools" hidden>
         <button id="stop-full-preview" type="button"
-          data-tip="Stop rendering. What is ready stays; Play renders on.">Stop preview rendering</button>
+          data-tip="Stop rendering. What is ready stays; Play renders on."
+        data-help="stops rendering the preview and keeps the parts that are ready">Stop preview rendering</button>
       </div>
     </div>
     <div id="preview-navigation" aria-label="Preview timeline" hidden>
@@ -62,19 +66,25 @@
     </div>
     <div class="workspace-heading">
       <p id="viewer-label" class="facts-line" role="status">Loading the project…</p>
-      <button id="play-pause" type="button">Play</button>
-      <button id="ask-at-time" type="button">Ask about <span id="point-time">this time</span></button>
+      <button id="play-pause" type="button"
+        data-help="plays the preview; it reads Pause while the preview plays">Play</button>
+      <button id="ask-at-time" type="button"
+        data-help="attaches the time shown in the preview to the next chat message">Ask about <span id="point-time">this time</span></button>
     </div>
     <p class="why note-line" role="status"></p>
-    <p id="final" class="facts-line"><button id="final-render" type="button">Render video</button>
-      <span id="final-state" role="status"></span> <a id="final-save" download hidden>Save to phone</a>
-      <button type="button" data-action="open-youtube" aria-haspopup="dialog">YouTube</button></p>
+    <p id="final" class="facts-line"><button id="final-render" type="button"
+        data-help="renders the whole finished program to an MP4 file">Render video</button>
+      <span id="final-state" role="status"></span> <a id="final-save" download hidden
+        data-help="saves the rendered MP4 file on the device that shows this page, a computer or a phone; it appears beside Render video when the render is done">Save video</a>
+      <button type="button" data-action="open-youtube" aria-haspopup="dialog"
+        data-help="opens the sign-in and the upload form for YouTube">YouTube</button></p>
     </div>
     <section id="sources" aria-labelledby="sources-title">
       <h2 id="sources-title">Sources <span id="sources-count" class="facts-line"></span></h2>
       <p id="timeline-status" class="note-line" role="status"></p>
       <div id="import" class="why-scope">
-        <button id="add-clips" type="button" disabled>Add clips</button>
+        <button id="add-clips" type="button" disabled
+        data-help="copies videos, sounds and pictures from the device that shows this page into the project folder">Add clips</button>
         <input id="import-files" type="file" accept="video/mp4,video/quicktime,image/png,image/jpeg,audio/mpeg,audio/wav,audio/mp4,.mp4,.mov,.m4v,.mkv,.webm,.avi,.mxf,.m4a,.wav,.mp3,.aac,.flac,.png,.jpg,.jpeg" multiple hidden>
         <p class="why note-line" role="status"></p>
         <ul id="import-state"></ul>
@@ -88,8 +98,10 @@
     <details id="applied" class="why-scope" open>
       <summary data-tip="Oldest first. Use the chat to change or undo one.">Applied changes <span id="applied-count" class="facts-line"></span></summary>
       <div class="edit-buttons">
-        <button type="button" id="edit-undo">Undo last change</button>
-        <button type="button" id="edit-redo">Redo</button>
+        <button type="button" id="edit-undo"
+        data-help="takes back the last applied plan or direct edit">Undo last change</button>
+        <button type="button" id="edit-redo"
+        data-help="brings back the change that Undo last change took back">Redo</button>
       </div>
       <p class="why note-line" role="status"></p>
       <ol id="applied-list" aria-label="Applied changes"></ol>
@@ -102,20 +114,25 @@
   <div class="drawer-header">
     <h2 id="drawer-heading">Claude</h2>
     <div id="drawer-agent" role="group" aria-label="Chat agent">
-      <button id="agent-claude" type="button" data-tip="Each agent keeps its own conversation" aria-pressed="true">Claude</button>
-      <button id="agent-codex" type="button" data-tip="Each agent keeps its own conversation" aria-pressed="false">Codex</button>
+      <button id="agent-claude" type="button" data-tip="Each agent keeps its own conversation" aria-pressed="true"
+        data-help="switches the chat to Claude, which has a conversation of its own">Claude</button>
+      <button id="agent-codex" type="button" data-tip="Each agent keeps its own conversation" aria-pressed="false"
+        data-help="switches the chat to Codex, which has a conversation of its own">Codex</button>
     </div>
   </div>
   <p id="drawer-agent-note" class="note-line" role="status"></p>
   <p id="drawer-status" class="facts-line">Connecting…</p>
-  <p class="facts-line"><button id="new-conversation" type="button">New conversation</button>
-    <button id="restart" type="button">Restart Claude</button></p>
+  <p class="facts-line"><button id="new-conversation" type="button"
+        data-help="clears the conversation and starts a new one">New conversation</button>
+    <button id="restart" type="button"
+        data-help="stops the chat agent, which the next message starts again; it names the agent that is chosen">Restart Claude</button></p>
   <p id="drawer-hidden" class="note-line"></p>
   <ol id="drawer-log"></ol>
   <ul id="drawer-requests"></ul>
   <section id="chat-proposal" class="card" aria-label="Latest plan" hidden>
     <h3 id="chat-proposal-title"></h3>
-    <button type="button" data-action="review-plans" aria-haspopup="dialog">Review plans</button>
+    <button type="button" data-action="review-plans" aria-haspopup="dialog"
+        data-help="opens the plans with their changes and pictures">Review plans</button>
   </section>
   <p id="drawer-note" class="note-line" role="status"></p>
   <p id="drawer-why" class="note-line" role="status"></p>
@@ -123,7 +140,8 @@
   <ul id="drawer-chips" aria-label="The next message carries"></ul>
   <form id="drawer-form">
     <textarea id="drawer-text" rows="3" aria-label="Message Claude" placeholder="Tell Claude what to change"></textarea>
-    <button id="drawer-send" type="submit">Send</button>
+    <button id="drawer-send" type="submit"
+        data-help="sends the chat message">Send</button>
   </form>
   </aside>
 </main>
@@ -131,8 +149,10 @@
   <h2 id="project-delete-title">Delete project?</h2>
   <p id="project-delete-message"></p>
   <div class="project-actions">
-    <button id="project-delete-cancel" type="button" autofocus>Cancel</button>
-    <button id="project-delete-confirm" type="button">Move to trash</button>
+    <button id="project-delete-cancel" type="button" autofocus
+        data-help="closes the question and keeps the project">Cancel</button>
+    <button id="project-delete-confirm" type="button"
+        data-help="moves the project to the trash">Move to trash</button>
   </div>
 </dialog>
 <dialog id="plan-review" aria-labelledby="plan-review-title">
@@ -151,10 +171,13 @@
       <button type="button" data-action="close-youtube" aria-label="Close YouTube">×</button>
     </div>
     <p id="youtube-state" role="status"></p>
-    <p id="youtube-signed-out"><button id="youtube-signin" type="button">Sign in to YouTube</button></p>
-    <p id="youtube-signed-in" hidden><button id="youtube-signout" type="button">Sign out</button></p>
+    <p id="youtube-signed-out"><button id="youtube-signin" type="button"
+        data-help="opens the Google sign-in">Sign in to YouTube</button></p>
+    <p id="youtube-signed-in" hidden><button id="youtube-signout" type="button"
+        data-help="signs dalcy-ui out of YouTube">Sign out</button></p>
     <p id="youtube-needs-render" hidden>Render the video before uploading.
-      <button id="youtube-render" type="button">Render video</button></p>
+      <button id="youtube-render" type="button"
+        data-help="in the YouTube window, renders the video that the upload needs">Render video</button></p>
     <div id="youtube-form" hidden>
     <label>Title (<span id="youtube-count">0</span>/100) <input id="youtube-title" maxlength="100"></label>
     <label>Description <textarea id="youtube-description" maxlength="5000" rows="3"></textarea></label>
@@ -162,7 +185,8 @@
       <option>public</option></select></label>
     <label><input id="youtube-kids" type="checkbox"> Made for kids</label>
     <label><input id="youtube-paid" type="checkbox"> Paid product placement</label>
-    <p><button id="youtube-upload" type="button">Upload the rendered video</button></p>
+    <p><button id="youtube-upload" type="button"
+        data-help="uploads the rendered video to YouTube with the title and privacy of the form">Upload the rendered video</button></p>
     </div>
     <p id="youtube-upload-state" role="status"></p>
     <p class="why note-line" role="status"></p>

@@ -24,6 +24,7 @@ import (
 
 	"github.com/dalcyhq/dalcy-ui/internal/sandbox"
 	"github.com/dalcyhq/dalcy-ui/internal/server"
+	"github.com/dalcyhq/dalcy-ui/internal/web"
 )
 
 // allowedTools is exactly the tool list the launch must give Claude. Any other list means the installed Claude changed,
@@ -344,6 +345,14 @@ func (c *conv) prompt(edit bool) string {
 	}
 	text += " To change a layer that the project already has with propose_plan, give the layer.add its id and set replace to true; " +
 		"it then keeps its place in the list."
+	text += "\n\nThe buttons of the dalcy-ui page are listed here with what each does. When you tell the user to use a button, use its " +
+		"name from this list, and name no button that is not in it. A button is shown only when it applies.\n" + web.Buttons()
+	if supportsMatteSource(c.app.cfg.Guide) {
+		text += "\nWhen you put a detector matte into a clip's own effects, write the matte_source of the detector result as its " +
+			"source: {file: <matte_file>, source: <matte_source>}. The matte then follows the clip's source frames when the user " +
+			"trims, splits or speeds up the clip. Keep source when you edit such a clip. dalcy refuses source on a clip with " +
+			"smooth, and in a layer, so leave it out there.\n"
+	}
 	text += "\n\nDetector and privacy edits:\n"
 	if !c.app.cfg.DetectorConfigured {
 		text += "No local object detector is configured. If the user requests automatic detection or masking, say so and do not claim that you checked footage. "
@@ -393,6 +402,8 @@ func supportsMosaic(guide string) bool { return strings.Contains(guide, "- `mosa
 func supportsMatteSpeed(guide string) bool {
 	return strings.Contains(guide, "- `layer.matte` takes `file`, `speed`")
 }
+
+func supportsMatteSource(guide string) bool { return strings.Contains(guide, "`matte_source`") }
 
 func (c *conv) launch(args []string, state string, codex *codexRun) error {
 	cfg := c.app.profile(c.st.Agent)

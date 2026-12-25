@@ -4,6 +4,15 @@
 // the list; dalcy-ui keeps it out of the project file, so previews and renders leave it out. "Undo last change" and
 // "Redo" step through the applied plans and the chat agent's direct edits.
 
+// editButtons is each button of a row: its key, its name and what it does. dalcy-ui reads the list as JSON and gives the
+// names to the chat agent (web.Buttons).
+const editButtons = [
+  ["on", "On", "on an applied change, says that the change is on; a click turns it off"],
+  ["off", "Off", "on an applied change, says that the change is off; a click turns it on"],
+  ["delete", "Delete", "on an applied change, deletes the change after a question; this cannot be undone"]
+];
+const editNames = Object.fromEntries(editButtons);
+
 // ed is the buttons of the list's rows (controls() sets them) and the change that is running.
 const ed = { buttons: [], busy: false, seq: 0 };
 
@@ -50,8 +59,8 @@ function editControls(li, edit, title) {
   const off = edit.key !== undefined, box = el("div", "edit-buttons");
   li.classList.toggle("edit-off", off);
   for (const [action, text, label] of [
-    ["edit-toggle", off ? "Off" : "On", (off ? "Turn on " : "Turn off ") + title],
-    ["edit-delete", "Delete", "Delete " + title],
+    ["edit-toggle", off ? editNames.off : editNames.on, (off ? "Turn on " : "Turn off ") + title],
+    ["edit-delete", editNames.delete, "Delete " + title],
   ]) {
     const b = el("button", "", text);
     b.type = "button";

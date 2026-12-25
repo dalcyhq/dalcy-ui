@@ -13,18 +13,20 @@ import (
 )
 
 // docClip is a clip as the project file has it. Its own effects can have mosaics. dalcy plays the matte of such a mosaic
-// from the clip's first frame, whatever the clip's in point is.
+// from the clip's first frame, whatever the clip's in point is, unless the matte has a source: it then follows the media file.
 type docClip struct {
 	id, file string // file is the clip's media file
 	in, out  int    // source frames; out is math.MaxInt32 when the file does not say
 	rest     string // every setting of the clip that is not known to leave its picture in its place
+	unsped   string // rest without the speed, which a matte with a source follows
 	mosaics  []clipMosaic
 }
 
 // clipMosaic is one mosaic of a clip. mask is "" for one that covers the whole picture.
 type clipMosaic struct {
-	mask   string
-	effect any
+	mask     string
+	bySource bool // the matte has a source
+	effect   any
 }
 
 // These settings leave each source frame of a clip in its place under the clip's mosaic. The frame check compares media, in
@@ -73,6 +75,9 @@ func docClips(doc map[string]any) map[string]docClip {
 					mosaic, _ := value.(map[string]any)
 					if mosaic["mask"] != nil {
 						m.mask = canon(mosaic["mask"])
+						mask, _ := mosaic["mask"].(map[string]any)
+						matte, _ := mask["matte"].(map[string]any)
+						m.bySource = matte["source"] != nil && len(mask) == 1
 					}
 					c.mosaics = append(c.mosaics, m)
 					if other := otherThan(mosaic, mosaicFieldsInPlace); len(other) > 0 {
@@ -88,10 +93,17 @@ func docClips(doc map[string]any) map[string]docClip {
 				}
 			}
 			c.rest = canon(rest)
+			rest[0] = otherThan(fields, append([]string{"speed"}, clipFieldsInPlace...))
+			c.unsped = canon(rest)
 			clips[fmt.Sprintf("tracks[%d].clips[%d]", t, i)] = c
 		}
 	}
 	return clips
+}
+
+// follows reports whether c has a mosaic with mask whose matte follows the source frames of the clip.
+func (c docClip) follows(mask string) bool {
+	return slices.ContainsFunc(c.mosaics, func(m clipMosaic) bool { return m.mask == mask && m.bySource })
 }
 
 func (c docClip) has(mask string) bool {
@@ -212,9 +224,11 @@ func lostOf(before, after mosaicProject, old, next map[string]docClip, file, mas
 		for _, from := range before.Clips {
 			was := old[from.Path]
 			// The matte plays from the clip's first frame, so it stays in its place while the clip starts at the same source frame
-			// and nothing else moves its picture. dalcy itself refuses a matte that is too short.
-			fits = fits || mask != "" && now.has(mask) && was.has(mask) && was.file == file && from.In == clip.In &&
-				from.Speed == clip.Speed && was.rest == now.rest
+			// and nothing else moves its picture. One with a source stays in its place at any start and speed. dalcy itself
+			// refuses a matte that is too short.
+			fits = fits || mask != "" && now.has(mask) && was.has(mask) && was.file == file &&
+				(from.In == clip.In && from.Speed == clip.Speed && was.rest == now.rest ||
+					now.follows(mask) && was.unsped == now.unsped)
 		}
 		if fits {
 			continue
