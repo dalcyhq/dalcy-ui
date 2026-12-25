@@ -313,6 +313,66 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		a.mu.Unlock()
 		return true, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 	}
+	// seriesReadset is what the sections before j read, or every source of the project when j is the first.
+	seriesReadset := func() (record, error) {
+		a.mu.Lock()
+		series := j.viewer.series
+		if series != nil && series.revision == j.Revision && series.token == j.Token && series.readset != nil {
+			defer a.mu.Unlock()
+			return *series.readset, nil
+		}
+		a.mu.Unlock()
+		return a.projectMediaReadset(ctx, s, j)
+	}
+	setSeriesReadset := func(r record) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if series := j.viewer.series; j.viewer.cur == j && series != nil && series.revision == j.Revision &&
+			series.token == j.Token {
+			series.readset = &r
+		}
+	}
+	// serveSavedSection serves the saved section that a lookup put in j's folder. It returns why it could not.
+	serveSavedSection := func(cached record, mode string) (string, string) {
+		if !cached.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
+			return "", "project inputs changed while restoring the saved preview segment"
+		}
+		url, err := s.Register(filepath.Join(j.dir, "draft.mp4"))
+		if err != nil {
+			return "", "saved preview segment could not be served: " + err.Error()
+		}
+		if !cached.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
+			return "", "project inputs changed while serving the saved preview segment"
+		}
+		a.mu.Lock()
+		j.artifactPath = filepath.Join(j.dir, "draft.mp4")
+		j.CacheStored = true
+		j.CacheMode = mode
+		a.mu.Unlock()
+		return url, ""
+	}
+	// useSavedSection serves a saved section of a Full preview without the folder's queue, which a sheet or a render may
+	// hold for long. Anything but a hit is left to the lookup that j makes once it holds the queue, which reports it.
+	useSavedSection := func() (bool, bool) {
+		settings, ok := a.progressiveCacheConfig(j)
+		if !ok {
+			return false, false
+		}
+		previous, err := seriesReadset()
+		if err != nil || !previous.stillContext(ctx, a.folder, &a.hashes) {
+			return false, false
+		}
+		cached, hit, mode, reason, err := a.lookupProgressiveSegment(ctx, j, settings, j.dir)
+		if err == nil && hit {
+			if url, failure := serveSavedSection(cached, mode); failure == "" {
+				setSeriesReadset(cached)
+				a.setJob(s, j, func() { j.CacheLookupReason = reason })
+				return true, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
+			}
+		}
+		_ = a.remove(j.dir) // a render must not write into a file that is linked to a saved one
+		return false, false
+	}
 	_, cacheable := a.draftSettings(j, args)
 	if j.Progressive {
 		cacheable = false // every segment must record and match the inputs used by the first segment
@@ -321,6 +381,11 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	}
 	if rangeCacheable {
 		if hit, done := useSavedRange(); hit {
+			return nil, record{}, done
+		}
+	}
+	if j.Progressive {
+		if hit, done := useSavedSection(); hit {
 			return nil, record{}, done
 		}
 	}
@@ -385,19 +450,12 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 	var previousReadset *record
 	var progressiveReadset record
 	if j.Progressive {
-		a.mu.Lock()
-		if j.viewer.series != nil && j.viewer.series.revision == j.Revision && j.viewer.series.token == j.Token {
-			previousReadset = j.viewer.series.readset
+		previous, err := seriesReadset()
+		if err != nil {
+			return end("failed", "project media could not be pinned for the full preview: "+err.Error())
 		}
-		a.mu.Unlock()
-		if previousReadset == nil {
-			snapshot, err := a.projectMediaReadset(ctx, s, j)
-			if err != nil {
-				return end("failed", "project media could not be pinned for the full preview: "+err.Error())
-			}
-			previousReadset = &snapshot
-		}
-		if previousReadset != nil && !previousReadset.stillContext(ctx, a.folder, &a.hashes) {
+		previousReadset = &previous
+		if !previousReadset.stillContext(ctx, a.folder, &a.hashes) {
 			return end("failed", "project media changed between preview segments")
 		}
 		if settings, ok := a.progressiveCacheConfig(j); ok {
@@ -411,29 +469,13 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 			}
 			if len(cached.files) > 0 {
 				previousReadset = &cached
-				a.mu.Lock()
-				if j.viewer.cur == j && j.viewer.series != nil && j.viewer.series.revision == j.Revision &&
-					j.viewer.series.token == j.Token {
-					j.viewer.series.readset = &cached
-				}
-				a.mu.Unlock()
+				setSeriesReadset(cached)
 			}
 			if hit {
-				if !cached.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
-					return end("failed", "project inputs changed while restoring the saved preview segment")
+				url, failure := serveSavedSection(cached, savedMode)
+				if failure != "" {
+					return end("failed", failure)
 				}
-				url, err := s.Register(filepath.Join(j.dir, "draft.mp4"))
-				if err != nil {
-					return end("failed", "saved preview segment could not be served: "+err.Error())
-				}
-				if !cached.stillContext(ctx, a.folder, &a.hashes) || !a.holds(j.Revision) {
-					return end("failed", "project inputs changed while serving the saved preview segment")
-				}
-				a.mu.Lock()
-				j.artifactPath = filepath.Join(j.dir, "draft.mp4")
-				j.CacheStored = true
-				j.CacheMode = savedMode
-				a.mu.Unlock()
 				return nil, record{}, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 			}
 		} else {
