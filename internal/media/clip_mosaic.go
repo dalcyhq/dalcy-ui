@@ -1,6 +1,7 @@
 package media
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -97,6 +98,21 @@ func (c docClip) has(mask string) bool {
 	return slices.ContainsFunc(c.mosaics, func(m clipMosaic) bool { return m.mask == mask })
 }
 
+// label names the clip at path to the user.
+func (c docClip) label(path string) string {
+	if c.id != "" {
+		return fmt.Sprintf("clip %q", c.id)
+	}
+	return path
+}
+
+// framesUnknown reports whether err keeps the frames of the clips in doc unknown. The steps of the ops tell only what a
+// range.cut removes, so a check without them is enough for a project without one.
+func framesUnknown(doc map[string]any, err error) bool {
+	ops, _ := doc["ops"].([]any)
+	return err != nil && (!errors.Is(err, errNoSteps) || slices.ContainsFunc(ops, func(op any) bool { return opName(op) == "range.cut" }))
+}
+
 // newClipMosaics gives the mosaics on the clips of next whose mask no clip of old had over the same footage.
 func newClipMosaics(old, next map[string]docClip) (effects []any) {
 	for _, path := range slices.Sorted(maps.Keys(next)) {
@@ -127,8 +143,15 @@ func lostOnClips(live, liveCheck, edit, editCheck []byte) []string {
 	newDoc, err := decodeProject(edit)
 	before, errBefore := readMosaicProject(live, liveCheck)
 	after, errAfter := readMosaicProject(edit, editCheck)
-	if err != nil || errBefore != nil || errAfter != nil {
-		return []string{mosaicsUnchecked}
+	if err != nil || framesUnknown(oldDoc, errBefore) || framesUnknown(newDoc, errAfter) {
+		var labels []string
+		for _, path := range slices.Sorted(maps.Keys(old)) {
+			if c := old[path]; len(c.mosaics) > 0 {
+				labels = append(labels, c.label(path))
+			}
+		}
+		return []string{fmt.Sprintf("dalcy-ui could not check whether this edit leaves the mosaic of %s in its place. Look at it "+
+			"before you render.", strings.Join(labels, ", "))}
 	}
 	if before.FPS != after.FPS {
 		return []string{fpsUnchecked(before.FPS, after.FPS)}
@@ -144,10 +167,7 @@ func lostOnClips(live, liveCheck, edit, editCheck []byte) []string {
 				continue
 			}
 			seen[key] = true
-			label := clip.Path
-			if owner.id != "" {
-				label = fmt.Sprintf("clip %q", owner.id)
-			}
+			label := owner.label(clip.Path)
 			kept := slices.ContainsFunc(after.Clips, func(c mosaicTimelineClip) bool {
 				now := next[c.Path]
 				return now.file == owner.file && now.has(m.mask)

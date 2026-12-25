@@ -25,10 +25,12 @@ type matteLayer struct {
 	matteUse
 }
 
+var errNoSteps = errors.New("dalcy check gives no frame-accurate steps")
+
 func readMosaicProject(data, check []byte) (mosaicProject, error) {
 	t, err := readTimeline(data, check)
 	if err == nil && len(t.Steps) != len(t.ops) {
-		err = errors.New("dalcy check gives no frame-accurate steps")
+		err = errNoSteps
 	}
 	p := mosaicProject{videoTimeline: t, keys: clipKeys(t)}
 	layers, cuts := t.layers()
