@@ -168,7 +168,7 @@ compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. C
 face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
-current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@4c55bd605cbd42f45cff5a728337a0177140710e`.
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@dd9d5479dab46b9aad653d9bbb4abec26d9e2dc2`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
