@@ -4,6 +4,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -724,6 +725,7 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 		}
 	}
 	var mosaicOps []mosaicLayer
+	cut := false
 	for _, raw := range ops {
 		var op struct {
 			Name    string                       `json:"op"`
@@ -731,7 +733,16 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			To      json.RawMessage              `json:"to"`
 			Effects []map[string]json.RawMessage `json:"effects"`
 		}
-		if json.Unmarshal(raw, &op) != nil || op.Name != "layer.add" {
+		if json.Unmarshal(raw, &op) != nil {
+			return false, nil, "An op of the plan is not a valid JSON object."
+		}
+		if op.Name == "clip.level" {
+			return false, nil, "clip.level turns the picture under the mosaic. Plan it alone, and detect again after the user applies it."
+		}
+		if op.Name == "range.cut" {
+			cut = true
+		}
+		if op.Name != "layer.add" {
 			continue
 		}
 		for _, effect := range op.Effects {
@@ -742,20 +753,16 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			if !ok {
 				continue
 			}
-			var value struct {
-				Size float64 `json:"size"`
-				Mask struct {
-					Invert bool `json:"invert"`
-					Matte  struct {
-						File string `json:"file"`
-					} `json:"matte"`
-				} `json:"mask"`
+			if cut {
+				return false, nil, "A range.cut before a mosaic layer moves the frames under it. Put the mosaic layers first."
 			}
-			if json.Unmarshal(mosaic, &value) != nil || value.Mask.Matte.File == "" {
+			value, plain := plainMosaic(raw, mosaic, len(op.Effects)*len(effect))
+			if !plain {
+				return false, nil, "A mosaic layer has only op, id, from, to and the one effect `mosaic: {size, mask: {matte: {file}}}`. " +
+					"Any other field, such as rect, invert, window or qualifier, can leave the subject bare. Leave it out."
+			}
+			if value.Mask.Matte.File == "" {
 				return false, nil, "A mosaic layer is missing its detector matte. Use the exact matte_file returned by detect_objects."
-			}
-			if value.Mask.Invert {
-				return false, nil, "A mosaic with an inverted matte covers everything except the detected subject. Leave invert out of the mask."
 			}
 			file := filepath.ToSlash(filepath.Clean(value.Mask.Matte.File))
 			detection, ok := byMatte[file]
@@ -871,6 +878,33 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 	}
 	warnings = append(warnings, emptyWarnings(detections, mosaicOps)...)
 	return true, append(warnings, sharedWarnings(detections, mosaicOps)...), ""
+}
+
+type mosaicEffect struct {
+	Size float64 `json:"size"`
+	Mask struct {
+		Matte struct {
+			File string `json:"file"`
+		} `json:"matte"`
+	} `json:"mask"`
+}
+
+// plainMosaic reads the mosaic of a layer that has effects effects. It reports whether the layer has only the fields of
+// the form that the agent is told to write: every other field that dalcy takes can keep the mosaic off the subject.
+func plainMosaic(layer, mosaic json.RawMessage, effects int) (mosaicEffect, bool) {
+	var fields map[string]json.RawMessage
+	var value mosaicEffect
+	strict := json.NewDecoder(bytes.NewReader(mosaic))
+	strict.DisallowUnknownFields()
+	if effects != 1 || json.Unmarshal(layer, &fields) != nil || strict.Decode(&value) != nil {
+		return value, false
+	}
+	for name := range fields {
+		if !slices.Contains([]string{"op", "id", "from", "to", "effects"}, name) {
+			return value, false
+		}
+	}
+	return value, true
 }
 
 // mosaicGap is a part of a detected clip's visible time that no mosaic layer of the plan covers.

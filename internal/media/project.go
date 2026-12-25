@@ -46,6 +46,7 @@ type Project struct {
 }
 
 type mosaicTimelineClip struct {
+	ID    string `json:"id"`
 	Track int    `json:"track"`
 	Path  string `json:"path"`
 	Kind  string `json:"kind"`
@@ -231,6 +232,13 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			windows = append(windows, window)
 			continue
 		}
+		if slices.ContainsFunc(p.Ops, func(op map[string]any) bool {
+			return op["op"] == "clip.level" && (clip.ID == "" || op["id"] == clip.ID)
+		}) {
+			window.Reason = "the clip is levelled, so source-space detector boxes cannot be aligned safely"
+			windows = append(windows, window)
+			continue
+		}
 		if reason := clipSpatialReason(live, clip.Path); reason != "" {
 			window.Reason = reason
 			windows = append(windows, window)
@@ -394,11 +402,15 @@ func shareFrames(window *server.MosaicWindow, tracks []timelineTrack, clips []mo
 	from, to := window.FromFrame, window.ToFrame
 	for _, other := range clips {
 		start, end := max(clip.Start, other.Start), min(clip.End, other.End)
-		if other.Path == clip.Path || other.Kind != "media" || start >= end {
+		if other.Path == clip.Path || start >= end {
 			continue
 		}
 		kind, joined := transitionBetween(tracks, clip.Path, other.Path)
-		if slices.Contains(stillTransitions, kind) {
+		still := slices.Contains(stillTransitions, kind)
+		if other.Kind != "media" && (!joined || still) {
+			continue // a title, color or image over the clip, or blended with it, does not move the clip
+		}
+		if still {
 			if s, e := max(start, from), min(end, to); s < e {
 				window.Shared = append(window.Shared, server.MosaicRange{Clip: other.Path, FromFrame: s, ToFrame: e})
 			}
@@ -457,6 +469,10 @@ func clipPlace(path string) (track, index int, ok bool) {
 		track >= 0 && index >= 0
 }
 
+// stillEffects are the clip effects that leave the picture where it is. The others, transform and stabilize, move it.
+var stillEffects = strings.Fields(`opacity color curves lut balance vignette blur sharpen mosaic chroma_key luma_key
+	shape_mask video_denoise fade_in fade_out audio_eq hum denoise compress pan pitch`)
+
 func clipSpatialReason(data []byte, path string) string {
 	var doc struct {
 		Tracks []struct {
@@ -474,9 +490,8 @@ func clipSpatialReason(data []byte, path string) string {
 	}
 	for _, effect := range doc.Tracks[track].Clips[index].Effects {
 		for name := range effect {
-			switch strings.ToLower(name) {
-			case "transform", "crop":
-				return "the clip is cropped or transformed, so source-space detector boxes cannot be aligned safely"
+			if !slices.Contains(stillEffects, name) {
+				return "the clip can be cropped or transformed by its " + name + " effect, so source-space detector boxes cannot be aligned safely"
 			}
 		}
 	}
