@@ -15,9 +15,9 @@ import (
 const progressiveCacheKeysWait = 15 * time.Second
 
 // carryProgressiveCache moves the saved segments of an earlier revision to the project as it is now, and drops those the
-// edit changed. dalcy's key of a draft covers the FFmpeg version, the arguments, the filter graph and the stamps of the
+// edit changed, keeping those aside for a later revision. dalcy's key of a draft covers the FFmpeg version, the arguments, the filter graph and the stamps of the
 // files it reads, so a segment is what a render would write now if its key is the same and the bytes of every file it
-// read but the project file are too. It returns nil when it cannot tell, or when no segment is left.
+// read but the project file are too. It returns nil when it cannot tell, or when no segment has a key.
 func (a *App) carryProgressiveCache(ctx context.Context, m progressiveCacheManifest,
 	settings progressiveCacheSettings) *progressiveCacheManifest {
 	if m.Settings.Version != settings.Version || m.Settings.Runner != settings.Runner || m.Inputs == "" {
@@ -32,20 +32,35 @@ func (a *App) carryProgressiveCache(ctx context.Context, m progressiveCacheManif
 	if inputs, err := a.progressiveCacheInputs(ctx, old); err != nil || inputs != m.Inputs {
 		return nil
 	}
-	saved := slices.DeleteFunc(slices.Clone(m.Segments), func(s progressiveCacheSegment) bool {
-		return s.Key == "" || s.To > settings.Frames
-	})
+	saved := slices.DeleteFunc(m.files(), func(s progressiveCacheSegment) bool { return s.Key == "" })
 	if len(saved) == 0 {
 		return nil
 	}
-	keys, err := a.draftKeys(ctx, saved)
+	keys, err := a.draftKeys(ctx, slices.DeleteFunc(slices.Clone(saved), func(s progressiveCacheSegment) bool {
+		return s.To > settings.Frames
+	}))
 	if err != nil {
 		return nil
 	}
-	m.Segments = slices.DeleteFunc(saved, func(s progressiveCacheSegment) bool { return keys[[2]int{s.From, s.To}] != s.Key })
-	if len(m.Segments) == 0 {
-		return nil
+	m.Segments, m.Parked = nil, nil
+	taken := map[string]bool{}
+	for _, s := range saved {
+		// One segment for each place: two of one range with one key render the same.
+		place := fmt.Sprintf("%s:%d:%d", s.Mode, s.From, s.To)
+		now := keys[[2]int{s.From, s.To}]
+		if s.To <= settings.Frames && (now == s.Key || slices.Contains(s.Also, now)) && !taken[place] {
+			taken[place] = true
+			if now != s.Key {
+				was := s
+				s.Key, s.Also = now, slices.DeleteFunc(slices.Clone(s.Also), func(k string) bool { return k == now })
+				s.knownAs(was)
+			}
+			m.Segments = append(m.Segments, s)
+		} else {
+			m.park(s)
+		}
 	}
+	slices.SortStableFunc(m.Segments, func(a, b progressiveCacheSegment) int { return a.From - b.From })
 	if old.digest, err = digestContext(ctx, a.folder, old.files, links, &a.hashes); err != nil {
 		return nil
 	}
@@ -77,10 +92,15 @@ func (a *App) progressiveCacheInputs(ctx context.Context, r record) (string, err
 func (a *App) draftKeys(ctx context.Context, segments []progressiveCacheSegment) (map[[2]int]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, progressiveCacheKeysWait)
 	defer cancel()
-	ranges := make([]string, len(segments))
-	for i, s := range segments {
-		ranges[i] = fmt.Sprintf("%df-%df", s.From, s.To)
+	if len(segments) == 0 {
+		return map[[2]int]string{}, nil
 	}
+	var ranges []string
+	for _, s := range segments {
+		ranges = append(ranges, fmt.Sprintf("%df-%df", s.From, s.To))
+	}
+	slices.Sort(ranges)
+	ranges = slices.Compact(ranges)
 	res, err := a.run.Run(ctx, sandbox.DalcyRead, a.folder, "graph", "--draft-ranges", strings.Join(ranges, ","), "--json")
 	if err != nil {
 		return nil, err

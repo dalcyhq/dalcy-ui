@@ -41,6 +41,7 @@ type projectOwner struct {
 	since time.Time // when the file's content was first seen
 	torn  bool      // the last look met a file that was being written
 	hist  watchedFile
+	off   watchedFile // the turned-off edits
 
 	// These belong to the file's content and are cleared when it changes.
 	answer *checkAnswer // a good one
@@ -68,14 +69,15 @@ type checkRun struct {
 	done    chan checkAnswer
 }
 
-// shownProject is what was last published: the state, the key of the file it is of, the error, and the key of the
-// history its applied edits came from.
-type shownProject struct{ state, key, err, hist string }
+// shownProject is what was last published: the state, the key of the file it is of, the error, and the keys of the
+// history its applied edits came from and of the turned-off edits.
+type shownProject struct{ state, key, err, hist, off string }
 
 // ownProject registers the session's owner and starts it.
 func (a *App) ownProject(s *server.Session) {
 	o := &projectOwner{app: a, s: s, times: a.times, kick: make(chan struct{}, 1), commit: make(chan projectCommit),
-		file: watchedFile{name: projectFile}, hist: watchedFile{name: appliedFile}, limit: a.times.limit}
+		file: watchedFile{name: projectFile}, hist: watchedFile{name: appliedFile},
+		off: watchedFile{name: offFile}, limit: a.times.limit}
 	a.mu.Lock()
 	a.owners[s] = o
 	a.mu.Unlock()
@@ -197,6 +199,7 @@ func (o *projectOwner) look(force bool) bool {
 	}
 	// The history is read after the project, since an edit writes it first.
 	hist, histRead, histOK := o.hist.look(ctx, root, force, o.times.reread)
+	off, offRead, offOK := o.off.look(ctx, root, force, o.times.reread)
 	if ctx.Err() != nil {
 		return read
 	}
@@ -204,6 +207,12 @@ func (o *projectOwner) look(force bool) bool {
 		o.hist.now = hist
 		if histRead {
 			o.hist.readAt = time.Now()
+		}
+	}
+	if offOK {
+		o.off.now = off
+		if offRead {
+			o.off.readAt = time.Now()
 		}
 	}
 	// This comes last, so that it is as near as possible to what the turn does.
@@ -266,8 +275,8 @@ func (o *projectOwner) decide() func() {
 	held := o.shown.state == "ready" && age < o.times.hold
 	switch {
 	case o.shown.key == key && o.shown.state == "ready":
-		if o.shown.hist != o.hist.now.key() {
-			return o.showApplied
+		if o.shown.hist != o.hist.now.key() || o.shown.off != o.off.now.key() {
+			return o.showLists
 		}
 	case o.shown.key == key && o.file.now.state != fileRead:
 	case o.answer != nil:
@@ -296,7 +305,7 @@ func (o *projectOwner) check() {
 }
 
 func (o *projectOwner) showProject() {
-	o.show(o.app.project(o.s, *o.answer, o.file.now.data, o.hist.now))
+	o.show(o.app.project(o.s, *o.answer, o.file.now.data, o.hist.now, o.off.now))
 }
 
 func (o *projectOwner) showState() {
@@ -307,22 +316,24 @@ func (o *projectOwner) showState() {
 	o.show(Project{State: "error", Error: o.file.now.msg})
 }
 
-// showApplied publishes the shown project again when the history now gives it other applied edits, as an apply in
-// another session can.
-func (o *projectOwner) showApplied() {
+// showLists publishes the shown project again when the history now gives it other applied edits, as an apply in
+// another session can, or the turned-off edits changed.
+func (o *projectOwner) showLists() {
 	o.app.mu.Lock()
 	p := o.app.projects[o.s]
 	o.app.mu.Unlock()
 	was := p
 	p.setApplied(o.hist.now)
-	if p.sameApplied(was) {
-		o.shown.hist = o.hist.now.key()
+	o.app.setOff(&p, o.file.now.data, o.off.now)
+	if p.sameApplied(was) && p.sameOff(was) {
+		o.shown.hist, o.shown.off = o.hist.now.key(), o.off.now.key()
 		return
 	}
 	o.show(p)
 }
 
 func (o *projectOwner) show(p Project) {
-	o.shown = shownProject{state: p.State, key: o.file.now.key(), err: p.Error, hist: o.hist.now.key()}
+	o.shown = shownProject{state: p.State, key: o.file.now.key(), err: p.Error, hist: o.hist.now.key(),
+		off: o.off.now.key()}
 	o.app.publishProject(o.s, p)
 }

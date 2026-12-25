@@ -86,6 +86,21 @@ type progressiveCacheSegment struct {
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 	Key    string `json:"key,omitempty"` // dalcy's key of the render, see carryProgressiveCache
+	// Also are other keys whose renders gave these same bytes, as an edit outside a segment's range can.
+	Also []string `json:"also,omitempty"`
+}
+
+// maxAlsoKeys bounds the other keys a segment remembers.
+const maxAlsoKeys = 16
+
+// knownAs adds the keys of an earlier entry for the same file.
+func (s *progressiveCacheSegment) knownAs(old progressiveCacheSegment) {
+	for _, key := range append([]string{old.Key}, old.Also...) {
+		if key != "" && key != s.Key && !slices.Contains(s.Also, key) {
+			s.Also = append(s.Also, key)
+		}
+	}
+	s.Also = s.Also[max(len(s.Also)-maxAlsoKeys, 0):]
 }
 
 type progressiveCacheManifest struct {
@@ -93,6 +108,26 @@ type progressiveCacheManifest struct {
 	Readset  draftCacheReadset         `json:"readset"`
 	Inputs   string                    `json:"inputs,omitempty"` // the digest of the read set without the project file
 	Segments []progressiveCacheSegment `json:"segments"`
+	// Parked are saved segments that the project as it is would render otherwise. They are kept so that turning an edit
+	// off and on again finds them, and are the first to go when the cache is full.
+	Parked []progressiveCacheSegment `json:"parked,omitempty"`
+}
+
+// files are all the segments the manifest holds a file for.
+func (m progressiveCacheManifest) files() []progressiveCacheSegment {
+	return append(slices.Clone(m.Segments), m.Parked...)
+}
+
+// park keeps a segment for a later revision; without dalcy's key it could never be told apart, so it is not kept.
+func (m *progressiveCacheManifest) park(s progressiveCacheSegment) {
+	if s.Key == "" {
+		return
+	}
+	m.Parked = slices.DeleteFunc(m.Parked, func(p progressiveCacheSegment) bool { return p.File == s.File })
+	m.Parked = append(m.Parked, s)
+	if over := len(m.Segments) + len(m.Parked) - progressiveCacheMaxEntries; over > 0 {
+		m.Parked = m.Parked[min(over, len(m.Parked)):]
+	}
 }
 
 type progressiveCacheRange struct {
@@ -294,7 +329,7 @@ func progressiveCacheReadsetReason(ctx context.Context, folder string, cached re
 func validProgressiveCacheManifest(m progressiveCacheManifest) bool {
 	if m.Settings.Version != progressiveCacheVersion || m.Settings.Revision == "" || m.Settings.Frames < 1 ||
 		m.Settings.FPS < 1 ||
-		m.Settings.Runner == "" || len(m.Segments) > progressiveCacheMaxEntries {
+		m.Settings.Runner == "" || len(m.Segments)+len(m.Parked) > progressiveCacheMaxEntries {
 		return false
 	}
 	if len(m.Readset.Digest) != sha256.Size*2 || m.Readset.Files == nil || m.Readset.Links == nil {
@@ -324,6 +359,14 @@ func validProgressiveCacheManifest(m progressiveCacheManifest) bool {
 		}
 		total += segment.Size
 		if total > progressiveCacheMaxBytes {
+			return false
+		}
+	}
+	for _, segment := range m.Parked {
+		total += segment.Size
+		if segment.From < 0 || segment.To <= segment.From || segment.Size < 1 || segment.Size > maxProgressiveSegmentBytes ||
+			len(segment.SHA256) != sha256.Size*2 || !validProgressiveSegmentName(segment) || segment.Key == "" ||
+			total > progressiveCacheMaxBytes {
 			return false
 		}
 	}
@@ -547,10 +590,11 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 		return errors.New("rendered segment is empty or exceeds the 64 MiB storage limit")
 	}
 	oldFile := ""
+	var old progressiveCacheSegment
 	for i, entry := range manifest.Segments {
 		mode := progressiveSegmentMode(j)
 		if entry.From == j.From && entry.To == j.To && entry.Mode == mode {
-			oldFile = entry.File
+			oldFile, old = entry.File, entry
 			manifest.Segments = slices.Delete(manifest.Segments, i, i+1)
 			break
 		}
@@ -561,6 +605,13 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 	}
 	if total+stat.Size() > progressiveCacheMaxBytes {
 		return errProgressiveCacheFull
+	}
+	for _, entry := range manifest.Parked {
+		total += entry.Size
+	}
+	for total+stat.Size() > progressiveCacheMaxBytes {
+		total -= manifest.Parked[0].Size
+		manifest.Parked = manifest.Parked[1:]
 	}
 	var disk unix.Statfs_t
 	if err := unix.Statfs(source, &disk); err != nil {
@@ -576,8 +627,19 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 		return err
 	}
 	name := progressiveSegmentName(mode, j.From, j.To, sha)
-	manifest.Segments = append(manifest.Segments, progressiveCacheSegment{From: j.From, To: j.To, Mode: mode,
-		File: name, SHA256: sha, Size: size, Key: key})
+	added := progressiveCacheSegment{From: j.From, To: j.To, Mode: mode, File: name, SHA256: sha, Size: size, Key: key}
+	if key != "" {
+		for _, earlier := range append([]progressiveCacheSegment{old}, manifest.Parked...) {
+			if earlier.File == name {
+				added.knownAs(earlier)
+			}
+		}
+	}
+	manifest.Segments = append(manifest.Segments, added)
+	manifest.Parked = slices.DeleteFunc(manifest.Parked, func(p progressiveCacheSegment) bool { return p.File == name })
+	if oldFile != "" && oldFile != name && old.Key != key {
+		manifest.park(old)
+	}
 	slices.SortFunc(manifest.Segments, func(a, b progressiveCacheSegment) int {
 		if a.From != b.From {
 			return a.From - b.From
@@ -605,7 +667,7 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 		return err
 	}
 	if oldFile != "" && oldFile != name {
-		stillUsed := slices.ContainsFunc(manifest.Segments, func(segment progressiveCacheSegment) bool {
+		stillUsed := slices.ContainsFunc(manifest.files(), func(segment progressiveCacheSegment) bool {
 			return segment.File == oldFile
 		})
 		if !stillUsed {
@@ -750,7 +812,7 @@ func (a *App) clearProgressiveCache(ctx context.Context, manifest *progressiveCa
 	}
 	defer func() { _ = unix.Close(dir) }()
 	if manifest != nil {
-		for _, segment := range manifest.Segments {
+		for _, segment := range manifest.files() {
 			if validProgressiveSegmentName(segment) {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -804,7 +866,7 @@ func (a *App) removeProgressiveCacheFile(ctx context.Context, name string) error
 
 func (a *App) removeProgressiveCacheOrphans(ctx context.Context, manifest progressiveCacheManifest) error {
 	keep := make(map[string]bool, len(manifest.Segments))
-	for _, segment := range manifest.Segments {
+	for _, segment := range manifest.files() {
 		keep[segment.File] = true
 	}
 	dir, err := openProjectDir(a.folder, progressiveCacheRoot, true)

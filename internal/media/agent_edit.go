@@ -78,6 +78,8 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		return false, "", err
 	}
 	defer leave()
+	a.writes.Lock()
+	defer a.writes.Unlock()
 	if !a.holds(revision) {
 		a.kickProject(s)
 		return false, "", errProjectChanged
