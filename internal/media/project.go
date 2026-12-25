@@ -202,8 +202,11 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current video tracks could not be checked"}}
 	}
 	file = filepath.ToSlash(filepath.Clean(file))
-	if hasTimelineCut(p.Ops) {
-		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "earlier cuts move clip frames; this matte cannot be aligned safely"}}
+	if slices.ContainsFunc(p.Ops, func(op map[string]any) bool { return op["op"] == "range.cut" }) {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: server.CutBeforeMosaic}}
+	}
+	if hasSpatialLayer(p.Ops) {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "a layer changes only a part of the picture; this matte cannot be aligned safely"}}
 	}
 	var windows []server.MosaicWindow
 	var videoClips []mosaicTimelineClip
@@ -291,11 +294,12 @@ type checkedStep struct {
 	To   int    `json:"to_frame"`
 }
 
-// appliedLayers gives the project's layers, and marks the mosaics that lie over the window's clip. The mosaic of a
-// neighbouring clip reaches into this one during a transition, so the frames that both show do not count.
+// appliedLayers gives the project's layers, and marks the mosaics that lie over the window and belong to its clip. The
+// mosaic of a neighbouring clip reaches into this one during a transition. So a mosaic that also runs outside the clip
+// belongs to it only when it covers frames that show this clip alone.
 func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []checkedStep, clips []mosaicTimelineClip,
 	clip mosaicTimelineClip) []server.AppliedLayer {
-	from, to := window.FromFrame, window.ToFrame
+	from, to := clip.Start, clip.End // the frames that show this clip alone
 	for _, other := range clips {
 		if other.Path == clip.Path || other.Track != clip.Track || other.End <= clip.Start || other.Start >= clip.End {
 			continue
@@ -305,9 +309,6 @@ func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []che
 		} else {
 			from = max(from, other.End)
 		}
-	}
-	if from >= to {
-		from, to = window.FromFrame, window.ToFrame
 	}
 	var layers []server.AppliedLayer
 	for _, step := range steps {
@@ -320,7 +321,9 @@ func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []che
 				layer.Mosaic = hasMosaic(op["effects"])
 			}
 		}
-		layer.SameClip = layer.Mosaic && step.From < to && from < step.To
+		inside := clip.Start <= step.From && step.To <= clip.End
+		layer.SameClip = layer.Mosaic && step.From < window.ToFrame && window.FromFrame < step.To &&
+			(inside || max(from, step.From) < min(to, step.To))
 		layers = append(layers, layer)
 	}
 	return layers
@@ -409,11 +412,8 @@ func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, str
 	return aspect, ""
 }
 
-func hasTimelineCut(ops []map[string]any) bool {
+func hasSpatialLayer(ops []map[string]any) bool {
 	for _, op := range ops {
-		if op["op"] == "range.cut" {
-			return true
-		}
 		if op["op"] == "layer.add" {
 			if _, ok := op["rect"]; ok {
 				return true

@@ -23,6 +23,9 @@ type MosaicWindow struct {
 	Layers []AppliedLayer `json:"layers,omitempty"`
 }
 
+// CutBeforeMosaic is the Reason of a window in a project that has a cut.
+const CutBeforeMosaic = "earlier cuts move clip frames, so no mosaic can be placed or changed after a cut; the cut must be undone first"
+
 // AppliedLayer is a layer of the project. SameClip reports a mosaic over the clip and frames of the window that lists
 // it, not counting the frames in which a transition also shows another clip.
 type AppliedLayer struct {

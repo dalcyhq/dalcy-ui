@@ -421,6 +421,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			c.markMatteRequested(active, mosaicDetection{MatteFile: report.MatteFile, Source: report.File,
 				Classes: classes, From: input.From, To: input.To, Windows: windows, Block: block,
 				Revision: input.Revision})
+			c.noteCut(active, windows)
 			b, err = addTimelineWindows(b, windows, block)
 			if err != nil {
 				http.Error(w, "the detector result could not be linked to the project timeline", http.StatusConflict)

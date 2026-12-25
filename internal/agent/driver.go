@@ -106,6 +106,7 @@ type run struct {
 	corrections     int
 	planCreated     bool
 	noPlanNoticed   bool
+	cutNoted        bool // the user was told that a cut blocks the mosaic
 	codex           *codexRun
 }
 
@@ -634,6 +635,20 @@ func (c *conv) markMatteRequested(r *run, detection mosaicDetection) {
 	}
 }
 
+// noteCut tells the user, once in a turn, that a cut keeps the asked mosaic from being placed, and what to do.
+func (c *conv) noteCut(r *run, windows []server.MosaicWindow) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	blocked := slices.ContainsFunc(windows, func(w server.MosaicWindow) bool { return w.Reason == server.CutBeforeMosaic })
+	if !blocked || r == nil || c.run != r || c.mosaicTarget == "" || r.cutNoted {
+		return
+	}
+	r.cutNoted = true
+	c.notice("This project already has a cut, and dalcy-ui cannot place or change a mosaic after a cut. Undo the cut, change the " +
+		"mosaic, then cut again.")
+	c.publish()
+}
+
 func (c *conv) mosaicPlanRequired(r *run) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -677,6 +692,7 @@ func (p mosaicPlanInput) covers(detections []mosaicDetection, target string) (bo
 func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings []string, refusal string) {
 	type layer struct {
 		id     string
+		matte  string
 		mosaic bool
 		from   int
 		to     int
@@ -704,13 +720,32 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 				l.to, _ = planFrame(op.To, d.Windows)
 				for _, w := range d.Windows {
 					if w.Reason == "" && w.FromFrame == l.from && w.ToFrame == l.to {
-						l.mosaic, l.window = true, w
+						l.mosaic, l.window, l.matte = true, w, filepath.Clean(d.MatteFile)
 					}
 				}
 			}
 		}
 		layers = append(layers, l)
 		replaced[op.ID] = p.Replace
+	}
+	clipOf := make(map[string]string) // by layer ID
+	for i, l := range layers {
+		if !l.mosaic {
+			continue
+		}
+		clipOf[l.id] = l.window.Clip
+		for _, other := range layers[:i] {
+			if !other.mosaic || other.window.Clip != l.window.Clip || other.from != l.from || other.to != l.to {
+				continue
+			}
+			named := slices.Contains(p.AnotherSubject, other.id) || slices.Contains(p.AnotherSubject, l.id)
+			if other.matte == l.matte || !named {
+				return nil, fmt.Sprintf("The plan has two mosaic layers, %q and %q, over clip %q in the same frames. Keep one. Only if "+
+					"they have different mattes for different subjects, add one id to another_subject.", other.id, l.id, l.window.Clip)
+			}
+			warnings = append(warnings, fmt.Sprintf("%s then has two mosaics for different subjects: %q and %q.", l.window.Clip,
+				other.id, l.id))
+		}
 	}
 	var known []server.AppliedLayer // every window lists all layers of the project
 	fps := 0
@@ -748,7 +783,8 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		start := -1
 		for frame := old.FromFrame; frame <= old.ToFrame; frame++ {
 			bare := frame < old.ToFrame && !slices.ContainsFunc(layers, func(l layer) bool {
-				return l.mosaic && l.from <= frame && frame < l.to
+				// The mosaic of another clip follows another subject, also where a transition shows both.
+				return l.mosaic && l.window.Clip == clipOf[old.ID] && l.from <= frame && frame < l.to
 			})
 			if bare && start < 0 {
 				start = frame
