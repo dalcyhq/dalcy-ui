@@ -183,6 +183,7 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		Width  int                  `json:"width"`
 		Height int                  `json:"height"`
 		Clips  []mosaicTimelineClip `json:"clips"`
+		Steps  []checkedStep        `json:"steps"`
 	}
 	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 || checked.Width <= 0 || checked.Height <= 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current project does not expose frame-accurate clip timing"}}
@@ -271,12 +272,67 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		if window.Reason == "" {
 			shareFrames(&window, tracks, videoClips, clip)
 		}
+		if window.Reason == "" {
+			window.Layers = appliedLayers(window, p.Ops, checked.Steps, videoClips, clip)
+		}
 		windows = append(windows, window)
 	}
 	if len(windows) == 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the detected source is not used by an active video clip in this project"}}
 	}
 	return windows
+}
+
+// checkedStep is an op of the project as dalcy check resolved it.
+type checkedStep struct {
+	Op   string `json:"op"`
+	ID   string `json:"id"`
+	From int    `json:"from_frame"`
+	To   int    `json:"to_frame"`
+}
+
+// appliedLayers gives the project's layers, and marks the mosaics that lie over the window's clip. The mosaic of a
+// neighbouring clip reaches into this one during a transition, so the frames that both show do not count.
+func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []checkedStep, clips []mosaicTimelineClip,
+	clip mosaicTimelineClip) []server.AppliedLayer {
+	from, to := window.FromFrame, window.ToFrame
+	for _, other := range clips {
+		if other.Path == clip.Path || other.Track != clip.Track || other.End <= clip.Start || other.Start >= clip.End {
+			continue
+		}
+		if other.Start > clip.Start {
+			to = min(to, other.Start)
+		} else {
+			from = max(from, other.End)
+		}
+	}
+	if from >= to {
+		from, to = window.FromFrame, window.ToFrame
+	}
+	var layers []server.AppliedLayer
+	for _, step := range steps {
+		if step.Op != "layer.add" {
+			continue
+		}
+		layer := server.AppliedLayer{ID: step.ID, FromFrame: step.From, ToFrame: step.To}
+		for _, op := range ops {
+			if op["op"] == "layer.add" && op["id"] == step.ID {
+				layer.Mosaic = hasMosaic(op["effects"])
+			}
+		}
+		layer.SameClip = layer.Mosaic && step.From < to && from < step.To
+		layers = append(layers, layer)
+	}
+	return layers
+}
+
+func hasMosaic(effects any) bool {
+	list, _ := effects.([]any)
+	return slices.ContainsFunc(list, func(effect any) bool {
+		fields, _ := effect.(map[string]any)
+		_, ok := fields["mosaic"]
+		return ok
+	})
 }
 
 // timelineTrack is a track of the project file, with the transition of each clip.

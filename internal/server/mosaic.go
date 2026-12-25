@@ -19,6 +19,18 @@ type MosaicWindow struct {
 	Bare   []MosaicRange `json:"bare,omitempty"`
 	// Empty are frames of the window in which the matte is black: the detector drew no box there.
 	Empty []MosaicRange `json:"empty,omitempty"`
+	// Layers are the layers that the project already has.
+	Layers []AppliedLayer `json:"layers,omitempty"`
+}
+
+// AppliedLayer is a layer of the project. SameClip reports a mosaic over the clip and frames of the window that lists
+// it, not counting the frames in which a transition also shows another clip.
+type AppliedLayer struct {
+	ID        string `json:"id"`
+	FromFrame int    `json:"from_frame"`
+	ToFrame   int    `json:"to_frame"`
+	Mosaic    bool   `json:"mosaic"`
+	SameClip  bool   `json:"same_clip"`
 }
 
 // MosaicRange is a part of a clip's frames, with the other clip that is visible there and why no matte can cover it.

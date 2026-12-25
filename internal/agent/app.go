@@ -40,7 +40,7 @@ type Pages interface {
 	Current(w http.ResponseWriter, s *server.Session, token int64) bool
 	Revision(s *server.Session) string
 	Selection(s *server.Session) []byte
-	ProposePlan(s *server.Session, revision string, ops []json.RawMessage) ([]byte, error)
+	ProposePlan(s *server.Session, revision string, ops []json.RawMessage, replace bool) ([]byte, error)
 }
 
 type projectEditor interface {
@@ -289,7 +289,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 				return
 			}
 		}
-		b, err := a.next.ProposePlan(s, plan.Revision, plan.Ops)
+		b, err := a.next.ProposePlan(s, plan.Revision, plan.Ops, plan.Replace)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
