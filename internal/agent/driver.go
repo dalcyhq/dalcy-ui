@@ -41,6 +41,10 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Once detection starts, do not use direct Edit or Write to add or change anything; use propose_plan so the user can review it. " +
 	"To undo an existing op after detection, remove only that op from the file with Edit; dalcy-ui publishes a removal of existing ops and nothing else."
 
+// projectMoved goes before a message when the project is no longer as the agent's last turn left it.
+const projectMoved = "The project file changed after your last answer, for example because the user undid or redid a " +
+	"change. Read it again before you edit, and do not assume that your earlier edits are still in it.\n\n"
+
 // Message is one line of the conversation. Role is user, assistant, tool (a tool Claude called) or notice (from
 // dalcy-ui). A user message keeps the selection chips it was sent with. Partial marks a reply still streaming.
 type Message struct {
@@ -130,6 +134,7 @@ type conv struct {
 	mosaicTarget     string
 	mosaicDetections []mosaicDetection
 	ended            bool
+	seen             string   // the project revision the agent knows from its last turn
 	sent             [2]int64 // the page token and number of the last message taken
 	saveFailed       bool     // the notice that saving failed was shown
 	noSave           bool     // the state directory failed the mount check at start: this run neither loads nor saves
@@ -231,6 +236,10 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 		text = fmt.Sprintf("The user's selection in dalcy-ui (project revision %s, base coordinates):\n- %s\n\n%s",
 			revision, strings.Join(chips, "\n- "), text)
 	}
+	if c.seen != "" && c.seen != revision {
+		text = projectMoved + text
+	}
+	c.seen = revision
 	c.agentMessage(r, text)
 	return http.StatusNoContent, ""
 }
@@ -584,6 +593,7 @@ func (c *conv) finishEdit(r *run) bool {
 			return true
 		}
 	case changed:
+		c.seen = c.app.next.Revision(c.s)
 		c.notice("dalcy-ui applied the project edit.")
 	}
 	return false

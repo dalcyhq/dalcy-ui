@@ -87,6 +87,10 @@
     </details>
     <details id="applied" open>
       <summary data-tip="Oldest first. Use the chat to change or undo one.">Applied changes <span id="applied-count" class="facts-line"></span></summary>
+      <div class="edit-buttons">
+        <button type="button" id="edit-undo">Undo last change</button>
+        <button type="button" id="edit-redo">Redo</button>
+      </div>
       <ol id="applied-list" aria-label="Applied changes"></ol>
       <p id="edits-note" class="note-line" role="status"></p>
       <p id="applied-empty" class="note-line">No changes are applied yet.</p>

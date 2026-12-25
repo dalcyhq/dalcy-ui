@@ -306,8 +306,23 @@ func (a *App) apply(s *server.Session, c *Card) (int, string) {
 	if !ok {
 		return end(http.StatusConflict, "changed", "files changed since this preview")
 	}
+	var res sandbox.Result
 	a.writes.Lock()
-	res, err := a.run.Run(s.Context(), sandbox.DalcyWrite, a.folder, "edit", "apply", "--plan", c.Plan, "--json")
+	err := a.inRoot(func(root *os.Root) error {
+		live, _, err := projectBytes(root)
+		if err != nil {
+			return err
+		}
+		if projectRevision(live) == c.Base { // at any other revision dalcy changes nothing
+			back, err := recordChange(root, live, c.Candidate)
+			if err != nil {
+				return err
+			}
+			defer back()
+		}
+		res, err = a.run.Run(s.Context(), sandbox.DalcyWrite, a.folder, "edit", "apply", "--plan", c.Plan, "--json")
+		return err
+	})
 	a.writes.Unlock()
 	if err != nil {
 		return end(http.StatusInternalServerError, "failed", err.Error())

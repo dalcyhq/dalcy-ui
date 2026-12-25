@@ -1,0 +1,220 @@
+package media
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+
+	"github.com/dalcyhq/dalcy-ui/internal/server"
+)
+
+// historyFile keeps the project file from before and after the last changes that dalcy-ui wrote itself: applied plans
+// and the agent's direct edits. The on/off switches are not in it.
+const historyFile = ".dalcy/ui/history.json"
+
+const (
+	historySteps = 20
+	historyBytes = maxProjectBytes / 2 // of project files; as base64 in JSON they stay below what readRegular reads
+)
+
+const (
+	laterChange = editRefusal("The project changed after this change, so undo would lose the newer one. " +
+		"Turn single edits off in the list instead.")
+	laterRedo   = editRefusal("The project changed after the undo, so redo would lose the newer change.")
+	nothingLeft = editRefusal("There is no change to undo or redo.")
+)
+
+// projectState is the project file at one revision, with the applied-edits history that belongs to it (nil for none).
+type projectState struct {
+	Revision string `json:"revision"`
+	Project  []byte `json:"project,omitempty"`
+	Applied  []byte `json:"applied,omitempty"`
+}
+
+// historyStep is one change. The files of After are saved when the change is undone; until then the project has them.
+type historyStep struct {
+	Before projectState `json:"before"`
+	After  projectState `json:"after"`
+}
+
+// changeHistory holds the changes, oldest first. The first Done of them are in the project, the rest were undone.
+type changeHistory struct {
+	Steps []historyStep `json:"steps"`
+	Done  int           `json:"done"`
+}
+
+// readHistory reads the history as the project at revision live has it. The history is written before the project file,
+// so a change that stopped between the two is a step on the wrong side, or one that never happened. An unreadable
+// history is an empty one.
+func readHistory(root *os.Root, live string) changeHistory {
+	var h changeHistory
+	b, _, err := readRegular(context.Background(), root, historyFile, 0)
+	if err != nil || json.Unmarshal(b, &h) != nil || h.Done < 0 || h.Done > len(h.Steps) {
+		return changeHistory{}
+	}
+	if h.Done > 0 && h.Steps[h.Done-1].Before.Revision == live {
+		h.Done--
+		if h.Steps[h.Done].After.Project == nil {
+			h.Steps = h.Steps[:h.Done]
+		}
+	} else if h.Done < len(h.Steps) && h.Steps[h.Done].After.Revision == live {
+		h.Done++
+	}
+	return h
+}
+
+// writeHistory saves the newest steps that fit.
+func writeHistory(root *os.Root, h changeHistory) error {
+	size := 0
+	for i := len(h.Steps) - 1; i >= 0; i-- {
+		for _, s := range []projectState{h.Steps[i].Before, h.Steps[i].After} {
+			size += len(s.Project) + len(s.Applied)
+		}
+		if len(h.Steps)-i > historySteps || size > historyBytes {
+			h.Steps, h.Done = h.Steps[i+1:], max(0, h.Done-i-1)
+			break
+		}
+	}
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	return replaceUIFile(root, historyFile, b)
+}
+
+// replaceUIFile replaces one of dalcy-ui's own files in one step, or removes it when data is nil.
+func replaceUIFile(root *os.Root, name string, data []byte) error {
+	if data == nil {
+		if err := root.Remove(name); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := root.MkdirAll(".dalcy/ui", 0700); err != nil {
+		return err
+	}
+	temp := name + "-" + rand.Text()
+	defer func() { _ = root.Remove(temp) }()
+	if err := root.WriteFile(temp, data, 0600); err != nil {
+		return err
+	}
+	return root.Rename(temp, name)
+}
+
+// recordChange saves the change from live to the revision next before it is written, and drops the undone steps. The
+// caller holds a.writes and calls back after the write: it restores the history if the project is still live.
+func recordChange(root *os.Root, live []byte, next string) (back func(), err error) {
+	applied, _, err := readRegular(context.Background(), root, appliedFile, 0)
+	if err != nil {
+		applied = nil
+	}
+	before := projectState{Revision: projectRevision(live), Project: live, Applied: applied}
+	h := readHistory(root, before.Revision)
+	old := changeHistory{Steps: slices.Clone(h.Steps), Done: h.Done}
+	h.Steps = append(h.Steps[:h.Done], historyStep{Before: before, After: projectState{Revision: next}})
+	h.Done++
+	return func() {
+		if now, _, err := projectBytes(root); err == nil && projectRevision(now) == before.Revision {
+			_ = writeHistory(root, old)
+		}
+	}, writeHistory(root, h)
+}
+
+// stepHistory undoes the last change, or redoes the one undone last. It writes only while the project file is exactly
+// the one that change, or its undo, left, so nothing newer is lost.
+func (a *App) stepHistory(s *server.Session, req editRequest) error {
+	ctx := s.Context()
+	a.writes.Lock()
+	defer a.writes.Unlock()
+	owner := a.owner(s)
+	if owner == nil {
+		return errors.New("the session does not run")
+	}
+	var h, old changeHistory
+	var target projectState
+	var mode os.FileMode
+	err := a.inRoot(func(root *os.Root) error {
+		live, m, err := projectBytes(root)
+		if err != nil {
+			return err
+		}
+		mode = m
+		if projectRevision(live) != req.Revision {
+			return errProjectChanged
+		}
+		h = readHistory(root, req.Revision)
+		old = changeHistory{Steps: slices.Clone(h.Steps), Done: h.Done}
+		if req.Action == "redo" {
+			if h.Done == len(h.Steps) {
+				return nothingLeft
+			}
+			if h.Steps[h.Done].Before.Revision != req.Revision {
+				return laterRedo
+			}
+			target = h.Steps[h.Done].After
+			h.Done++
+			return nil
+		}
+		if h.Done == 0 {
+			return nothingLeft
+		}
+		h.Done--
+		step := &h.Steps[h.Done]
+		if step.After.Revision != req.Revision {
+			return laterChange
+		}
+		target, step.After.Project = step.Before, live
+		step.After.Applied, _, err = readRegular(ctx, root, appliedFile, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if projectRevision(target.Project) != target.Revision {
+		return editRefusal("The saved project file from that change is damaged.")
+	}
+	answer := a.checkCopy(ctx, s, target.Project)
+	if answer.err != "" {
+		return editRefusal("dalcy refuses this change: " + answer.err)
+	}
+	err = a.inRoot(func(root *os.Root) error {
+		temp := stagedPrefix + rand.Text()
+		staged, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = root.Remove(temp) }()
+		_, err = staged.Write(target.Project)
+		if err = errors.Join(err, staged.Chmod(mode), staged.Close()); err != nil {
+			return err
+		}
+		if err := writeHistory(root, h); err != nil {
+			return err
+		}
+		if err := a.interrupted("listed"); err != nil {
+			return err
+		}
+		current, _, err := projectBytes(root)
+		if err == nil && projectRevision(current) != req.Revision {
+			err = errProjectChanged
+		}
+		if err == nil {
+			err = root.Rename(temp, projectFile)
+		}
+		if err != nil {
+			return errors.Join(err, writeHistory(root, old))
+		}
+		return replaceUIFile(root, appliedFile, target.Applied)
+	})
+	if err != nil {
+		return err
+	}
+	owner.commitProject(target.Revision, answer)
+	return nil
+}

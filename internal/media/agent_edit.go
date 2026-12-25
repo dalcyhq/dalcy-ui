@@ -141,6 +141,11 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		back, err := recordChange(root, live, candidate)
+		if err != nil {
+			return err
+		}
+		defer back()
 		if err := saveApplied(root, live, data); err != nil {
 			return err
 		}
