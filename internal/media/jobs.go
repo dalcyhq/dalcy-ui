@@ -364,8 +364,10 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		}
 		cached, hit, mode, reason, err := a.lookupProgressiveSegment(ctx, j, settings, j.dir)
 		if err == nil && hit {
-			if url, failure := serveSavedSection(cached, mode); failure == "" {
-				setSeriesReadset(cached)
+			url, failure := serveSavedSection(cached, mode)
+			// A save may have replaced the saved sections, and what they record, since previous was checked.
+			if joined, ok := a.joinReadsets(ctx, previous, cached); ok && failure == "" {
+				setSeriesReadset(joined)
 				a.setJob(s, j, func() { j.CacheLookupReason = reason })
 				return true, a.finishJob(ctx, s, j, map[string]string{"video": url}, 0)
 			}
@@ -468,8 +470,12 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 				a.setJob(s, j, func() { j.CacheWarning = progressiveCacheUnavailableMessage })
 			}
 			if len(cached.files) > 0 {
-				previousReadset = &cached
-				setSeriesReadset(cached)
+				joined, ok := a.joinReadsets(ctx, previous, cached)
+				if !ok {
+					return end("failed", "project media changed between preview segments")
+				}
+				previousReadset = &joined
+				setSeriesReadset(joined)
 			}
 			if hit {
 				url, failure := serveSavedSection(cached, savedMode)
@@ -627,6 +633,24 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 		return nil, record{}, false
 	}
 	return res.Stdout, r, true
+}
+
+// joinReadsets returns the record of every file that x or y read, or false when the folder no longer gives both. A Full
+// preview keeps it, so a section is refused once a file that any section before it read has changed.
+func (a *App) joinReadsets(ctx context.Context, x, y record) (record, bool) {
+	files := slices.Concat(x.files, y.files)
+	slices.Sort(files)
+	joined := record{files: slices.Compact(files), skip: y.skip, links: maps.Clone(y.links)}
+	var err error
+	if joined.digest, err = digestContext(ctx, a.folder, joined.files, joined.links, &a.hashes); err != nil {
+		return record{}, false
+	}
+	for _, r := range []record{x, y, joined} { // after the digest, so it is of the bytes that x and y recorded
+		if !r.stillContext(ctx, a.folder, &a.hashes) {
+			return record{}, false
+		}
+	}
+	return joined, true
 }
 
 // projectMediaReadset pins every source named by the loaded project before the first progressive segment starts.
