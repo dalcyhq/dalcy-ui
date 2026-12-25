@@ -33,7 +33,8 @@ func (emptyProject) ServeSession(w http.ResponseWriter, r *http.Request, s *Sess
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		_, _ = fmt.Fprint(w, `{"state":"none","files":[],"folder":""}`)
-	case "GET /", "GET /app.js", "GET /timeline.js", "GET /viewer.js", "GET /drawer.js", "GET /plans.js", "GET /style.css":
+	case "GET /", "GET /app.js", "GET /timeline.js", "GET /clip.js", "GET /viewer.js", "GET /drawer.js", "GET /plans.js",
+		"GET /style.css":
 		web.ServeFiles(w, r, web.Files)
 	default:
 		http.NotFound(w, r)
