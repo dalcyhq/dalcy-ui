@@ -30,6 +30,7 @@ type Session struct {
 	agentToken string // the bearer token of the agent's MCP bridge
 	addr       string // the address that reaches the server from this machine
 	root       *os.Root
+	base       context.Context // ends when the server stops; ctx and the requests derive from it
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
 	emptyPage  atomic.Int64
@@ -54,9 +55,9 @@ type registered struct {
 
 func newSession(base context.Context, root *os.Root) *Session {
 	ctx, cancel := context.WithCancelCause(base)
-	return &Session{id: randHex(32), csrf: randHex(32), agentToken: randHex(32), root: root, ctx: ctx, cancel: cancel,
-		artifacts: map[string]artifact{}, ids: map[registered]string{}, subs: map[chan struct{}]string{}, latest: map[string][]byte{},
-		vers: map[string]int{}}
+	return &Session{id: randHex(32), csrf: randHex(32), agentToken: randHex(32), root: root, base: base, ctx: ctx,
+		cancel: cancel, artifacts: map[string]artifact{}, ids: map[registered]string{}, subs: map[chan struct{}]string{},
+		latest: map[string][]byte{}, vers: map[string]int{}}
 }
 
 // Root is the folder as the server opened it. It stays the same folder when the path is moved or replaced.
