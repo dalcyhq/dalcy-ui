@@ -156,7 +156,11 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replac
 	}
 	var settled []string
 	if beforeCuts { // the plan answers a detection, and the agent package has compared these layers with the old ones
-		settled = layerIDs(ops)
+		for _, layer := range layerAdds(ops) {
+			if id, named := layer["id"].(string); named {
+				settled = append(settled, id)
+			}
+		}
 	}
 	return a.finishPlan(s, c, res, settled)
 }
@@ -426,10 +430,8 @@ func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMess
 	if p.State != "ready" || p.revision != revision {
 		return nil, errors.New(projectChanged)
 	}
-	if replace {
-		if msg := lostMosaic(p.Ops, ops, beforeCuts); msg != "" {
-			return nil, errors.New(msg)
-		}
+	if msg := mosaicRefusal(p.Ops, ops, replace, beforeCuts); msg != "" {
+		return nil, errors.New(msg)
 	}
 	c, _, msg := a.newCard(s, "agent", "Suggested edit", revision, ops, frame, true)
 	if c == nil {

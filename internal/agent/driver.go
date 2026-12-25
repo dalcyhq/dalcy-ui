@@ -547,7 +547,7 @@ func (c *conv) handle(r *run, m *line) {
 		if m.IsError {
 			c.notice(c.st.Agent + "'s turn failed: " + m.Result)
 		}
-		if r.detected && len(c.mosaicDetections) > 0 && !r.planCreated && !r.noPlanNoticed {
+		if r.detected && c.mosaicTarget != "" && len(c.mosaicDetections) > 0 && !r.planCreated && !r.noPlanNoticed {
 			c.notice(c.noMosaicPlanNotice())
 			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
 			r.noPlanNoticed = true
@@ -647,7 +647,7 @@ func (c *conv) requirePlanReview() {
 func (c *conv) markMatteRequested(r *run, detection mosaicDetection) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if r != nil && c.run == r && c.st.Status == "working" && c.mosaicTarget != "" {
+	if r != nil && c.run == r && c.st.Status == "working" {
 		detection.MatteFile = filepath.ToSlash(filepath.Clean(detection.MatteFile))
 		detection.Source = filepath.ToSlash(filepath.Clean(detection.Source))
 		c.mosaicDetections = append(c.mosaicDetections, detection)
@@ -675,19 +675,24 @@ func (c *conv) mosaicPlanRequired(r *run, ops []json.RawMessage) bool {
 	return r != nil && c.run == r && c.answersMosaic(r, ops)
 }
 
-// answersMosaic reports whether a plan with these ops must fulfil the open mosaic request. After the turn of the
-// detection the request can stay open, and then a plan that hides nothing is an ordinary one. c.mu is held.
+// answersMosaic reports whether a plan with these ops has a mosaic that must match the recorded detections: any mosaic in
+// the turn of a detection, and later one with a recorded matte. Every other plan is an ordinary one, whatever the user's
+// message said; for it dalcy-ui refuses a detector's matte that is new to its layer. c.mu is held.
 func (c *conv) answersMosaic(r *run, ops []json.RawMessage) bool {
-	return (c.mosaicTarget != "" || len(c.mosaicDetections) > 0) && (r.detected || slices.ContainsFunc(ops, hidesPicture))
-}
-
-// hidesPicture reports whether the op is a layer with a mosaic or a blur, or cannot be read.
-func hidesPicture(raw json.RawMessage) bool {
-	var op struct {
-		Effects []map[string]json.RawMessage `json:"effects"`
-	}
-	return json.Unmarshal(raw, &op) != nil || slices.ContainsFunc(op.Effects, func(e map[string]json.RawMessage) bool {
-		return e["mosaic"] != nil || e["blur"] != nil
+	return len(c.mosaicDetections) > 0 && slices.ContainsFunc(ops, func(raw json.RawMessage) bool {
+		var op struct {
+			Effects []map[string]json.RawMessage `json:"effects"`
+		}
+		if json.Unmarshal(raw, &op) != nil {
+			return true
+		}
+		return slices.ContainsFunc(op.Effects, func(e map[string]json.RawMessage) bool {
+			var mosaic mosaicEffect
+			_ = json.Unmarshal(e["mosaic"], &mosaic) // a mosaic of another form has no matte here
+			return e["mosaic"] != nil && (r.detected || slices.ContainsFunc(c.mosaicDetections, func(d mosaicDetection) bool {
+				return filepath.Clean(d.MatteFile) == filepath.Clean(mosaic.Mask.Matte.File)
+			}))
+		})
 	})
 }
 
@@ -700,7 +705,7 @@ func (c *conv) requestedMosaicTarget() string {
 func (c *conv) mosaicPlanValidation(r *run, plan mosaicPlanInput) (bool, []string, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if r == nil || c.run != r || c.mosaicTarget == "" || len(c.mosaicDetections) == 0 {
+	if r == nil || c.run != r || len(c.mosaicDetections) == 0 {
 		return false, nil, "No successful detector result is available for this mosaic request."
 	}
 	return plan.covers(c.mosaicDetections, c.mosaicTarget)
@@ -1290,46 +1295,11 @@ func planFrame(raw json.RawMessage, windows []server.MosaicWindow) (int, bool) {
 	return 0, false
 }
 
-// onlyKeepsMosaics reports whether the text names a mosaic only to say that it stays: "keep both mosaics". Text that could
-// also ask for a change counts as a request, because a request missed here would leave the plan without its checks.
-func onlyKeepsMosaics(text string) bool {
-	words := func(s string) []string {
-		return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
-	}
-	all := words(text)
-	for i, word := range all {
-		negated := i > 0 && slices.Contains([]string{"not", "t", "never"}, all[i-1])
-		if !negated && slices.Contains(mosaicChanges, word) {
-			return false
-		}
-	}
-	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(".!?;\n", r) }) {
-		kept, before := false, ""
-		for _, word := range words(sentence) {
-			switch {
-			case slices.Contains([]string{"keep", "keeping", "leave", "leaving", "preserve", "preserving", "retain", "without", "not", "t"}, word):
-				kept = true
-			case strings.Contains(word, "pixelat"), strings.HasPrefix(word, "mosaic") && !kept,
-				word != "mosaics" && strings.HasPrefix(word, "mosaic") && !slices.Contains(mosaicArticles, before):
-				return false // "keep the dissolve and mosaic her face" asks for one
-			}
-			before = word
-		}
-	}
-	return true
-}
-
-// mosaicChanges are words that ask for another mosaic, or for a change of one.
-var mosaicChanges = []string{"add", "apply", "bigger", "blur", "but", "change", "cover", "covers", "detect", "except", "extend", "fix",
-	"give", "hide", "larger", "longer", "make", "mask", "move", "new", "place", "put", "redo", "replace", "shorter", "smaller",
-	"update", "use"}
-
-// mosaicArticles are the words before "mosaic" that make it a noun for one that is there.
-var mosaicArticles = []string{"the", "this", "that", "each", "every", "existing", "current", "old", "my", "our", "his", "her", "their"}
-
+// mosaicTargetForText is the class that a text about a mosaic names, for the hints to the agent and the class that its
+// detector must have. The plan itself decides whether it gets the checks of a mosaic.
 func mosaicTargetForText(text string) string {
 	text = strings.ToLower(text)
-	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") || onlyKeepsMosaics(text) {
+	if !strings.Contains(text, "mosaic") && !strings.Contains(text, "pixelat") {
 		return ""
 	}
 	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
@@ -1418,7 +1388,7 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 		r.edited = true
 		r.respond(id, true, input, "")
 	case "mcp__dalcy__propose_plan":
-		if c.detectionReview && (c.mosaicTarget != "" || len(c.mosaicDetections) > 0) {
+		if c.detectionReview && len(c.mosaicDetections) > 0 {
 			var plan mosaicPlanInput
 			if err := json.Unmarshal(input, &plan); err != nil {
 				r.respond(id, false, nil, "A mosaic review plan needs valid JSON. Use the exact detector windows and mattes returned by detect_objects.")

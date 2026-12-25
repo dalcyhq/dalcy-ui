@@ -260,41 +260,66 @@ func matteChangeDiagnostic(base, cand []byte) string {
 	return ""
 }
 
-// lostMosaic returns why ops, which replace the live layers that have their IDs, would take a mosaic away. A new layer may
-// change only the block size of a mosaic. With checked, another mosaic may also take its place, because the plan answers
-// a detection and its frames were compared with the old ones.
-func lostMosaic(live []map[string]any, ops []json.RawMessage, checked bool) string {
-	for _, raw := range ops {
-		var op map[string]any
-		if json.Unmarshal(raw, &op) != nil || opName(op) != "layer.add" || op["id"] == nil {
+// mosaicRefusal returns why a plan with these ops may not go ahead. Without checked, a mosaic may change only its block
+// size, and no layer may get a detector's matte, because nothing compared its frames with the detection. With checked the
+// agent package has compared each mosaic of the plan, and only another kind of layer may not replace one.
+func mosaicRefusal(live []map[string]any, ops []json.RawMessage, replace, checked bool) string {
+	for _, op := range layerAdds(ops) {
+		is, matte := mosaicOf(op)
+		if is && checked {
 			continue
 		}
-		for _, old := range live {
-			if opName(old) != "layer.add" || old["id"] != op["id"] {
-				continue
-			}
-			was, _ := mosaicOf(old)
-			is, _ := mosaicOf(op)
-			if was && !(is && checked) && canon(anyBlockSize(old)) != canon(anyBlockSize(op)) {
+		i := slices.IndexFunc(live, func(old map[string]any) bool {
+			return replace && op["id"] != nil && opName(old) == "layer.add" && old["id"] == op["id"]
+		})
+		if i >= 0 && canon(anyBlockSize(live[i])) == canon(anyBlockSize(op)) {
+			continue
+		}
+		if i >= 0 {
+			if was, _ := mosaicOf(live[i]); was {
 				return fmt.Sprintf("The layer %q is a mosaic, and this plan would remove it or change where it lies. Give the new layer an "+
 					"id that the project does not have. To change the block size, repeat the layer and change only size. To cover "+
 					"other frames, run a new detection. To remove the mosaic, edit the project file; dalcy-ui then names the "+
-					"frames that lose it.", old["id"])
+					"frames that lose it.", op["id"])
 			}
+		}
+		if strings.Contains("/"+matte, "/.dalcy/ui/analysis/") {
+			return fmt.Sprintf("The matte %s is not from a detection that is waiting for a plan, so dalcy-ui cannot check which frames "+
+				"it covers. Call detect_objects again and plan with the matte and the windows it returns.", matte)
 		}
 	}
 	return ""
 }
 
-// layerIDs gives the IDs of the layers that ops add.
-func layerIDs(ops []json.RawMessage) (ids []string) {
+// layerAdds reads the layers that ops add as dalcy reads them: the case of a field's name does not matter. An op that
+// dalcy refuses is left out.
+func layerAdds(ops []json.RawMessage) (layers []map[string]any) {
 	for _, raw := range ops {
-		var op struct{ Op, ID string }
-		if json.Unmarshal(raw, &op) == nil && op.Op == "layer.add" && op.ID != "" {
-			ids = append(ids, op.ID)
+		var op struct {
+			Op, ID   string
+			From, To any
+			Rect     any
+			Effects  []map[string]any
 		}
+		if json.Unmarshal(raw, &op) != nil || op.Op != "layer.add" {
+			continue
+		}
+		layer, effects := map[string]any{"op": op.Op}, []any{}
+		for _, effect := range op.Effects {
+			effects = append(effects, effect)
+		}
+		layer["effects"] = effects
+		for name, value := range map[string]any{"from": op.From, "to": op.To, "rect": op.Rect} {
+			if value != nil {
+				layer[name] = value
+			}
+		}
+		if op.ID != "" {
+			layer["id"] = op.ID
+		}
+		layers = append(layers, layer)
 	}
-	return ids
+	return layers
 }
 
 // anyBlockSize is a copy of the layer without the block sizes of its mosaics.
