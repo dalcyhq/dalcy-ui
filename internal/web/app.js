@@ -1,5 +1,13 @@
 "use strict";
 
+// cancelButtons is the button that closes the question before a project is deleted, by whether the project can be deleted. The
+// rows are JSON, which dalcy-ui reads to give the names to the chat agent (web.Buttons).
+const cancelButtons = [
+  ["ask", "Cancel", "in the question before a project is deleted, keeps the project"],
+  ["refused", "Close", "closes the message that the open project cannot be deleted"]
+];
+const cancelNames = Object.fromEntries(cancelButtons);
+
 // The server sends the media listing whenever it changes, and the page loads it on start and reconnect.
 
 function size(n) {
@@ -408,7 +416,7 @@ function showDeleteProject() {
   document.getElementById("project-delete-title").textContent = launch ? "Project cannot be deleted" : "Delete project?";
   document.getElementById("project-delete-message").textContent =
     name + (launch ? " is the project this server starts from." : " will go to the trash on this PC.");
-  document.getElementById("project-delete-cancel").textContent = launch ? "Close" : "Cancel";
+  document.getElementById("project-delete-cancel").textContent = launch ? cancelNames.refused : cancelNames.ask;
   deleteDialog.showModal();
 }
 

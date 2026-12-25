@@ -38,9 +38,10 @@ starts no sooner than 10 seconds after a lack of room stopped one. A machine wit
 renders one at a time.
 
 Render video renders the whole program (`dalcy render -o`) as a job that drafts and stills do not supersede. When it
-is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer render replaces the file only once it is
+is done, Save video downloads the file as `<folder>-<date>.mp4`; a newer render replaces the file only once it is
 done. The button stays disabled while any page of the session renders, and a render made before the project's
-last change is marked older. The browser saves the file to Downloads (Android) or Files (iOS).
+last change is marked older. The browser saves the file on the device that shows the page: in its download folder on a
+computer, in Downloads on Android, or in Files on iOS.
 
 Applied edits lists the ops of the checked project, oldest first, followed by its clip transitions. A cut
 reads as its program time range, measured after the earlier ops, and how many picture frames it removed, when it removed any. A layer reads as

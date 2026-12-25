@@ -10,6 +10,26 @@
 const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map(), applying: null, unconfirmed: null,
   refreshing: false };
 
+// planButtons is each card button's action, its name and what it does. dalcy-ui reads the list as JSON and gives the names
+// to the chat agent (web.Buttons).
+const planButtons = [
+  ["plan-apply", "Apply", "in a plan, changes the project as the plan says"],
+  ["plan-draft", "Draft", "in a plan, renders a short playable video of the change"],
+  ["plan-preview", "Preview again", "in a plan, makes the pictures before and after the change again"],
+  ["plan-discard", "Discard", "removes the plan and leaves the project as it is"],
+  ["plan-refresh", "Check apply status", "asks whether an Apply without an answer changed the project"],
+  ["plan-rebuild", "Rebuild", "asks the chat agent for the plan again after the project changed"]
+];
+
+// reviewButtons is the button below the chat that opens the plans, by the state of the newest plan.
+const reviewButtons = [
+  ["ready", "Review plans", "opens the plans with their changes and pictures"],
+  ["applying", "View apply progress", "opens the plans while a plan is being applied"],
+  ["applied", "View applied plan", "opens the plans after the newest one was applied"],
+  ["unconfirmed", "Review apply status", "opens the plans when it is not known whether Apply changed the project"]
+];
+const reviewNames = Object.fromEntries(reviewButtons);
+
 const planStates = {
   making: "dalcy is making the plan…", previewing: "dalcy is making the preview…",
   ready: "Apply changes the project. Undo last change can take it back until the project changes again.",
@@ -78,9 +98,7 @@ function showProposal() {
   $("chat-proposal").hidden = !latest;
   $("chat-proposal-title").textContent = latest?.name || "";
   const state = latest && planState(latest);
-  $("chat-proposal").querySelector("button").textContent = {
-    applying: "View apply progress", applied: "View applied plan", unconfirmed: "Review apply status",
-  }[state] || "Review plans";
+  $("chat-proposal").querySelector("button").textContent = reviewNames[state] || reviewNames.ready;
 }
 
 function makeCard(key) {
@@ -90,8 +108,7 @@ function makeCard(key) {
   const draft = Object.assign(tag("video"), { controls: true, muted: true, playsInline: true });
   diff.append(tag("summary", "", "Project file changes"), tag("pre", "diff"));
   const buttons = tag("div", "tools plan-actions");
-  for (const [action, text] of [["plan-apply", "Apply"], ["plan-draft", "Draft"], ["plan-preview", "Preview again"],
-    ["plan-discard", "Discard"], ["plan-refresh", "Check apply status"], ["plan-rebuild", "Rebuild"]]) {
+  for (const [action, text] of planButtons) {
     const b = tag("button", "", text);
     b.type = "button";
     Object.assign(b.dataset, { action, key });
