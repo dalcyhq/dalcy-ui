@@ -19,8 +19,9 @@ import (
 
 // artifactTypes are the only file types the browser receives, with the type sent for each. It is never sniffed.
 var artifactTypes = map[string]string{
-	".mp4": "video/mp4", ".mov": "video/quicktime", ".m4a": "audio/mp4", ".wav": "audio/wav",
-	".png": "image/png", ".jpg": "image/jpeg",
+	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+	".m4a": "audio/mp4", ".wav": "audio/wav", ".mp3": "audio/mpeg", ".aac": "audio/aac", ".flac": "audio/flac",
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 }
 
 // Session is one browser session. Its artifacts are reachable only with its cookie.
