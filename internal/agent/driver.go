@@ -221,7 +221,7 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
-	r.planCreated, r.noPlanNoticed = false, false
+	r.planCreated, r.noPlanNoticed, r.cutNoted = false, false, false
 	if target := mosaicTargetForText(text); target != "" {
 		c.mosaicTarget = target
 	}
@@ -735,13 +735,13 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		}
 		clipOf[l.id] = l.window.Clip
 		for _, other := range layers[:i] {
-			if !other.mosaic || other.window.Clip != l.window.Clip || other.from != l.from || other.to != l.to {
+			if !other.mosaic || other.window.Clip != l.window.Clip || other.from >= l.to || l.from >= other.to {
 				continue
 			}
 			named := slices.Contains(p.AnotherSubject, other.id) || slices.Contains(p.AnotherSubject, l.id)
 			if other.matte == l.matte || !named {
-				return nil, fmt.Sprintf("The plan has two mosaic layers, %q and %q, over clip %q in the same frames. Keep one. Only if "+
-					"they have different mattes for different subjects, add one id to another_subject.", other.id, l.id, l.window.Clip)
+				return nil, fmt.Sprintf("The mosaic layers %q and %q of the plan overlap on clip %q. Keep one, or detect ranges that "+
+					"only touch. Only if they have different mattes for different subjects, add one id to another_subject.", other.id, l.id, l.window.Clip)
 			}
 			warnings = append(warnings, fmt.Sprintf("%s then has two mosaics for different subjects: %q and %q.", l.window.Clip,
 				other.id, l.id))
@@ -760,7 +760,7 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 			present = l.window.Layers // SameClip is about this window
 		}
 		for _, old := range present {
-			if p.Replace && old.ID == l.id && (old.Mosaic || l.mosaic) && !(l.mosaic && old.SameClip) {
+			if p.Replace && old.ID == l.id && (old.Mosaic || l.mosaic) && (!l.mosaic || !old.SameClip) {
 				return nil, fmt.Sprintf("The new layer %q would take the place of a layer that does something else, in program "+
 					"frames %d–%d. Give the new layer an id that the project does not have.", l.id, old.FromFrame, old.ToFrame)
 			}
