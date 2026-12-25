@@ -326,8 +326,14 @@ func (l *Launcher) detectorForClasses(classes string) (detectorModel, string, er
 	refuse := func(format string, args ...any) (detectorModel, string, error) {
 		return detectorModel{}, "", &DetectorClassError{Reason: fmt.Sprintf(format, args...)}
 	}
+	dedicated := func(name string) int {
+		return slices.IndexFunc(l.detectors, func(m detectorModel) bool { return m.name == name })
+	}
+	if slices.Contains(wanted, "person") && slices.Contains(wanted, "face") && dedicated("person") >= 0 && dedicated("face") >= 0 {
+		return refuse("person and face each have a model of their own. Ask for person and for face in separate detections")
+	}
 	for _, name := range []string{"person", "face"} {
-		i := slices.IndexFunc(l.detectors, func(m detectorModel) bool { return m.name == name })
+		i := dedicated(name)
 		if i < 0 || !slices.Contains(wanted, name) {
 			continue
 		}

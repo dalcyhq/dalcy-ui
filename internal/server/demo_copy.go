@@ -157,15 +157,27 @@ func copyDemo(source, destination string) error {
 	return copyDemoFile(root, history, filepath.Join(destination, history), &remaining)
 }
 
-// copyDemoMattes copies the mattes under .dalcy that the project names, because dalcy refuses a project without them. A
-// matte that the demo lacks too is left out; dalcy's check of the copy then names it.
+// demoProjectLimit bounds the project file that is searched for mattes. The media app reads no larger one.
+const demoProjectLimit = 16 << 20
+
+// copyDemoMattes copies the mattes under .dalcy that the copied project names, because dalcy refuses a project without
+// them. It reads the copy, as the demo's own file can change meanwhile. A matte that the demo lacks too is left out;
+// dalcy's check of the copy then names it.
 func copyDemoMattes(root *os.Root, destination string, remaining *int64) error {
-	project, err := root.ReadFile("edit.dalcy.yaml")
+	copied, err := os.Open(filepath.Join(destination, "edit.dalcy.yaml"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	defer func() { _ = copied.Close() }()
+	project, err := io.ReadAll(io.LimitReader(copied, demoProjectLimit+1))
+	if err != nil {
+		return err
+	}
+	if len(project) > demoProjectLimit {
+		return fmt.Errorf("edit.dalcy.yaml is larger than %d MiB", demoProjectLimit>>20)
 	}
 	var doc any
 	if yaml.Unmarshal(project, &doc) != nil {
