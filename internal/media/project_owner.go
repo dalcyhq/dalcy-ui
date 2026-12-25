@@ -82,6 +82,11 @@ func (a *App) ownProject(s *server.Session) {
 	a.owners[s] = o
 	a.mu.Unlock()
 	a.cleanup.Go(func() {
+		a.settled.Do(func() { // an undo that an earlier dalcy-ui did not finish
+			a.writes.Lock()
+			defer a.writes.Unlock()
+			_ = a.inRoot(settleHistory) // the next change tries again
+		})
 		o.loop()
 		a.mu.Lock()
 		delete(a.owners, s)

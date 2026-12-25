@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/dalcyhq/dalcy-ui/internal/server"
 )
@@ -41,9 +42,45 @@ type historyStep struct {
 }
 
 // changeHistory holds the changes, oldest first. The first Done of them are in the project, the rest were undone.
+// Pending is set while an undo or redo is written.
 type changeHistory struct {
-	Steps []historyStep `json:"steps"`
-	Done  int           `json:"done"`
+	Steps   []historyStep `json:"steps"`
+	Done    int           `json:"done"`
+	Pending *pendingStep  `json:"pending,omitempty"`
+}
+
+// pendingStep is an undo or redo that is being written: its staged project file, the applied-edits history that belongs
+// to that file, and Done from before the step.
+type pendingStep struct {
+	Staged  string `json:"staged"`
+	Applied []byte `json:"applied,omitempty"`
+	Done    int    `json:"done"`
+}
+
+// settleHistory finishes an undo or redo that stopped halfway, or takes it back. The step happened if its staged file
+// is gone, renamed over the project: later saves of the project do not change that answer. The caller holds a.writes.
+func settleHistory(root *os.Root) error {
+	var h changeHistory
+	b, _, err := readRegular(context.Background(), root, historyFile, 0)
+	if err != nil || json.Unmarshal(b, &h) != nil || h.Pending == nil {
+		return nil // no history, or one that readHistory starts again
+	}
+	p := h.Pending
+	h.Pending = nil
+	if _, err := root.Lstat(p.Staged); errors.Is(err, os.ErrNotExist) {
+		if err := replaceUIFile(root, appliedFile, p.Applied); err != nil {
+			return err
+		}
+		return writeHistory(root, h)
+	}
+	h.Done = p.Done
+	if err := writeHistory(root, h); err != nil {
+		return err
+	}
+	if strings.HasPrefix(p.Staged, stagedPrefix) {
+		_ = root.Remove(p.Staged)
+	}
+	return nil
 }
 
 // readHistory reads the history as the project at revision live has it. The history is written before the project file,
@@ -75,6 +112,9 @@ func writeHistory(root *os.Root, h changeHistory) error {
 		}
 		if len(h.Steps)-i > historySteps || size > historyBytes {
 			h.Steps, h.Done = h.Steps[i+1:], max(0, h.Done-i-1)
+			if p := h.Pending; p != nil {
+				h.Pending = &pendingStep{Staged: p.Staged, Applied: p.Applied, Done: max(0, p.Done-i-1)}
+			}
 			break
 		}
 	}
@@ -107,6 +147,9 @@ func replaceUIFile(root *os.Root, name string, data []byte) error {
 // recordChange saves the change from live to the revision next before it is written, and drops the undone steps. The
 // caller holds a.writes and calls back after the write: it restores the history if the project is still live.
 func recordChange(root *os.Root, live []byte, next string) (back func(), err error) {
+	if err := settleHistory(root); err != nil {
+		return nil, err
+	}
 	applied, _, err := readRegular(context.Background(), root, appliedFile, 0)
 	if err != nil {
 		applied = nil
@@ -137,6 +180,9 @@ func (a *App) stepHistory(s *server.Session, req editRequest) error {
 	var target projectState
 	var mode os.FileMode
 	err := a.inRoot(func(root *os.Root) error {
+		if err := settleHistory(root); err != nil {
+			return err
+		}
 		live, m, err := projectBytes(root)
 		if err != nil {
 			return err
@@ -189,14 +235,21 @@ func (a *App) stepHistory(s *server.Session, req editRequest) error {
 		if err != nil {
 			return err
 		}
-		defer func() { _ = root.Remove(temp) }()
+		named := false // while the history names the staged file, it stays: it tells that the rename did not happen
+		defer func() {
+			if !named {
+				_ = root.Remove(temp)
+			}
+		}()
 		_, err = staged.Write(target.Project)
 		if err = errors.Join(err, staged.Chmod(mode), staged.Close()); err != nil {
 			return err
 		}
+		h.Pending = &pendingStep{Staged: temp, Applied: target.Applied, Done: old.Done}
 		if err := writeHistory(root, h); err != nil {
 			return err
 		}
+		named = true
 		if err := a.interrupted("listed"); err != nil {
 			return err
 		}
@@ -208,9 +261,14 @@ func (a *App) stepHistory(s *server.Session, req editRequest) error {
 			err = root.Rename(temp, projectFile)
 		}
 		if err != nil {
-			return errors.Join(err, writeHistory(root, old))
+			failed := writeHistory(root, old)
+			named = failed != nil
+			return errors.Join(err, failed)
 		}
-		return replaceUIFile(root, appliedFile, target.Applied)
+		if err := a.interrupted("written"); err != nil {
+			return err
+		}
+		return settleHistory(root)
 	})
 	if err != nil {
 		return err

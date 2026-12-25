@@ -44,13 +44,13 @@ type Pages interface {
 
 type projectEditor interface {
 	StageAgentEdit(s *server.Session, revision, path string) error
-	ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (changed bool, diagnostic string, err error)
+	ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (written, diagnostic string, err error)
 }
 
 // opsRemover publishes a staged project only if it is the live project with ops removed. A conversation that went
 // through object detection may publish nothing else without the user's review.
 type opsRemover interface {
-	ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (changed bool, diagnostic string, err error)
+	ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (written, diagnostic string, err error)
 }
 
 type tightener interface {

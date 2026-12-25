@@ -574,7 +574,7 @@ func (c *conv) finishEdit(r *run) bool {
 	if removal {
 		apply = c.app.remover.ApplyAgentRemoval
 	}
-	changed, diagnostic, err := apply(r.editCtx, c.s, r.revision, filepath.Join(r.editDir, sandbox.ProjectFile))
+	written, diagnostic, err := apply(r.editCtx, c.s, r.revision, filepath.Join(r.editDir, sandbox.ProjectFile))
 	c.mu.Lock()
 	c.editMu.Unlock()
 	if c.run != r {
@@ -592,8 +592,8 @@ func (c *conv) finishEdit(r *run) bool {
 			c.publish()
 			return true
 		}
-	case changed:
-		c.seen = c.app.next.Revision(c.s)
+	case written != "":
+		c.seen = written
 		c.notice("dalcy-ui applied the project edit.")
 	}
 	return false
