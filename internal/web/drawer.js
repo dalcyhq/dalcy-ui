@@ -94,6 +94,8 @@ function mdTable(rows) {
   const align = mdCells(rows[1]).map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : ""));
   const row = (line, name) => {
     const tr = tag("tr"), cells = mdCells(line);
+    // Text beyond the last column stays in it, so a row with too many cells loses nothing.
+    cells.push(cells.splice(align.length - 1).join(" | "));
     tr.append(...align.map((side, i) => {
       const cell = mdInline(tag(name), cells[i] ?? "");
       if (side) cell.style.textAlign = side;
