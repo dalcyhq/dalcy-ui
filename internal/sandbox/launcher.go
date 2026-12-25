@@ -291,7 +291,7 @@ func (l *Launcher) RunDetect(ctx context.Context, folder string, args ...string)
 	if err := validateDetectorClasses(classArg); err != nil {
 		return Result{}, err
 	}
-	model, err := l.detectorForClasses(classArg)
+	model, classArg, err := l.detectorForClasses(classArg)
 	if err != nil {
 		return Result{}, err
 	}
@@ -311,43 +311,74 @@ func (l *Launcher) defaultDetectorClasses() string {
 	return ""
 }
 
-func (l *Launcher) detectorForClasses(classes string) (detectorModel, error) {
+// DetectorClassError says that no configured model can look for the requested classes. No detection ran.
+type DetectorClassError struct{ Reason string }
+
+func (e *DetectorClassError) Error() string {
+	return e.Reason + ". No detection ran, so do not treat the video as checked."
+}
+
+// detectorForClasses picks the model for the requested classes by their names, and gives them back with the class IDs of
+// that model, because the same class can have another ID in another model. A person or a face is looked for only with the
+// model configured for it, when there is one.
+func (l *Launcher) detectorForClasses(classes string) (detectorModel, string, error) {
 	wanted := classNames(classes)
-	preferred := "generic"
-	if len(wanted) == 1 {
-		if _, ok := wanted["person"]; ok {
-			preferred = "person"
-		} else if _, ok := wanted["face"]; ok {
-			preferred = "face"
-		}
+	refuse := func(format string, args ...any) (detectorModel, string, error) {
+		return detectorModel{}, "", &DetectorClassError{Reason: fmt.Sprintf(format, args...)}
 	}
-	for _, name := range []string{preferred, "generic", "person", "face"} {
+	dedicated := func(name string) int {
+		return slices.IndexFunc(l.detectors, func(m detectorModel) bool { return m.name == name })
+	}
+	if slices.Contains(wanted, "person") && slices.Contains(wanted, "face") && dedicated("person") >= 0 && dedicated("face") >= 0 {
+		return refuse("person and face each have a model of their own. Ask for person and for face in separate detections")
+	}
+	for _, name := range []string{"person", "face"} {
+		i := dedicated(name)
+		if i < 0 || !slices.Contains(wanted, name) {
+			continue
+		}
+		model := l.detectors[i]
+		if _, ok := model.classIDs([]string{name}); !ok {
+			return refuse("the %[1]s model has no class named %[1]s; it has %[2]s. Start dalcy-ui with "+
+				"--detect-%[1]s-classes %[1]s:<id>", name, model.classes)
+		}
+		args, ok := model.classIDs(wanted)
+		if !ok {
+			return refuse("the %[1]s model finds only %[2]s. Ask for %[1]s in a detection of its own", name, model.classes)
+		}
+		return model, args, nil
+	}
+	for _, name := range []string{"generic", "person", "face"} {
 		for _, model := range l.detectors {
-			if model.name == name && containsClasses(model.classes, wanted) {
-				return model, nil
+			if args, ok := model.classIDs(wanted); ok && model.name == name {
+				return model, args, nil
 			}
 		}
 	}
-	return detectorModel{}, fmt.Errorf("no configured detector supports %s", classes)
+	return refuse("no configured detector model finds %s; configured: %s", strings.Join(wanted, " and "),
+		detectorClassSummary(l.detectors))
 }
 
-func classNames(classes string) map[string]string {
-	names := make(map[string]string)
-	for _, item := range strings.Split(classes, ",") {
-		name, id, _ := strings.Cut(strings.TrimSpace(item), ":")
-		names[strings.TrimSpace(name)] = strings.TrimSpace(id)
-	}
-	return names
-}
-
-func containsClasses(configured string, wanted map[string]string) bool {
-	available := classNames(configured)
-	for name, id := range wanted {
-		if available[name] != id {
-			return false
+// classIDs gives the named classes as name:id pairs with the model's IDs, or false when the model lacks one.
+func (m detectorModel) classIDs(names []string) (string, bool) {
+	var pairs []string
+	for _, name := range names {
+		for _, item := range strings.Split(m.classes, ",") {
+			if have, id, _ := strings.Cut(strings.TrimSpace(item), ":"); strings.TrimSpace(have) == name {
+				pairs = append(pairs, name+":"+strings.TrimSpace(id))
+			}
 		}
 	}
-	return len(wanted) > 0
+	return strings.Join(pairs, ","), len(names) > 0 && len(pairs) == len(names)
+}
+
+func classNames(classes string) []string {
+	var names []string
+	for _, item := range strings.Split(classes, ",") {
+		name, _, _ := strings.Cut(strings.TrimSpace(item), ":")
+		names = append(names, strings.TrimSpace(name))
+	}
+	return names
 }
 
 func detectorClassSummary(models []detectorModel) string {

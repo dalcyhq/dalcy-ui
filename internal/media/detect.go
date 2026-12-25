@@ -105,7 +105,8 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if strings.Contains(err.Error(), "not configured") {
+		var class *sandbox.DetectorClassError
+		if strings.Contains(err.Error(), "not configured") || errors.As(err, &class) {
 			return nil, err
 		}
 		return nil, errors.New("object detection could not run in the local sandbox; check detector dependencies and file access")

@@ -364,7 +364,7 @@ func (c *conv) prompt(edit bool) string {
 		if classes == "" {
 			classes = "person:0"
 		}
-		text += fmt.Sprintf("The configured detector models and classes are %q. Use a person model for requests about people, and a face model only for requests about faces. The detector tool selects the model by requested class. never treat face boxes as whole-person coverage. If the requested class is not configured, do not run a different class as a substitute; explain that a matching detector is required. ", classes)
+		text += fmt.Sprintf("The configured detector models and classes are %q. Use a person model for requests about people, and a face model only for requests about faces. The detector tool selects the model by the name of the requested class and uses that model's own class ID. Ask for person and for face in separate calls. If the tool refuses, tell the user what it says and that nobody was looked for; never treat face boxes as whole-person coverage. If the requested class is not configured, do not run a different class as a substitute; explain that a matching detector is required. ", classes)
 		text += "For a mosaic request, detect the requested class with source-relative times, every=0.5, confidence=0.2 and matte=true. Split ranges to stay within the 300-sample limit. A matte is padded detection boxes, not segmentation; sampled gaps, missed detections, fast movement and objects outside the detector's view can remain uncovered. Track IDs are heuristic. Do not promise complete anonymization. "
 	}
 	if supportsMosaic(c.app.cfg.Guide) && c.app.cfg.DetectorConfigured {
