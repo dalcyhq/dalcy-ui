@@ -85,8 +85,13 @@
       <summary>Jobs <span id="job-status" class="facts-line"></span></summary>
       <ol id="jobs" aria-label="Jobs"></ol>
     </details>
-    <details id="applied" open>
+    <details id="applied" class="why-scope" open>
       <summary data-tip="Oldest first. Use the chat to change or undo one.">Applied changes <span id="applied-count" class="facts-line"></span></summary>
+      <div class="edit-buttons">
+        <button type="button" id="edit-undo">Undo last change</button>
+        <button type="button" id="edit-redo">Redo</button>
+      </div>
+      <p class="why note-line" role="status"></p>
       <ol id="applied-list" aria-label="Applied changes"></ol>
       <p id="edits-note" class="note-line" role="status"></p>
       <p id="applied-empty" class="note-line">No changes are applied yet.</p>

@@ -50,12 +50,12 @@ type moving struct {
 const stagedPrefix = ".dalcy/ui/edit-staged-"
 
 // editRequest turns an edit off or on, or deletes it. Op is the op's index, Track a track's name, and Key a turned-off
-// edit's number.
+// edit's number. An undo or redo of the last change names no edit.
 type editRequest struct {
 	Token, Seq    int64
 	Key           string
 	Revision      string
-	Action        string // off, on or delete
+	Action        string // off, on, delete, undo or redo
 	Op            *int
 	Track         string
 	Title, Detail string
@@ -85,7 +85,11 @@ func (a *App) editPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	err := a.changeEdit(s, req)
+	change := a.changeEdit
+	if req.Action == "undo" || req.Action == "redo" {
+		change = a.stepHistory
+	}
+	err := change(s, req)
 	var refusal editRefusal
 	switch {
 	case err == nil:

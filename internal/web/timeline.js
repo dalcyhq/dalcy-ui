@@ -152,6 +152,8 @@ const ACTIONS = [
   { name: "drop-chip", run: () => { dw.point = null; showDrawerChips(); } },
   { name: "edit-toggle", run: (b) => editAction(b) },
   { name: "edit-delete", run: (b) => editAction(b) },
+  { name: "edit-undo", run: () => stepAction("undo") },
+  { name: "edit-redo", run: () => stepAction("redo") },
   { name: "plan-apply", run: (b) => planAction(b) },
   { name: "plan-refresh", local: true, run: (b) => planAction(b) },
   { name: "plan-draft", run: (b) => planAction(b) },
@@ -240,7 +242,10 @@ function controls() {
     typeof im === "object" && im.busy ? "Files are being added." : "");
   const picker = typeof projectPicker === "object" ? projectPicker : null;
   const launch = $("project-select").selectedOptions?.[0]?.dataset?.launch === "true";
+  const step = ask || noProject || (typeof ed === "object" && ed.busy ? "Changing an edit." : "");
   const why = {
+    "edit-undo": step,
+    "edit-redo": step,
     "project-select": projectAction,
     "project-create": projectAction,
     "project-rename": projectAction || (picker && !picker.active ? "Choose a project first." : ""),

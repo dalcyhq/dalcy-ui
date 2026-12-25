@@ -75,6 +75,9 @@ type shownProject struct{ state, key, err, hist, off string }
 
 // ownProject registers the session's owner and starts it.
 func (a *App) ownProject(s *server.Session) {
+	// An undo that an earlier dalcy-ui did not finish is settled before any session can change the project. After an
+	// error the next change tries again and reports it.
+	a.settled.Do(func() { _ = a.inRoot(settleHistory) })
 	o := &projectOwner{app: a, s: s, times: a.times, kick: make(chan struct{}, 1), commit: make(chan projectCommit),
 		file: watchedFile{name: projectFile}, hist: watchedFile{name: appliedFile},
 		off: watchedFile{name: offFile}, limit: a.times.limit}

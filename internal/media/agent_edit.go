@@ -46,75 +46,76 @@ func (a *App) StageAgentEdit(s *server.Session, revision, path string) error {
 }
 
 // ApplyAgentEdit checks the staged file using the live folder's media paths. It replaces the live file only
-// when the stage passes dalcy check and the base revision still holds.
-func (a *App) ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (bool, string, error) {
+// when the stage passes dalcy check and the base revision still holds. It returns the revision it wrote, or none and why
+// dalcy refused the stage.
+func (a *App) ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (string, string, error) {
 	return a.applyAgentEdit(ctx, s, revision, path, false)
 }
 
 // ApplyAgentRemoval is ApplyAgentEdit for a conversation that went through object detection, where only the user's
 // review may add or change an edit. It refuses, with a diagnostic, a staged file that is not the live file with some
 // ops removed.
-func (a *App) ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (bool, string, error) {
+func (a *App) ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (string, string, error) {
 	return a.applyAgentEdit(ctx, s, revision, path, true)
 }
 
 func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, path string,
-	removalOnly bool) (bool, string, error) {
+	removalOnly bool) (string, string, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return false, "", err
+		return "", "", err
 	}
 	defer func() { _ = file.Close() }()
 	data, _, err := readOpened(ctx, file, projectFile)
 	if err != nil {
-		return false, "", err
+		return "", "", err
 	}
 	candidate := projectRevision(data)
 	if candidate == revision {
-		return false, "", nil
+		return "", "", nil
 	}
 	leave, err := a.enter(ctx, nil)
 	if err != nil {
-		return false, "", err
+		return "", "", err
 	}
 	defer leave()
 	a.writes.Lock()
 	defer a.writes.Unlock()
 	if !a.holds(revision) {
 		a.kickProject(s)
-		return false, "", errProjectChanged
+		return "", "", errProjectChanged
 	}
 	if removalOnly {
 		var live []byte
 		err := a.inRoot(func(root *os.Root) (err error) { live, _, err = projectBytes(root); return })
 		if err != nil {
-			return false, "", err
+			return "", "", err
 		}
 		if projectRevision(live) != revision {
 			a.kickProject(s)
-			return false, "", errProjectChanged
+			return "", "", errProjectChanged
 		}
 		if reason := removalOnlyDiagnostic(live, data); reason != "" {
-			return false, reason, nil
+			return "", reason, nil
 		}
 	}
 	res, err := a.run.RunInto(ctx, sandbox.DalcyRead, a.folder, projectFile, file, "check", "--json")
 	if err != nil {
-		return false, "", err
+		return "", "", err
 	}
 	var out checkedProject
 	if res.ExitCode != 0 {
-		return false, diagnostic(res), nil
+		return "", diagnostic(res), nil
 	}
 	if !out.decode(res) {
-		return false, "", errors.New("dalcy check printed an unexpected result")
+		return "", "", errors.New("dalcy check printed an unexpected result")
 	}
 	if out.Revision != candidate {
-		return false, "", errors.New("the staged project changed while dalcy checked it")
+		return "", "", errors.New("the staged project changed while dalcy checked it")
 	}
 	owner := a.owner(s)
 	if owner == nil {
-		return false, "", errors.New("the session does not run")
+		return "", "", errors.New("the session does not run")
 	}
 	err = a.inRoot(func(root *os.Root) error {
 		_, mode, err := projectBytes(root)
@@ -141,6 +142,11 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		back, err := recordChange(root, live, candidate)
+		if err != nil {
+			return err
+		}
+		defer back()
 		if err := saveApplied(root, live, data); err != nil {
 			return err
 		}
@@ -155,11 +161,11 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		a.kickProject(s)
 	}
 	if err != nil {
-		return false, "", err
+		return "", "", err
 	}
 	// The edit is written whatever the owner finds: if another program saved since, the owner shows that save.
 	owner.commitProject(candidate, checkAnswer{out: out, stdout: res.Stdout})
-	return true, "", nil
+	return candidate, "", nil
 }
 
 func projectBytes(root *os.Root) ([]byte, os.FileMode, error) {

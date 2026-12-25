@@ -1,7 +1,8 @@
 "use strict";
 
 // Each op and each added track in the applied list can be turned off and on, or deleted. A turned-off edit stays in
-// the list; dalcy-ui keeps it out of the project file, so previews and renders leave it out.
+// the list; dalcy-ui keeps it out of the project file, so previews and renders leave it out. "Undo last change" and
+// "Redo" step through the applied plans and the chat agent's direct edits.
 
 // ed is the buttons of the list's rows (controls() sets them) and the change that is running.
 const ed = { buttons: [], busy: false, seq: 0 };
@@ -72,6 +73,14 @@ async function editAction(b) {
   if (off) body.key = d.key;
   else if (d.op !== undefined) body.op = Number(d.op);
   else body.track = d.track;
+  await sendEdit(body);
+}
+
+function stepAction(action) {
+  return sendEdit({ action, revision: check()?.revision, seq: ++ed.seq });
+}
+
+async function sendEdit(body) {
   ed.busy = true;
   $("edits-note").textContent = "";
   controls();

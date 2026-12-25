@@ -12,6 +12,7 @@ type conversation struct {
 	id                 string
 	detectionReview    bool
 	saveFailed, noSave bool
+	seen               string
 }
 
 func (c *conv) newState(name string) State {
@@ -25,16 +26,16 @@ func (c *conv) selectAgent(name string) {
 		if c.history == nil {
 			c.history = make(map[string]conversation)
 		}
-		c.history[c.st.Agent] = conversation{c.st, c.claudeID, c.detectionReview, c.saveFailed, c.noSave}
+		c.history[c.st.Agent] = conversation{c.st, c.claudeID, c.detectionReview, c.saveFailed, c.noSave, c.seen}
 	}
 	if old, ok := c.history[name]; ok {
 		delete(c.history, name)
-		c.st, c.claudeID, c.detectionReview, c.saveFailed, c.noSave =
-			old.state, old.id, old.detectionReview, old.saveFailed, old.noSave
+		c.st, c.claudeID, c.detectionReview, c.saveFailed, c.noSave, c.seen =
+			old.state, old.id, old.detectionReview, old.saveFailed, old.noSave, old.seen
 		c.st.Rev = rev
 		return
 	}
-	c.st, c.claudeID, c.detectionReview, c.saveFailed, c.noSave = c.newState(name), "", false, false, false
+	c.st, c.claudeID, c.detectionReview, c.saveFailed, c.noSave, c.seen = c.newState(name), "", false, false, false, ""
 	if c.st.Unavailable[name] == "" {
 		c.load()
 	}

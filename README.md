@@ -53,6 +53,11 @@ turning it on puts it back in its place. Delete asks first and cannot be undone.
 their times count from after it. Saved preview sections that an edit changes are kept, so turning it back shows them
 without rendering again. To change an edit, use the chat.
 
+Undo last change puts back the project file from before the last applied plan or direct edit by the chat agent, and Redo
+brings the change back. dalcy-ui keeps up to 20 changes in `.dalcy/ui/history.json`, also after a restart. Both refuse
+when the project file changed since, by hand or with an on/off button, so no newer change is lost. The on/off buttons are
+not steps of undo. When the project changed after the agent's last answer, dalcy-ui says so with your next message.
+
 The chat panel streams replies from the selected agent. Claude is the default. Use `--agent codex` to start with
 the installed Codex CLI instead. Ask about the preview time attaches
 the program position and project revision to the next message. Use × to remove that position before sending.
