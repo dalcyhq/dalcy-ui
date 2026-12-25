@@ -22,6 +22,10 @@ const maxDetectionSamples = 300
 const objectDetectionTimeout = 10 * time.Minute
 const maxDetectionResponse = 900 << 10
 
+// matteEvery is the spacing, in seconds, of the frames dalcy reads for a matte. It is shorter than the shortest sample
+// spacing, so a face that moves or is missed between two samples stays covered.
+const matteEvery = "0.1"
+
 type detectorRunner interface {
 	RunDetect(context.Context, string, ...string) (sandbox.Result, error)
 }
@@ -65,7 +69,7 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 			return nil, fmt.Errorf("make a unique matte name: %w", err)
 		}
 		args = append(args, "--matte-out", "analysis/face-matte-"+hex.EncodeToString(nonce[:])+".mkv",
-			"--matte-padding", fmt.Sprintf("%.3f", mattePadding))
+			"--matte-padding", fmt.Sprintf("%.3f", mattePadding), "--matte-every", matteEvery)
 	}
 	args = append(args, "--json", path)
 	res, err := func() (sandbox.Result, error) {
@@ -114,7 +118,7 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	report["file"] = filepath.ToSlash(file)
 	if matteFile, ok := report["matte_file"].(string); ok {
 		report["matte_file"] = filepath.ToSlash(filepath.Join(".dalcy", "ui", matteFile))
-		report["matte_warning"] = "The matte uses padded detector rectangles, not object silhouettes. It may interpolate over one missed sample and lists those intervals as uncertain; longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
+		report["matte_warning"] = "The matte uses padded detector rectangles, not object silhouettes. It follows frames read every 0.1 seconds, not only the listed samples, draws a track only when one of its boxes scores 0.8 or more, and carries a track over a few missed frames; longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
 	}
 	report["review_required"] = true
 	report["warning"] = "These ranges had no selected-class detections at sampled timestamps. Objects may appear between samples or be missed by the model. Review any proposed edit plan before applying it. Only the user can apply a plan."
