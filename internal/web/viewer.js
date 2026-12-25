@@ -356,7 +356,8 @@ function progressiveStatus(p, c) {
   const end = gap === null || gap < watched ? c.frames : gap;
   const warning = !p.cacheWarning ? "" : /storage is full/.test(p.cacheWarning) ?
     " · Storage is full (4 GiB): new parts render again after a reload." : " · " + p.cacheWarning;
-  if (p.error) return "Rendering failed: " + p.error.replace(/\.$/, "") + ". Press Play to try again." + warning;
+  if (p.error) return "Rendering failed: " + p.error.replace(/\.$/, "") +
+    (p.error.includes("\n") ? "\n" : ". ") + "Press Play to try again." + warning;
   if (p.complete) return "All " + at(c.frames) + " is rendered." + warning;
   if (p.active && !vw.jobsLive) return "Connection lost. Checking whether rendering goes on…" + warning;
   if (p.message) return p.message + warning;
@@ -778,7 +779,7 @@ function failProgressive(p, message, cancelServer = true) {
   newSeek(null);
   // A video that plays goes on to the end of the clip.
   if (vw.playback?.revision === p.revision && (!p.current || $("viewer-video").paused)) vw.playback.requested = false;
-  p.error = String(message).slice(0, 500);
+  p.error = String(message);
   p.pendingFrom = null;
   if (c) growClip(p, c);
   if (cancelServer) void cancelProgressiveRequest(p.revision).catch(() => {});

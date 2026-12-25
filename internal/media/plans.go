@@ -441,13 +441,7 @@ func (a *App) apply(s *server.Session, c *Card) (int, string) {
 
 // stale reports whether dalcy refused because the project is no longer at the plan's base.
 func stale(res sandbox.Result) bool {
-	var out struct{ Diagnostics []struct{ Code string } }
-	for _, b := range [][]byte{res.Stderr, res.Stdout} {
-		if json.Unmarshal(b, &out) == nil && len(out.Diagnostics) > 0 {
-			return out.Diagnostics[0].Code == "stale_base"
-		}
-	}
-	return false
+	return slices.ContainsFunc(diagnostics(res), func(d dalcyDiagnostic) bool { return d.Code == "stale_base" })
 }
 
 // ProposePlan runs the agent's propose_plan and returns dalcy's plan JSON or the reason there is none.

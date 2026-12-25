@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -235,15 +236,43 @@ func hasPicture(probe json.RawMessage) bool {
 	return json.Unmarshal(probe, &p) == nil && p.Video != nil
 }
 
-// diagnostic returns the first message of the diagnostics dalcy prints when a command fails.
-func diagnostic(res sandbox.Result) string {
-	var out struct{ Diagnostics []struct{ Message string } }
+// dalcyDiagnostic is one of the diagnostics dalcy prints. dalcy sets the severity to "error" or "warning".
+type dalcyDiagnostic struct{ Severity, Code, Path, Message string }
+
+func (d dalcyDiagnostic) String() string {
+	text := d.Message
+	if d.Path != "" {
+		text = d.Path + ": " + text
+	}
+	if d.Severity == "warning" {
+		text = "warning: " + text
+	}
+	return text
+}
+
+// diagnostics returns what dalcy printed when a command failed, the errors before the warnings.
+func diagnostics(res sandbox.Result) []dalcyDiagnostic {
 	for _, b := range [][]byte{res.Stderr, res.Stdout} {
+		var out struct{ Diagnostics []dalcyDiagnostic }
 		if json.Unmarshal(b, &out) == nil && len(out.Diagnostics) > 0 {
-			return out.Diagnostics[0].Message
+			warning := func(d dalcyDiagnostic) bool { return d.Severity == "warning" }
+			warnings := slices.DeleteFunc(slices.Clone(out.Diagnostics), func(d dalcyDiagnostic) bool { return !warning(d) })
+			return append(slices.DeleteFunc(out.Diagnostics, warning), warnings...)
 		}
 	}
-	return fmt.Sprintf("dalcy exited with status %d", res.ExitCode)
+	return nil
+}
+
+// diagnostic returns every diagnostic of a failed command, one on a line.
+func diagnostic(res sandbox.Result) string {
+	var lines []string
+	for _, d := range diagnostics(res) {
+		lines = append(lines, d.String())
+	}
+	if len(lines) == 0 {
+		return fmt.Sprintf("dalcy exited with status %d", res.ExitCode)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ServeSession serves the page, its assets, the listing and the project, and takes New edit and the selection.
