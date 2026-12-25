@@ -209,6 +209,8 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	case agent == "":
 		return http.StatusBadRequest, "Name the agent that should receive the message."
 	case token == c.sent[0] && seq <= c.sent[1]:
+		// The message already has its turn, running or finished; the page gets no new state for it.
+		w.Header().Set("X-Dalcy-Message", "repeated")
 		return http.StatusNoContent, ""
 	case c.ended:
 		return http.StatusGone, "the session ended"

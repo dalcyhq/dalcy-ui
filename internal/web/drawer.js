@@ -18,8 +18,8 @@ const restartButtons = [
 ];
 const restartNames = Object.fromEntries(restartButtons);
 
-const dw = { st: null, missing: false, point: null, cards: [], confirm: false, clearing: null, switching: null,
-  json: new Set() }; // json: the requests whose JSON is open
+const dw = { st: null, missing: false, point: null, unsure: null, cards: [], confirm: false, clearing: null,
+  switching: null, json: new Set() }; // json: the requests whose JSON is open; unsure: the message of a send without an answer
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 const busy = { since: 0, output: 0, signature: "", sending: false, sendRev: 0, connected: true };
 
@@ -353,6 +353,13 @@ async function chatWrite(write, current = () => true) {
   }
 }
 
+// restartChat stops the agent. A turn that it stopped is over, so the same text sent after it is a new message.
+async function restartChat() {
+  const r = await post("/api/chat/restart", { agent: dw.st?.agent || "Claude" });
+  if (r.ok) dw.unsure = null;
+  return r;
+}
+
 async function switchChatAgent(target) {
   if (target === dw.st?.agent || dw.switching) return;
   const pending = dw.switching = { target };
@@ -382,6 +389,10 @@ async function switchChatAgent(target) {
 // itself up again, or not answered in time is sent again with the same number, so it starts one turn at most. The
 // send is the page's sending state (move): it starts from idle, with new tries, and one finally ends it, sent or
 // failed, whatever step stalled.
+//
+// After a send without an answer, dalcy-ui may have the message. dw.unsure then keeps its number, and the next send of
+// the same text and chips to the same agent uses it again, so dalcy-ui still starts one turn at most. An answer ends
+// that.
 async function sendChat(text, field) {
   move("send");
   if (tl.link !== "sending") return; // never two sends at once
@@ -391,7 +402,10 @@ async function sendChat(text, field) {
   busy.signature = "";
   showBusy();
   const sel = selected();
-  const body = { text, revision: sel.revision, chips: sel.chips, seq: ids.next(), agent: dw.st?.agent || "Claude" };
+  const agent = dw.st?.agent || "Claude", unsure = dw.unsure;
+  const again = unsure?.text === text && unsure.agent === agent && unsure.chips.join("\n") === sel.chips.join("\n");
+  const body = { text, revision: sel.revision, chips: sel.chips, seq: again ? unsure.seq : ids.next(), agent };
+  if (!again) dw.unsure = null;
   let [end, sent, accepted] = ["dalcy-ui did not take the message; send it again.", false, false];
   try {
     for (let i = 0; i < 3 && !tl.stale; i++) {
@@ -402,11 +416,15 @@ async function sendChat(text, field) {
           return [r, r.ok || refused(r) ? "" : await r.text()];
         });
         if (!r.ok && !answer) continue; // refused: the page sets itself up again
+        const repeated = r.headers.get("X-Dalcy-Message") === "repeated";
         [end, sent, field.value] = [answer, true, r.ok ? "" : field.value];
-        accepted = r.ok;
+        if (again && repeated) end = "dalcy-ui already had this message, so it was not sent again.";
+        accepted = r.ok && !(again && repeated); // the turn of a repeated message may be over, with no state to come
+        dw.unsure = null;
         if (r.ok) dw.point = null;
         return;
       } catch (err) {
+        dw.unsure = { text, agent, chips: sel.chips, seq: body.seq };
         end = err.message + (/did not answer/.test(err.message) ? " The message may not have been sent." : "");
       }
     }
@@ -428,6 +446,7 @@ function newConversation(confirmed) {
   const current = () => dw.clearing === pending;
   chatWrite(async () => {
     const r = await post("/api/chat/new", { agent, confirm: confirmed });
+    if (r.ok) dw.unsure = null; // its turn is gone, so the same text is a new message
     if (current()) {
       dw.confirm = r.status === 409 && r.headers.get("X-Dalcy-Confirm-Agent") === agent;
       controls();
@@ -477,6 +496,7 @@ function startDrawer() {
   document.addEventListener("project", () => {
     if (dw.point && dw.point.revision !== check()?.revision) {
       dw.point = null;
+      if (dw.unsure) dw.unsure.chips = []; // the page removed the chip, not the user: it is still the same message
       note("The project changed, so the previous playback time was removed.");
       showDrawerChips();
     }
