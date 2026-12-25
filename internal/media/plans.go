@@ -29,6 +29,7 @@ type Card struct {
 	Candidate string          `json:"candidate,omitempty"`
 	Frames    int             `json:"frames,omitempty"`  // the candidate's program length
 	Steps     json.RawMessage `json:"steps,omitempty"`   // dalcy's steps, each with frames before and after
+	Changes   []string        `json:"changes,omitempty"` // what an edited project file changes; its plan has no steps
 	Project   []string        `json:"project,omitempty"` // the project file at base and at candidate; the page diffs them
 	Frame     int             `json:"frame"`             // the program frame of the stills
 	Before    string          `json:"before,omitempty"`  // artifact URLs
@@ -134,10 +135,6 @@ const projectChanged = "the project changed; get_selection gives the new revisio
 // plan. With replace, a layer.add with the ID of a layer in the project takes its place. With
 // beforeCuts the new layers go before the project's first cut. It returns dalcy's plan JSON, or why there is no plan.
 func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replace, beforeCuts bool) ([]byte, error) {
-	fail := func(state, note string) ([]byte, error) {
-		a.setCards(s, func() { c.State, c.Note = state, note })
-		return nil, errors.New(note)
-	}
 	if c.Origin == "user" { // the user may accept what an agent's plan is refused for
 		for _, layer := range layerAdds(ops) {
 			if matte := detectorMatte(layer); matte != "" {
@@ -148,21 +145,12 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replac
 			}
 		}
 	}
-	file := fmt.Sprintf(".dalcy/ui/ops/%d.json", c.Key)
-	b, _ := json.Marshal(ops) // checked ops always marshal
-	if err := a.write(file, b); err != nil {
-		return fail("failed", err.Error())
-	}
-	args := []string{"edit", "plan", "--base", c.Base, "--ops", file, "--json"}
+	var flags []string
 	if replace {
-		args = append(args, "--replace")
+		flags = append(flags, "--replace")
 	}
 	if beforeCuts {
-		args = append(args, "--before-cuts")
-	}
-	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, args...)
-	if err != nil {
-		return fail("failed", err.Error())
+		flags = append(flags, "--before-cuts")
 	}
 	var settled []string
 	if beforeCuts { // the plan answers a detection, and the agent package has compared these layers with the old ones
@@ -171,6 +159,27 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replac
 				settled = append(settled, id)
 			}
 		}
+	}
+	b, _ := json.Marshal(ops) // checked ops always marshal
+	return a.runPlan(s, c, fmt.Sprintf(".dalcy/ui/ops/%d.json", c.Key), b, settled, append(flags, "--ops")...)
+}
+
+// runPlan writes b to file, runs `dalcy edit plan` with it as the value of the last flag, and finishes the plan.
+func (a *App) runPlan(s *server.Session, c *Card, file string, b []byte, settled []string, flags ...string) ([]byte, error) {
+	fail := func(note string) ([]byte, error) {
+		a.setCards(s, func() { c.State, c.Note = "failed", note })
+		return nil, errors.New(note)
+	}
+	if err := a.write(file, b); err != nil {
+		return fail(err.Error())
+	}
+	args := append([]string{"edit", "plan", "--base", c.Base, "--json"}, flags...)
+	res, err := a.run.Run(s.Context(), sandbox.DalcyRead, a.folder, append(args, file)...)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if res.ExitCode != 0 && strings.Contains(string(res.Stderr), "not defined: -candidate") {
+		return fail("the installed dalcy is too old to preview an edited project file: its edit plan command lacks --candidate. Install a newer dalcy")
 	}
 	return a.finishPlan(s, c, res, settled)
 }
@@ -214,6 +223,13 @@ func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result, settled
 			texts, "previewing"
 		c.Warnings = append(c.Warnings, warnings...)
 		c.fps = candidate.Output.FPS
+		if len(c.Changes) > 0 { // both stills need the frame, and the edit can make the program longer or shorter
+			var live struct{ Frames int }
+			if p := a.projects[s]; p.revision == c.Base && json.Unmarshal(p.Check, &live) == nil && live.Frames > 0 {
+				c.Frame = min(c.Frame, live.Frames-1)
+			}
+			c.Frame = max(0, min(c.Frame, c.Frames-1))
+		}
 		if c.atOp {
 			var steps []struct {
 				Index int `json:"index"`
@@ -250,7 +266,7 @@ func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result, settled
 
 // planWarnings compares the mosaics of the plan with those of the project at base; texts are the two project files.
 func (a *App) planWarnings(s *server.Session, base, plan string, texts, settled []string) []string {
-	if doc, err := decodeProject([]byte(texts[0])); err == nil && !hasKey(doc, "matte") {
+	if doc, err := decodeProject([]byte(texts[0])); err == nil && !hasKey(doc, "mosaic") {
 		return nil
 	}
 	a.mu.Lock()
@@ -397,8 +413,14 @@ func (a *App) apply(s *server.Session, c *Card) (int, string) {
 				return err
 			}
 			defer back()
+			if err := saveAppliedPlan(root, c, live); err != nil {
+				return err
+			}
 		}
 		res, err = a.run.Run(s.Context(), sandbox.DalcyWrite, a.folder, "edit", "apply", "--plan", c.Plan, "--json")
+		if err == nil && res.ExitCode == 0 {
+			_ = commitApplied(root, c.Candidate) // it matches only a record of this plan
+		}
 		return err
 	})
 	a.writes.Unlock()

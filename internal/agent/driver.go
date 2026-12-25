@@ -35,10 +35,13 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"To edit the project directly, read and edit %s using the project guide. " +
 	"dalcy-ui checks and publishes that file at the end of your turn, but not in a turn that calls propose_plan or tighten. " +
 	"Use propose_plan with dalcy ops at the active revision when the user wants to preview and apply a plan. " +
+	"If the user wants to review a change that no op makes, such as a title, a new track or a trimmed clip, edit that file and " +
+	"call propose_plan with the revision and edited_file true, without ops. dalcy-ui then makes a review card and gives you the unchanged " +
+	"project file again. " +
 	"Use preview to render the full current project when asked. " +
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
-	"Ordinary plan requests require user approval before a review card appears. A validated mosaic request creates a review card automatically, but only the user can choose Apply. " +
+	"Ordinary plan requests require user approval before a review card appears. An edited file or a validated mosaic request creates a review card automatically, but only the user can choose Apply. " +
 	"In a turn that runs a detection, do not use direct Edit or Write to add or change " +
 	"anything; use propose_plan so the user can review it. dalcy-ui then publishes only a removal of existing ops. " +
 	"In a later turn you may edit the file directly again, also when a mosaic request got no plan, but a layer with a matte may " +
@@ -679,6 +682,41 @@ func (r *run) askReview() bool {
 	return !r.publishing
 }
 
+// proposeEdit makes a plan card from the agent's copy of the project and then gives the agent the live project again.
+func (c *conv) proposeEdit(r *run, revision string) ([]byte, error) {
+	if c == nil || r == nil {
+		return nil, errors.New("the agent has stopped")
+	}
+	planner, ok := c.app.next.(editPlanner)
+	if !ok || c.app.editor == nil {
+		return nil, errors.New("this dalcy-ui cannot plan an edited project file; use ops")
+	}
+	c.editMu.Lock()
+	defer c.editMu.Unlock()
+	c.mu.Lock()
+	if c.run != r || c.st.Status != "working" {
+		c.mu.Unlock()
+		return nil, errors.New("the turn has ended")
+	}
+	current, path := r.revision, filepath.Join(r.editDir, sandbox.ProjectFile)
+	c.mu.Unlock()
+	if current == "" || current != revision {
+		return nil, errors.New("your copy of the project file is of another revision; tell the user to ask again")
+	}
+	b, err := planner.ProposeEdit(c.s, revision, path, func(ops []json.RawMessage) string {
+		if c.mosaicPlanRequired(r, ops) {
+			return "A mosaic after a detection needs a plan with ops, so that dalcy-ui can compare its frames with the detection. " +
+				"Take the mosaic out of the file and use propose_plan with ops for it."
+		}
+		return ""
+	})
+	if err != nil {
+		return nil, err
+	}
+	_ = c.app.editor.StageAgentEdit(c.s, revision, path) // if it fails, the next turn still starts from a new copy
+	return b, nil
+}
+
 func (c *conv) requirePlanReview() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -921,6 +959,8 @@ type mosaicPlanInput struct {
 	Ops       []json.RawMessage `json:"ops"`
 	Omissions []mosaicOmission  `json:"omissions"`
 	AskedSize float64           `json:"asked_block_size"` // the size the user asked for, or 0
+	// EditedFile plans the agent's copy of the project file instead of ops.
+	EditedFile bool `json:"edited_file,omitempty"`
 	// Replace lets a layer.add with the ID of a layer in the project take its place. AnotherSubject are the IDs of applied
 	// mosaics over the same clip that stay, because they cover another subject.
 	Replace        bool     `json:"replace,omitempty"`
@@ -1462,6 +1502,13 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 	case "mcp__dalcy__propose_plan":
 		if !r.askReview() {
 			r.respond(id, false, nil, turnEnding)
+			return
+		}
+		var from struct {
+			EditedFile bool `json:"edited_file"`
+		}
+		if json.Unmarshal(input, &from) == nil && from.EditedFile { // the card is the user's review; it changes no project
+			r.respond(id, true, input, "")
 			return
 		}
 		if c.detectionReview && len(c.mosaicDetections) > 0 {

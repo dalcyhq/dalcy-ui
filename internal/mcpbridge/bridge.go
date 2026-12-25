@@ -22,8 +22,10 @@ var tools = json.RawMessage(`[{"name":"preview","description":"Queue a full prev
 	`Only the user can Apply that card to change the project. For a detector mosaic, include one omission for each ` +
 	`analyzed clip/range you cannot safely cover; use its matte_file and exact clip path, with a clear reason. ` +
 	`Name frames of a clip that no matte covers with an empty matte_file. ` +
-	`", "inputSchema": {"type": "object", "required": ["revision", "ops"], ` +
+	`", "inputSchema": {"type": "object", "required": ["revision"], ` +
 	`"properties": {"revision": {"type": "string"}, "ops": {"type": "array", "items": {"type": "object"}}, ` +
+	`"edited_file":{"type":"boolean","description":"Plan your edited copy of the project file instead of ops, for a change that no op ` +
+	`makes, such as a title. Give no ops then"},` +
 	`"replace":{"type":"boolean","description":"Let a layer.add with the id of a layer in the project take its place"},` +
 	`"another_subject":{"type":"array","items":{"type":"string"},"description":"Ids of applied mosaic layers over the same clip ` +
 	`that stay because they cover a different subject"},` +

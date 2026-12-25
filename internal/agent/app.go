@@ -66,6 +66,12 @@ type copyReader interface {
 	AgentCopyChanged(ctx context.Context, revision, path string) bool
 }
 
+// editPlanner makes a plan card from the agent's edited copy of the project. refusal gives why the conversation does not
+// allow the copy's new and changed ops, or "".
+type editPlanner interface {
+	ProposeEdit(s *server.Session, revision, path string, refusal func(ops []json.RawMessage) string) ([]byte, error)
+}
+
 type tightener interface {
 	Tighten(ctx context.Context, s *server.Session, revision, clip, language string) ([]byte, error)
 }
@@ -283,6 +289,21 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		var plan mosaicPlanInput
 		if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
+			return
+		}
+		if plan.EditedFile {
+			if len(plan.Ops) > 0 || len(plan.Omissions) > 0 || plan.Replace {
+				http.Error(w, "edited_file plans your copy of the project file as it is, so it takes no ops, omissions or replace",
+					http.StatusBadRequest)
+				return
+			}
+			b, err := c.proposeEdit(active, plan.Revision)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			c.markPlanCreated(active, false, nil)
+			_, _ = w.Write(b)
 			return
 		}
 		var warnings []string

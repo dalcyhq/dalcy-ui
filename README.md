@@ -165,7 +165,7 @@ compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. C
 face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
-current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@9dbfdfd86f5692750d0a0c84f37bfaa57affea2b`.
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@f44984fa5539b9d827332698539c46e95875b226`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
@@ -232,8 +232,11 @@ file, its session folder, a temporary `~/.claude.json`, and a private project co
 dalcy-ui grants Edit and Write only for the private project copy. Claude reaches `get_selection` and `propose_plan`
 over the host network through `dalcy-ui mcp`, which calls the server with the browser session's agent token. dalcy-ui
 answers `get_selection` at once and asks the user before making a proposed plan card. A turn that asks for a plan
-card publishes no direct edit, also when the request fails or the user declines it. If Claude reports a different
-tool list, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about ten seconds. A plan
+card publishes no direct edit, also when the request fails or the user declines it. With `edited_file`, `propose_plan`
+takes the agent's private project copy instead of ops, for a change that no op makes, such as a title. dalcy-ui then
+makes the card without asking and lists what the copy changes. A mosaic in the copy must pass the checks of a plan with
+ops, and the card names each mosaic that the copy moves or removes. If Claude reports a different tool list, dalcy-ui
+stops it. Closing the dalcy-ui tab stops Claude within about ten seconds. A plan
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
 

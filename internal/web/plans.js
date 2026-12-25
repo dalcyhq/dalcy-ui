@@ -114,8 +114,8 @@ function updateCard(parts, c) {
   const text = planStates[state] + (state === c.state && c.note ? " " + c.note : "");
   if (status.textContent !== text) status.textContent = text;
   warning.textContent = (c.warnings || []).join("\n");
-  if (JSON.stringify(card.steps) !== JSON.stringify(c.steps)) {
-    steps.replaceChildren(...(c.steps || []).map((s, i) => tag("li", "", T.stepLabel(s, i))));
+  if (JSON.stringify([card.steps, card.changes]) !== JSON.stringify([c.steps, c.changes])) {
+    steps.replaceChildren(...(c.changes || (c.steps || []).map((s, i) => T.stepLabel(s, i))).map((line) => tag("li", "", line)));
   }
   if (JSON.stringify(card.project) !== JSON.stringify(c.project)) {
     const [was, now] = (c.project || ["", ""]).map((t) => t.split("\n"));

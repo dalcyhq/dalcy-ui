@@ -25,10 +25,12 @@ type matteLayer struct {
 	matteUse
 }
 
+var errNoSteps = errors.New("dalcy check gives no frame-accurate steps")
+
 func readMosaicProject(data, check []byte) (mosaicProject, error) {
 	t, err := readTimeline(data, check)
 	if err == nil && len(t.Steps) != len(t.ops) {
-		err = errors.New("dalcy check gives no frame-accurate steps")
+		err = errNoSteps
 	}
 	p := mosaicProject{videoTimeline: t, keys: clipKeys(t)}
 	layers, cuts := t.layers()
@@ -204,18 +206,7 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 		if !found {
 			was = without(bare[""], covered[""])
 		}
-		var spans []string
-		for _, s := range without(without(whole, after.covered(matte, start, clip)), was) {
-			from, to := clip.Start, clip.End // a varying speed does not tell which frames show the span
-			if speed, constant := clip.rate(); constant {
-				from, to = clip.Start+speed.Frame(s[0]-clip.In), min(clip.Start+speed.Frame(s[1]-clip.In), clip.End)
-			}
-			from, to = server.AfterCuts(from, after.cuts), server.AfterCuts(to, after.cuts)
-			if span := server.FrameSpan(from, to, after.FPS); from < to && !slices.Contains(spans, span) {
-				spans = append(spans, span)
-			}
-		}
-		if len(spans) > 0 {
+		if spans := finishedSpans(after, clip, without(without(whole, after.covered(matte, start, clip)), was)); len(spans) > 0 {
 			lost = append(lost, clip.Path+" in "+strings.Join(spans, ", "))
 		}
 	}
@@ -225,6 +216,24 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 // uncoveredNotes compares the mosaics of the live project with those of an edit of it. A layer in settled was compared
 // with its one replacement, so it is left out, unless it has more mosaics than that one can stand for.
 func uncoveredNotes(live, liveCheck, edit, editCheck []byte, settled ...string) []string {
+	notes := lostOnClips(live, liveCheck, edit, editCheck)
+	for _, note := range uncoveredLayers(live, liveCheck, edit, editCheck, settled...) {
+		if !slices.Contains(notes, note) {
+			notes = append(notes, note)
+		}
+	}
+	return notes
+}
+
+const mosaicsUnchecked = "dalcy-ui could not check whether the mosaics still cover their clips. Look at them before you render."
+
+func fpsUnchecked(before, after int) string {
+	return fmt.Sprintf("This edit changes the frame rate from %d to %d, so dalcy-ui could not check whether the mosaics "+
+		"still cover their clips. Look at them before you render.", before, after)
+}
+
+// uncoveredLayers is the part of uncoveredNotes for the mosaics of the ops.
+func uncoveredLayers(live, liveCheck, edit, editCheck []byte, settled ...string) []string {
 	if project, err := decodeProject(live); err == nil && !hasKey(project, "matte") {
 		return nil
 	}
@@ -237,11 +246,10 @@ func uncoveredNotes(live, liveCheck, edit, editCheck []byte, settled ...string) 
 	}
 	after, errAfter := readMosaicProject(edit, editCheck)
 	if err != nil || errAfter != nil {
-		return []string{"dalcy-ui could not check whether the mosaics still cover their clips. Look at them before you render."}
+		return []string{mosaicsUnchecked}
 	}
 	if before.FPS != after.FPS {
-		return []string{fmt.Sprintf("This edit changes the frame rate from %d to %d, so dalcy-ui could not check whether the mosaics "+
-			"still cover their clips. Look at them before you render.", before.FPS, after.FPS)}
+		return []string{fpsUnchecked(before.FPS, after.FPS)}
 	}
 	var notes []string
 	for _, note := range uncoveredBy(before, after) {
