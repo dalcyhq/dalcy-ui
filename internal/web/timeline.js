@@ -38,7 +38,7 @@ T.counter = (n = 0) => ({ next: () => ++n });
 // runs at a time; post(body, seq, signal) resolves when the server answered and throws when it did not, and a post with
 // no answer after limit ms is aborted. Every outcome ends the same way: while the server has not answered the latest
 // number, the queue posts it again, at once after an answer and after a wait that doubles up to 8 s after a failure.
-// report gets each failure's message, and null after an answer.
+// report gets each failure's message, or null after an answer, and the number of the post it is about.
 T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () => {}, limit = 5000,
   next = T.counter().next) => {
   let want = null, seq = 0, acked = 0, inFlight = null, t = 0, wait = delay;
@@ -56,7 +56,7 @@ T.sender = (post, delay, timer = setTimeout, cancel = clearTimeout, report = () 
     const err = await attempt(w, ctl);
     if (inFlight !== ctl) return;
     inFlight = null;
-    report(err);
+    report(err, w.seq);
     cancel(t);
     if (err === null) {
       acked = Math.max(acked, w.seq);
@@ -126,7 +126,8 @@ const ACTIONS = [
   { name: "draft-here", run: () => draft() },
   { name: "next-preview", run: () => nextPreview() },
   { name: "full-preview", run: () => fullPreview() },
-  { name: "stop-full-preview", local: true, run: () => stopFullPreview() },
+  { name: "play-pause", local: true, run: () => togglePlayback() },
+  { name: "stop-full-preview", local: true, run: () => { newSeek(null); stopFullPreview(); } },
   { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
   { name: "ask-at-time", local: true, run: () => askAtTime() },
   { name: "open-sheet", run: (img) => openSheet(sheets.get(img.dataset.file)) },
@@ -249,6 +250,9 @@ function controls() {
     "next-preview": ask || noProject ||
       (shown?.kind === "draft" && shown.to < p.check.frames ? "" : "There is no later preview to play."),
     "full-preview": ask || noProject || (typeof vw === "object" && vw.progressive?.active ? "A full preview is already running." : ""),
+    // Pausing needs nothing from dalcy-ui, and playback may wait for a section while the page reconnects.
+    "play-pause": typeof vw === "object" && vw.playback?.requested ? "" :
+      ask || noProject || (shown?.kind === "draft" ? "" : "There is no preview to play."),
     "stop-full-preview": typeof vw === "object" &&
       (vw.progressive?.active || vw.backgroundPreview?.active || vw.playback?.requested) ? "" :
       "No preview rendering is running.",
@@ -284,6 +288,7 @@ function controls() {
   for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason });
   $("full-preview").textContent = typeof vw === "object" && Number.isInteger(vw.resumeFrame) ?
     "Resume full preview" : "Full preview";
+  $("play-pause").textContent = typeof vw === "object" && vw.playback?.requested ? "Pause" : "Play";
   $("project-delete-confirm").hidden = launch;
   $("drawer-why").textContent = d.st?.status === "working" && send === agent + " is answering." ? "" : send;
   $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :

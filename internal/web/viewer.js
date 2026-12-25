@@ -136,15 +136,24 @@ V.nextSection = (ranges, cursor, wrapped, frames, fps) => {
 };
 
 // vw.preview is the job of the session's newest draft or still request, from the newest job list.
+//
+// vw.progressive is a Full preview. It renders to the end of the project whether or not the video plays: queued is the
+// section after the current one and later holds the sections after that, in order.
 const vw = { jobs: [], jobsRev: 0, at: 0, send: null, revision: "", kind: "", requested: 0, preview: null,
   shown: null, previous: null, agentID: null, seenAgent: null, err: "", final: null, render: null, finalSend: null, finalErr: "",
   jobsLive: true, jobsConnection: 0, requestsPaused: false, previewAck: 0, previewChecked: 0, previewRejected: 0,
-  progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null, restoreRevision: "",
+  progressive: null, coverage: null, resumeFrame: null, coverageNotice: "", seekTarget: null, seek: 0,
+  restoreRevision: "",
   cacheCheckedRevision: "", fullPreviewRequested: false, requestRange: null, watchedFrame: 0,
   savedSegments: [], manualSegments: [], transientSegments: [], selectedTransient: null,
   requestContinuation: false, timelineScrubbing: false, backgroundPreview: null,
   backgroundSeenSeq: 0, backgroundBlockedRevision: "",
-  coverageLabelKey: "", videoSource: "", playback: null, switchingVideo: false };
+  coverageLabelKey: "", videoSource: "", playback: null, updatePause: false };
+
+// FULL_PREVIEW_HELD is how many rendered sections after the current one a Full preview holds in the browser. Sections
+// past them have no url. As playback comes near one, dalcy-ui reads it from the saved sections, or renders it again if
+// it could not be saved.
+const FULL_PREVIEW_HELD = 24;
 
 function pendingJob(job) { return job?.state === "waiting" || job?.state === "running"; }
 
@@ -211,23 +220,26 @@ function updatePreviewNavigation(c) {
       vw.coverageNotice = invalidated ? "Saved sections were cleared because the project changed." : "";
     }
     vw.requestRange = null;
+    if (projectChanged) newSeek(null);
     vw.seekTarget = null;
     vw.timelineScrubbing = false;
   }
   rememberRendered(vw.shown, c);
   if (vw.progressive?.revision === c.revision) {
     rememberRendered(vw.progressive.current?.job, c);
-    rememberRendered(vw.progressive.queued?.job, c);
+    for (const segment of sectionsAhead(vw.progressive)) rememberRendered(segment.job, c);
   }
 
   const rail = $("preview-position"), frame = program();
   rail.max = String(c.frames - 1);
-  if (vw.seekTarget !== null) rail.value = String(vw.seekTarget);
-  else if (frame !== null && !vw.timelineScrubbing) rail.value = String(Math.max(0, Math.min(c.frames - 1, frame)));
+  if (vw.timelineScrubbing) { /* the rail stays where the user drags it */ }
+  else if (vw.seekTarget !== null) rail.value = String(vw.seekTarget);
+  else if (frame !== null) rail.value = String(Math.max(0, Math.min(c.frames - 1, frame)));
   const p = vw.progressive;
   const current = p?.revision === c.revision && !p.decodeError ? p.current?.job : null;
   const shown = p?.decodeError && vw.shown === p.current?.job ? null : vw.revision === c.revision ? vw.shown : null;
-  const available = [current, p?.revision === c.revision && p.queued?.job, shown]
+  const held = p?.revision === c.revision ? sectionsAhead(p).filter((segment) => segment.url) : [];
+  const available = [current, ...held.map((segment) => segment.job), shown]
     .filter((job) => job?.revision === c.revision).map(renderedRange).filter(Boolean);
   available.push(...vw.savedSegments.filter((range) => range.revision === c.revision));
   available.push(...vw.manualSegments.filter((range) => range.revision === c.revision));
@@ -259,7 +271,7 @@ function updatePreviewNavigation(c) {
     stops.push(`${color} ${from * 100 / c.frames}%`, `${color} ${to * 100 / c.frames}%`);
   }
   rail.style.setProperty("--preview-coverage", `linear-gradient(to right, ${stops.join(", ")})`);
-  const position = vw.seekTarget !== null ? vw.seekTarget :
+  const position = vw.seekTarget !== null && !vw.timelineScrubbing ? vw.seekTarget :
     vw.timelineScrubbing || frame === null ? Number(rail.value) : frame;
   const status = statusFor(position), names = { available: "ready to play", rendered: "rendered earlier; prepare again",
     rendering: "rendering now", pending: "not rendered in this input snapshot" };
@@ -289,23 +301,39 @@ function updatePreviewNavigation(c) {
   }
 }
 
+// newSeek starts the one seek that counts, to frame, or to none, and returns its number. Everything that an earlier seek
+// still waits for (a section to open, a source to load, a background section to show) no longer moves the picture; the
+// renders go on. Code that acts on a seek later than in the same call checks its number against vw.seek.
+function newSeek(frame) {
+  vw.seekTarget = frame;
+  if (vw.progressive) vw.progressive.openFrom = null;
+  if (vw.backgroundPreview) vw.backgroundPreview.promoteFrame = null;
+  if (vw.playback) vw.playback.pendingFrame = null;
+  return ++vw.seek;
+}
+
+// seekReadyFrame moves the video to a frame of the shown job. A source that is still loading keeps the frame in
+// vw.seekTarget for the video's loadedmetadata listener.
 function seekReadyFrame(job, frame, resume = true) {
   if (!job || frame < job.from || frame >= job.to) return false;
-  const video = $("viewer-video"), seek = () => {
-    if (vw.shown !== job) return;
-    video.currentTime = Math.max(0, (frame - job.from) / Math.max(check()?.fps || 1, 1));
-    vw.seekTarget = null;
-    if (vw.playback?.pendingFrame === frame) vw.playback.pendingFrame = null;
-    if (resume) video.play().catch(() => {
-        vw.switchingVideo = false;
-        vw.coverageNotice = `Preview ready at ${T.timecode(frame, check()?.fps || 1)}; press Play to start.`;
-        updatePreviewNavigation(check());
-      });
-    vw.coverageNotice = "";
-    showTime();
-  };
-  if (video.readyState >= 1) seek();
-  else video.addEventListener("loadedmetadata", seek, { once: true });
+  const video = $("viewer-video");
+  if (video.readyState < 1) {
+    vw.seekTarget = frame;
+    return true;
+  }
+  if (vw.shown !== job) return true;
+  video.currentTime = Math.max(0, (frame - job.from) / Math.max(check()?.fps || 1, 1));
+  vw.seekTarget = null;
+  if (vw.playback?.pendingFrame === frame) vw.playback.pendingFrame = null;
+  const seek = vw.seek;
+  if (resume && vw.playback?.requested) video.play().catch((err) => {
+      playbackRefused(err);
+      if (seek !== vw.seek) return;
+      vw.coverageNotice = `Preview ready at ${T.timecode(frame, check()?.fps || 1)}; press Play to start.`;
+      updatePreviewNavigation(check());
+    });
+  vw.coverageNotice = "";
+  showTime();
   return true;
 }
 
@@ -313,12 +341,13 @@ function navigatePreview(frame) {
   const c = check();
   if (!c || !Number.isInteger(frame) || frame < 0 || frame >= c.frames || tl.stale || tl.ended ||
       vw.requestsPaused) return;
-  const resume = vw.playback?.requested === true;
+  const resume = vw.playback?.requested === true, seek = newSeek(frame);
   if (resume) vw.playback.pendingFrame = frame;
   const p = vw.progressive;
   if (p?.active && seekReadyFrame(p.current?.job, frame, resume)) return;
-  if (p?.active && p.queued?.job && frame >= p.queued.job.from && frame < p.queued.job.to) {
-    vw.seekTarget = frame;
+  const target = p?.active && sectionsAhead(p).find(({ job }) => frame >= job.from && frame < job.to);
+  if (target) {
+    p.openFrom = target.job.from;
     advanceProgressive(p, resume);
     return;
   }
@@ -331,7 +360,6 @@ function navigatePreview(frame) {
   const manual = vw.manualSegments.find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
   const cached = manual || saved;
   if (cached) {
-    vw.seekTarget = frame;
     vw.coverageNotice = "Restoring the saved preview section.";
     requestPreview("draft", frame, false, false, false, 0, { from: cached.from, to: cached.to }, true);
     return;
@@ -342,34 +370,36 @@ function navigatePreview(frame) {
     vw.selectedTransient = transient;
     vw.revision = c.revision;
     vw.kind = "draft";
-    vw.seekTarget = frame;
     show();
-    if (resume) queueMicrotask(() => seekReadyFrame(transient.job, frame, true));
+    if (resume) queueMicrotask(() => { if (seek === vw.seek) seekReadyFrame(transient.job, frame, true); });
     return;
   }
   const wasRendered = vw.coverage?.ranges.some((range) => frame >= range.from && frame < range.to) || false;
   if (p?.active) {
-    vw.resumeFrame = saved ? saved.from : p.pendingFrom ?? p.nextFrame;
+    vw.resumeFrame = saved ? saved.from : progressiveResumeFrame(p);
     p.active = false;
     p.fetchController?.abort();
     p.fetchController = null;
     p.pendingFrom = null;
-    revokeSegment(p.queued);
-    p.queued = null;
+    dropSectionsAhead(p);
     p.message = `Full preview paused. Preparing ${T.timecode(frame, c.fps)}.`;
     show();
     void cancelProgressiveRequest(p.revision).then(answer).then(() => {
       if (vw.progressive !== p) return;
+      if (seek !== vw.seek) { // a newer seek stayed in the shown section
+        p.message = "";
+        show();
+        return;
+      }
       clearProgressive();
       if (saved) {
-        vw.seekTarget = frame;
         fullPreview();
       } else {
         vw.coverageNotice = `Full preview paused at ${T.timecode(vw.resumeFrame, c.fps)}; resume skips no ranges.`;
-        vw.seekTarget = frame;
         requestPreview("draft", frame);
       }
     }).catch((err) => {
+      if (vw.progressive !== p || seek !== vw.seek) return;
       p.error = "could not stop the current segment: " + String(err).slice(0, 240);
       show();
     });
@@ -377,7 +407,6 @@ function navigatePreview(frame) {
   }
   vw.coverageNotice = wasRendered ? "This section was rendered before, but its playable segment was released." :
     "This section has not been rendered yet.";
-  vw.seekTarget = frame;
   requestPreview("draft", frame);
 }
 
@@ -410,15 +439,20 @@ function show() {
   const out = picture?.files || {};
   const videoSource = progressiveCurrent?.url || out.video;
   if (videoSource && video.getAttribute("src") !== videoSource) {
-    vw.switchingVideo = true;
+    vw.updatePause = false;
     video.src = videoSource;
   }
   vw.videoSource = videoSource ? videoSourceIdentity(videoSource) : "";
   if (out.image && image.getAttribute("src") !== out.image) image.src = out.image;
   video.hidden = !videoSource;
   image.hidden = !out.image;
-  if ((video.hidden || updating && !progressive?.active) && !video.paused) video.pause();
-  $("viewer-updating").hidden = !updating;
+  if ((video.hidden || updating && !progressive?.active) && !video.paused) {
+    vw.updatePause = true; // the page pauses here, not the user: playback that waits for a frame goes on there
+    video.pause();
+  }
+  // The overlay takes every click on the video, so it must not cover a Full preview section, which plays on while the
+  // next one renders.
+  $("viewer-updating").hidden = !updating || !!(progressive?.active && progressiveCurrent);
   $("result-picture").classList.toggle("updating-empty", updating && !out.video && !out.image);
   const status = backgroundRequest && background?.message ? background.message : progressive ? progressiveStatus(progressive, c) :
     !vw.jobsLive ? "Preview status unavailable." :
@@ -432,10 +466,10 @@ function show() {
   const playback = vw.playback;
   if (playback?.requested && playback.pendingFrame !== null && vw.shown?.revision === playback.revision &&
       playback.pendingFrame >= vw.shown.from && playback.pendingFrame < vw.shown.to) {
-    const frame = playback.pendingFrame, job = vw.shown;
+    const frame = playback.pendingFrame, job = vw.shown, seek = vw.seek;
     playback.pendingFrame = null;
     queueMicrotask(() => {
-      if (vw.playback === playback && playback.requested && playback.revision === check()?.revision)
+      if (seek === vw.seek && vw.playback === playback && playback.requested && playback.revision === check()?.revision)
         seekReadyFrame(job, frame);
     });
   }
@@ -452,7 +486,8 @@ function progressiveStatus(p, c) {
   if (!p.active) return (p.message || "Full preview stopped.") + warning;
   if (!segment) return p.pendingFrom === null ? "Starting the full preview…" : "Rendering the first preview segment…";
   const playing = "Full preview · " + T.timecode(segment.from, fps) + "–" + T.timecode(segment.to, fps);
-  if (p.queued) return playing + " · next segment is ready" + warning;
+  if (p.queued) return playing + " · next segment is ready" + (p.pendingFrom === null ? "" :
+    " · rendering from " + T.timecode(p.pendingFrom, fps)) + warning;
   if (p.pendingFrom !== null) return playing + " · rendering the next segment" + warning;
   return playing + " · waiting for the next segment" + warning;
 }
@@ -461,18 +496,27 @@ function revokeSegment(segment) {
   if (segment?.url?.startsWith("blob:")) URL.revokeObjectURL(segment.url);
 }
 
+function sectionsAhead(p) { return p.queued ? [p.queued, ...(p.later || [])] : []; }
+
+function dropSectionsAhead(p) {
+  sectionsAhead(p).forEach(revokeSegment);
+  p.queued = null;
+  p.later = [];
+}
+
 function clearProgressive() {
   const p = vw.progressive;
   if (!p) return;
   p.fetchController?.abort();
   revokeSegment(p.current);
-  revokeSegment(p.queued);
+  dropSectionsAhead(p);
   revokeSegment(p.fallback);
   vw.progressive = null;
 }
 
 function progressiveResumeFrame(p) {
-  return p.decodeError && p.current ? p.current.job.from : p.pendingFrom ?? p.nextFrame;
+  if (p.current) return p.decodeError ? p.current.job.from : p.current.job.to;
+  return p.pendingFrom ?? p.nextFrame;
 }
 
 function videoSourceIdentity(source) {
@@ -740,18 +784,21 @@ function observeProgressive(job, p) {
 }
 
 async function loadProgressiveSegment(job, p) {
-  let url;
+  let url = "";
   const controller = new AbortController();
   p.fetchController = controller;
+  const ahead = sectionsAhead(p), known = ahead.findIndex((segment) => segment.job.from === job.from);
+  const past = (known < 0 ? ahead.length : known) >= FULL_PREVIEW_HELD;
   try {
-    url = await boundedSegment(job.files.video, controller.signal);
+    if (!past || p.openFrom === job.from) url = await boundedSegment(job.files.video, controller.signal);
   } catch (err) {
+    if (controller.signal.aborted) return;
     if (p.fetchController === controller) p.fetchController = null;
     failProgressive(p, err.message || String(err));
     return;
   }
   if (p.fetchController === controller) p.fetchController = null;
-  if (vw.progressive !== p || !p.active) {
+  if (vw.progressive !== p || !p.active || controller.signal.aborted) {
     URL.revokeObjectURL(url);
     return;
   }
@@ -770,46 +817,104 @@ async function loadProgressiveSegment(job, p) {
     ranges.sort((a, b) => a.from - b.from);
   }
   p.pendingFrom = null;
+  p.seriesTo = job.to;
+  p.nextFrame = Math.max(p.nextFrame, job.to);
   if (!p.current) {
     p.current = segment;
     revokeSegment(p.fallback);
     p.fallback = null;
-    p.nextFrame = job.to;
     p.message = "Press Play to start; the next segment will render in the background.";
     show();
     requestProgressiveNext(p);
     return;
   }
-  if (job.from !== p.current.job.to) {
-    URL.revokeObjectURL(url);
-    failProgressive(p, "the next segment did not continue at the previous end");
-    return;
+  const sections = sectionsAhead(p), at = sections.findIndex((section) => section.job.from === job.from);
+  if (at >= 0) sections[at] = segment;
+  else if (job.from >= p.current.job.to) sections.push(segment);
+  else revokeSegment(segment); // playback went past it
+  if (past && p.openFrom !== job.from) { // a newer seek left it past the held sections
+    revokeSegment(segment);
+    segment.url = "";
   }
-  p.queued = segment;
-  show();
-  if ($("viewer-video").ended) advanceProgressive(p);
+  [p.queued = null, ...p.later] = sections;
+  // A sought section opens as soon as it is here; without a seek the next section does once playback waits for it.
+  const open = Number.isInteger(p.openFrom) ? p.openFrom === job.from :
+    p.queued === segment && $("viewer-video").ended;
+  if (open) {
+    advanceProgressive(p, vw.playback?.requested === true);
+  } else {
+    show();
+    requestProgressiveNext(p);
+  }
 }
 
 function requestProgressiveNext(p) {
-  if (vw.progressive !== p || !p.active || !p.current || p.pendingFrom !== null || p.queued) return;
+  if (vw.progressive !== p || !p.active || !p.current || p.pendingFrom !== null) return;
   const c = check();
   if (!c || c.revision !== p.revision || tl.stale || tl.ended || vw.requestsPaused) {
     failProgressive(p, "the project changed or the page ended");
     return;
   }
-  if (p.nextFrame >= c.frames) {
+  // The sections that playback reaches next come first, then the ones that no request has rendered yet.
+  const missing = sectionsAhead(p).slice(0, FULL_PREVIEW_HELD).find((segment) => !segment.url);
+  if (!missing && p.nextFrame >= c.frames && p.queued) return; // playback has not reached the last section
+  if (!missing && p.nextFrame >= c.frames) {
     p.active = false;
     p.complete = true;
     p.message = "Full preview complete.";
     show();
     return;
   }
-  p.pendingFrom = p.nextFrame;
-  p.message = "";
-  const saved = [...vw.savedSegments, ...vw.manualSegments]
-    .find((range) => range.revision === p.revision && range.from === p.pendingFrom);
-  requestPreview("draft", p.pendingFrom, true, false, false, saved ? saved.to - saved.from : 0,
-    null, true);
+  if (p.queued) p.message = "";
+  requestProgressiveSection(p, missing ? missing.job.from : p.nextFrame);
+}
+
+// requestProgressiveSection asks for the section at frame from. dalcy-ui continues its series only from the last section
+// it rendered (p.seriesTo), so any other section, and any request that replaces an unfinished one, starts a new series.
+function requestProgressiveSection(p, from) {
+  const known = sectionsAhead(p).find((segment) => segment.job.from === from)?.job ||
+    [...vw.savedSegments, ...vw.manualSegments].find((range) => range.revision === p.revision && range.from === from);
+  const to = known ? known.to : Math.min(from + 4 * Math.max(check().fps, 1), check().frames);
+  const seriesStart = p.seriesTo !== from;
+  p.seriesTo = null;
+  p.pendingFrom = from;
+  requestPreview("draft", from, true, false, seriesStart, known ? to - from : 0, null, true);
+}
+
+// openMissingSection asks at once for a section the browser does not hold, since a seek or playback waits for it.
+function openMissingSection(p, from) {
+  p.openFrom = from;
+  p.message = "Opening the section at " + T.timecode(from, check()?.fps || 24) + ".";
+  if (p.pendingFrom !== from) {
+    p.fetchController?.abort();
+    p.fetchController = null;
+    requestProgressiveSection(p, from);
+  }
+  show();
+}
+
+// playbackRefused records that the browser did not start the video, unless a later source replaced this one.
+function playbackRefused(err) {
+  if (err?.name === "NotAllowedError" && vw.playback) vw.playback.requested = false;
+}
+
+// togglePlayback pauses or plays the result. A pause also holds while playback waits for a section.
+function togglePlayback() {
+  const c = check(), video = $("viewer-video"), p = vw.progressive;
+  if (vw.playback?.requested) {
+    vw.playback.requested = false;
+    vw.playback.pendingFrame = null;
+    video.pause();
+    show();
+    return;
+  }
+  if (!c || !vw.shown) return;
+  vw.playback = { requested: true, revision: c.revision, pendingFrame: vw.seekTarget };
+  if (vw.seekTarget !== null) { /* playback starts at the sought frame, once it is here */ }
+  else if (video.ended && p?.active) advanceProgressive(p);
+  else if (video.ended && vw.shown.to < c.frames) continuePlaybackAtBoundary();
+  else video.play().catch(playbackRefused);
+  show();
 }
 
 function advanceProgressive(p, resume = true) {
@@ -820,14 +925,24 @@ function advanceProgressive(p, resume = true) {
     }
     return;
   }
+  // A seek may open a later section. The ones before it stay listed until then, since a newer seek may still need them.
+  const sections = sectionsAhead(p);
+  const at = Number.isInteger(p.openFrom) ? sections.findIndex(({ job }) => job.from === p.openFrom) : 0;
+  if (at < 0) return; // the sought section is still on its way
+  if (!sections[at].url) {
+    openMissingSection(p, sections[at].job.from);
+    return;
+  }
   const old = p.current;
-  p.current = p.queued;
-  p.queued = null;
-  p.nextFrame = p.current.job.to;
+  sections.slice(0, at).forEach(revokeSegment);
+  [p.current, p.queued = null, ...p.later] = sections.slice(at);
+  p.message = "";
+  p.openFrom = null;
   vw.shown = p.current.job;
   show();
   revokeSegment(old);
-  if (resume) $("viewer-video").play().catch(() => {
+  if (resume) $("viewer-video").play().catch((err) => {
+      playbackRefused(err);
       p.message = "Press Play to continue; the next segment will render in the background.";
       show();
     });
@@ -845,6 +960,7 @@ function continuePlaybackAtBoundary() {
     playback.requested = false;
     return;
   }
+  newSeek(frame);
   playback.pendingFrame = frame;
   const transient = vw.transientSegments.find((range) => range.revision === c.revision &&
     frame >= range.from && frame < range.to);
@@ -852,14 +968,12 @@ function continuePlaybackAtBoundary() {
     vw.selectedTransient = transient;
     vw.revision = c.revision;
     vw.kind = "draft";
-    vw.seekTarget = frame;
     show();
     return;
   }
   const cached = [...vw.savedSegments, ...vw.manualSegments]
     .find((range) => range.revision === c.revision && frame >= range.from && frame < range.to);
   if (cached) {
-    vw.seekTarget = frame;
     vw.coverageNotice = `Preparing the ready section at ${T.timecode(frame, c.fps)} for playback.`;
     requestPreview("draft", frame, false, false, false, 0, { from: cached.from, to: cached.to }, true);
     return;
@@ -869,7 +983,6 @@ function continuePlaybackAtBoundary() {
       frame < background.pendingRange.to) {
     awaitBackgroundPreview(background, frame);
     background.message = `Preparing playback at ${T.timecode(frame, c.fps)}.`;
-    vw.seekTarget = frame;
     show();
     return;
   }
@@ -877,10 +990,9 @@ function continuePlaybackAtBoundary() {
   vw.coverageNotice = `Preparing the next section at ${T.timecode(frame, c.fps)}. Playback will resume when it is ready.`;
   startBackgroundPreview(frame, vw.shown, frame);
   if (vw.backgroundPreview?.active) {
-    vw.seekTarget = frame;
     show();
   } else {
-    playback.pendingFrame = null;
+    newSeek(null);
     playback.requested = false;
     vw.coverageNotice = "Playback stopped because the next section could not be prepared.";
     show();
@@ -899,14 +1011,11 @@ function failProgressive(p, message, cancelServer = true) {
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
-  if (vw.playback?.revision === p.revision) {
-    vw.playback.requested = false;
-    vw.playback.pendingFrame = null;
-  }
+  newSeek(null);
+  if (vw.playback?.revision === p.revision) vw.playback.requested = false;
   p.error = String(message).slice(0, 500);
   p.pendingFrom = null;
-  revokeSegment(p.queued);
-  p.queued = null;
+  dropSectionsAhead(p);
   if (cancelServer) void cancelProgressiveRequest(p.revision).catch(() => {});
   show();
 }
@@ -916,6 +1025,7 @@ function reconcileProgressiveSnapshot(list, ack) {
   if (!p?.active || !p.requestSeq || p.requestSeq !== vw.send.latest() || p.token !== tl.token ||
       !vw.jobsLive || p.revision !== check()?.revision || ack < p.requestSeq || vw.previewAck < p.requestSeq ||
       !Number.isSafeInteger(list?.rev) || list.rev < vw.jobsRev) return;
+  if (p.pendingFrom === null) return; // the requested section is already loaded; a paused preview asks for no other
   const job = list?.preview;
   if (job?.id === p.requestSeq && job.token === p.token && job.kind === "draft" && job.revision === p.revision &&
       job.progressive && job.from === p.pendingFrom) {
@@ -1051,7 +1161,7 @@ function acknowledgeViewerRequest(request, seq, response) {
 }
 
 function viewerSender(set, preview = false) {
-  return T.sender(async (body, seq, signal) => {
+  const send = T.sender(async (body, seq, signal) => {
     if (tl.stale || tl.ended || vw.requestsPaused) return;
     const version = tl.projectVersion, request = JSON.parse(body);
     const response = await post("/api/view", { ...request, seq }, signal);
@@ -1065,12 +1175,14 @@ function viewerSender(set, preview = false) {
     if (!preview || signal.aborted || tl.stale || tl.ended || vw.requestsPaused ||
         version !== tl.projectVersion || request.revision !== check()?.revision || seq !== vw.send.latest()) return;
     acknowledgeViewerRequest(request, seq, response);
-  }, 250, setTimeout, clearTimeout, (err) => {
+  }, 250, setTimeout, clearTimeout, (err, seq) => {
+    if (err && seq !== send.latest()) return; // a newer request replaced this one and is posted next
     if (err && preview && vw.progressive?.active && vw.progressive.requestSeq === vw.send.latest()) {
       failProgressive(vw.progressive, "the segment request failed: " + String(err).slice(0, 400));
     } else set(err ? "the request did not reach dalcy-ui; retrying. " + err : "");
   },
   WAIT_MS, ids.next);
+  return send;
 }
 
 function requestPreview(kind, frame, progressive = false, continuation = false, seriesStart = false, segmentFrames = 0,
@@ -1085,6 +1197,7 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
   }
   if (!progressive && vw.progressive) {
     if (vw.progressive.active) stopFullPreview();
+    vw.backgroundBlockedRevision = ""; // only the user's Stop ends rendering; here it goes on in the background
     clearProgressive();
   }
   vw.revision = c.revision;
@@ -1121,23 +1234,27 @@ function requestPreview(kind, frame, progressive = false, continuation = false, 
   show();
 }
 
-function draft() { requestPreview("draft", program() ?? 0); }
+function draft() {
+  newSeek(null);
+  requestPreview("draft", program() ?? 0);
+}
+
 function nextPreview() {
   const c = check(), frame = vw.shown?.to;
   if (!c || !Number.isInteger(frame) || frame >= c.frames) return;
   const background = vw.backgroundPreview, pending = vw.preview;
   const runningRange = background?.pendingRange;
   if (background?.active && runningRange && frame >= runningRange.from && frame < runningRange.to) {
+    newSeek(frame);
     awaitBackgroundPreview(background, frame);
     background.message = "Rendering the next section for playback at " + T.timecode(frame, c.fps) + ".";
-    vw.seekTarget = frame;
     show();
     return;
   }
   const saved = [...vw.savedSegments, ...vw.manualSegments].some((range) => range.revision === c.revision &&
     frame >= range.from && frame < range.to);
-  const queued = vw.progressive?.queued?.job;
-  if (saved || queued && frame >= queued.from && frame < queued.to) {
+  const ahead = vw.progressive ? sectionsAhead(vw.progressive) : [];
+  if (saved || ahead.some(({ job }) => frame >= job.from && frame < job.to)) {
     navigatePreview(frame);
     return;
   }
@@ -1148,10 +1265,11 @@ function nextPreview() {
     vw.selectedTransient = transient;
     vw.revision = c.revision;
     vw.kind = "draft";
-    vw.seekTarget = frame;
+    newSeek(frame);
     show();
     return;
   }
+  newSeek(null);
   requestPreview("draft", frame, false, true);
 }
 
@@ -1189,7 +1307,7 @@ function startFullPreview(c) {
   video.removeAttribute("src");
   video.load?.();
   vw.videoSource = "";
-  revokeSegment(old?.queued);
+  if (old) dropSectionsAhead(old);
   revokeSegment(old?.current);
   revokeSegment(old?.fallback);
   vw.resumeFrame = null;
@@ -1199,9 +1317,9 @@ function startFullPreview(c) {
   vw.coverageNotice = `Starting a checked Full preview at ${T.timecode(start, c.fps)}; ` +
     (savedCount ? `${savedCount} saved section${savedCount === 1 ? "" : "s"} will be reused when inputs match.` :
       "matching saved sections will be reused.");
-  vw.progressive = { active: true, revision: c.revision, token: tl.token, current: null, queued: null, fallback: null,
-    pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "", error: "", complete: false,
-    cacheWarning: "" };
+  vw.progressive = { active: true, revision: c.revision, token: tl.token, current: null, queued: null, later: [],
+    openFrom: null, fallback: null, pendingFrom: start, nextFrame: start, requestSeq: 0, handled: 0, message: "",
+    error: "", complete: false, cacheWarning: "" };
   requestPreview("draft", start, true, false, start > 0, firstSegmentFrames, null, true);
 }
 
@@ -1221,15 +1339,14 @@ function stopFullPreview() {
     return;
   }
   vw.backgroundBlockedRevision = p.revision;
-  vw.resumeFrame = p.pendingFrom ?? p.nextFrame;
+  vw.resumeFrame = progressiveResumeFrame(p);
   vw.coverageNotice = "";
   p.active = false;
   p.fetchController?.abort();
   p.fetchController = null;
   p.message = "Stopping the full preview…";
   p.pendingFrom = null;
-  revokeSegment(p.queued);
-  p.queued = null;
+  dropSectionsAhead(p);
   show();
   void cancelProgressiveRequest(p.revision).then(answer).then(() => {
     if (vw.progressive !== p) return;
@@ -1342,10 +1459,8 @@ function startViewer() {
     else if (vw.shown?.kind === "draft") requestPreview("still", vw.requested);
   });
   video.addEventListener("loadedmetadata", () => {
-    if (!vw.playback?.requested || vw.playback.pendingFrame === null) vw.switchingVideo = false;
     if (vw.seekTarget !== null) seekReadyFrame(vw.shown, vw.seekTarget, vw.playback?.requested === true);
   });
-  video.addEventListener("playing", () => { vw.switchingVideo = false; });
   const rail = $("preview-position");
   rail.addEventListener("pointerdown", () => { vw.timelineScrubbing = true; });
   rail.addEventListener("input", () => { vw.timelineScrubbing = true; updatePreviewNavigation(check()); });
@@ -1355,7 +1470,7 @@ function startViewer() {
   });
   video.addEventListener("ended", () => {
     const p = vw.progressive;
-    if (p?.active) { advanceProgressive(p); return; }
+    if (p?.active) { advanceProgressive(p, vw.playback?.requested === true); return; }
     continuePlaybackAtBoundary();
   });
   video.addEventListener("play", () => {
@@ -1363,10 +1478,13 @@ function startViewer() {
     if (!revision) return;
     if (!vw.playback?.requested || vw.playback.revision !== revision)
       vw.playback = { requested: true, revision, pendingFrame: null };
+    controls();
   });
   video.addEventListener("pause", () => {
-    if (!video.ended && !vw.switchingVideo && vw.playback?.pendingFrame === null)
-      vw.playback.requested = false;
+    const resumes = vw.updatePause && vw.playback?.pendingFrame !== null;
+    vw.updatePause = false;
+    if (!resumes && !video.ended && vw.playback) Object.assign(vw.playback, { requested: false, pendingFrame: null });
+    controls();
   });
   video.addEventListener("timeupdate", showTime);
   document.addEventListener("project", () => {
