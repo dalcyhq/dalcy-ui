@@ -265,8 +265,7 @@ func matteChangeDiagnostic(base, cand []byte) string {
 // agent package has compared each mosaic of the plan, and only another kind of layer may not replace one.
 func mosaicRefusal(live []map[string]any, ops []json.RawMessage, replace, checked bool) string {
 	for _, op := range layerAdds(ops) {
-		is, matte := mosaicOf(op)
-		if is && checked {
+		if is, _ := mosaicOf(op); is && checked {
 			continue
 		}
 		i := slices.IndexFunc(live, func(old map[string]any) bool {
@@ -283,9 +282,12 @@ func mosaicRefusal(live []map[string]any, ops []json.RawMessage, replace, checke
 					"frames that lose it.", op["id"])
 			}
 		}
-		if strings.Contains("/"+matte, "/.dalcy/ui/analysis/") {
-			return fmt.Sprintf("The matte %s is not from a detection that is waiting for a plan, so dalcy-ui cannot check which frames "+
-				"it covers. Call detect_objects again and plan with the matte and the windows it returns.", matte)
+		for _, effect := range op["effects"].([]any) { // a layer can have several mosaics
+			_, matte := mosaicOf(map[string]any{"effects": []any{effect}})
+			if strings.Contains("/"+matte, "/.dalcy/ui/analysis/") {
+				return fmt.Sprintf("The matte %s is not from a detection that is waiting for a plan, so dalcy-ui cannot check which "+
+					"frames it covers. Call detect_objects again and plan with the matte and the windows it returns.", matte)
+			}
 		}
 	}
 	return ""
