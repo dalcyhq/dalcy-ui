@@ -103,13 +103,17 @@ type matteStart struct {
 	frame int
 }
 
-// starts reads from the layers where each matte starts in its source. The layer starts on the clip it was made for.
+// starts reads from the layers where each matte starts in its source. The layer starts on the clip it was made for. A
+// matte is left out when its layers do not tell that clip.
 func (p mosaicProject) starts() map[string]matteStart {
 	starts := map[string]matteStart{}
 	for _, layer := range p.mattes {
 		var on *mosaicTimelineClip
 		for i, clip := range p.clips {
-			if clip.Media != "" && clip.Start <= layer.from && layer.from < clip.End && (on == nil || clip.Start > on.Start) {
+			if clip.Media == "" || layer.from < clip.Start || layer.from >= clip.End || on != nil && clip.Start <= on.Start {
+				continue
+			}
+			if own, _ := layerOnClip(layer.from, layer.to, clip, p.clips); own {
 				on = &p.clips[i]
 			}
 		}
@@ -176,6 +180,15 @@ func uncoveredBy(before, after mosaicProject) []string {
 			continue
 		}
 		seen[layer.matte] = true
+		if !known && !slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.matte == layer.matte }) {
+			notes = append(notes, fmt.Sprintf("This edit removed the mosaic %q.", layer.id))
+			continue
+		}
+		if !known && !layer.late {
+			notes = append(notes, fmt.Sprintf("dalcy-ui could not check whether the mosaic %q still covers its subject, because it "+
+				"lies only in a transition, where two clips are visible. Look at it before you render.", layer.id))
+			continue
+		}
 		if !known || slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.matte == layer.matte && l.late }) {
 			notes = append(notes, fmt.Sprintf("dalcy-ui could not check whether the mosaic %q still covers its subject, because it "+
 				"follows a cut. Look at it before you render.", layer.id))
