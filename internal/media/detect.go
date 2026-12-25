@@ -27,7 +27,8 @@ const maxDetectionResponse = 900 << 10
 const matteEvery = "0.1"
 
 // These rules leave weak boxes on water, hands and foliage out of the matte. dalcy draws a track when one of its boxes
-// reaches matteTrackPeak or five reach matteTrackSupport, and draws its boxes only near one that reaches the support.
+// reaches matteTrackPeak or three reach matteTrackSupport, and draws its boxes only near one that reaches the support
+// or in a short weak stretch between two such parts.
 // A short or weak detection of a real face can stay uncovered. The README says how to make a matte without them.
 const (
 	matteTrackPeak    = "0.8"
@@ -156,7 +157,7 @@ func matteWarning(report map[string]any) string {
 	}
 	return "The matte uses padded detector rectangles, not object silhouettes. It follows frames read " + spacing +
 		", not only the listed samples, and carries a track over a few missed frames. It draws a track only when one of its boxes scores " + matteTrackPeak +
-		" or five score " + matteTrackSupport + ", so a short or weak detection of a real face can stay uncovered. Longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
+		" or three score " + matteTrackSupport + ", so a short or weak detection of a real face can stay uncovered. Longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
 }
 
 func validDetectionClasses(value string) bool {

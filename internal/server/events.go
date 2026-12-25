@@ -82,7 +82,9 @@ func (s *Session) serveEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 			continue
 		}
-		if s.ctx.Err() != nil { // the server's requests end with it too
+		// A stopping server ends base first, then the request and s.ctx in either order, so s.ctx can still be live here.
+		// When neither has ended, the client left.
+		if s.ctx.Err() != nil || s.base.Err() != nil {
 			if created, ok := context.Cause(s.ctx).(projectChange); ok {
 				_, _ = fmt.Fprintf(w, "event: project-changed\ndata: %t\n\n", created)
 			} else {

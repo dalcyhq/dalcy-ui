@@ -122,9 +122,10 @@ uncovered. Dalcy reads a frame every 0.1 seconds for the matte, or less often wh
 290 seconds.
 
 A short or weak detection of a real face can stay uncovered. Dalcy UI passes `--matte-track-peak 0.8` and
-`--matte-track-support 0.5`, which draw a tracked face only when one of its boxes scores 0.8 or five score 0.5, and
-only within half a second of a box that scores 0.5. Without these rules the mosaic also lands on water, hands and
-foliage. To make a matte that draws every detected box, run `dalcy detect` in the project's `.dalcy/ui` folder without
+`--matte-track-support 0.5`, which draw a tracked face only when one of its boxes scores 0.8 or three score 0.5, and
+only within half a second of a box that scores 0.5. A weak stretch of up to about one second between two such parts of a
+track is covered too, when the face stays near the same place and there is no cut. Without these rules the mosaic also
+lands on water, hands and foliage. To make a matte that draws every detected box, run `dalcy detect` in the project's `.dalcy/ui` folder without
 the two options, over the same range as the clip in the timeline. Then set the mosaic layer's `matte` `file` in the
 project file to `.dalcy/ui/analysis/all-faces.mkv`:
 
@@ -142,7 +143,7 @@ compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. C
 face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
-current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@7000e948fe2f7be872281b9a9db36b9e45b1dd6b`.
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@a984c14de2d6b95f1e09be8dfe3d58aab8bae842`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
