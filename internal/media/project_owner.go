@@ -324,7 +324,7 @@ func (o *projectOwner) showLists() {
 	o.app.mu.Unlock()
 	was := p
 	p.setApplied(o.hist.now)
-	p.setOff(o.file.now.data, o.off.now)
+	o.app.setOff(&p, o.file.now.data, o.off.now)
 	if p.sameApplied(was) && p.sameOff(was) {
 		o.shown.hist, o.shown.off = o.hist.now.key(), o.off.now.key()
 		return

@@ -36,10 +36,18 @@ type OffEdit struct {
 	YAML   string `json:"yaml"`
 	// After names what came before the edit, so it goes back to the same place: op hashes or track names.
 	After []string `json:"after,omitempty"`
-	// Moving is set while the edit goes between this list and the project file: how many ops or tracks like it the
-	// project holds without it. More means that it is in the project, whatever stopped the change.
-	Moving *int `json:"moving,omitempty"`
+	// Moving is set while the edit goes between this list and the project file, see settle.
+	Moving *moving `json:"moving,omitempty"`
 }
+
+// moving names the new project file, staged until it is renamed over the old one. On says the edit is turning on.
+type moving struct {
+	Staged string `json:"staged"`
+	On     bool   `json:"on,omitempty"`
+}
+
+// stagedPrefix starts the name of a staged project file.
+const stagedPrefix = ".dalcy/ui/edit-staged-"
 
 // editRequest turns an edit off or on, or deletes it. Op is the op's index, Track a track's name, and Key a turned-off
 // edit's number.
@@ -94,7 +102,8 @@ func (a *App) editPost(w http.ResponseWriter, r *http.Request, s *server.Session
 
 // changeEdit replaces the project file only when dalcy check accepts the result and the project is still at the
 // request's revision. A turned-off edit is saved before it leaves the project file, and forgotten only after it is back;
-// in between it is marked as moving, so a change that stops halfway leaves it in one of the two places.
+// in between it is marked as moving, so a change that stops halfway leaves it in one of the two places. A mark that a
+// stopped change left is resolved and saved before anything else is written.
 func (a *App) changeEdit(s *server.Session, req editRequest) error {
 	// A request that ends while the change is written must not stop it halfway.
 	ctx := s.Context()
@@ -111,7 +120,10 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 		if live, mode, err = projectBytes(root); err != nil {
 			return err
 		}
-		off, err = readOff(ctx, root)
+		if off, err = readOff(ctx, root); err != nil {
+			return err
+		}
+		off, err = resolveOff(root, off)
 		return err
 	})
 	if err != nil {
@@ -120,11 +132,6 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 	if projectRevision(live) != req.Revision {
 		return errProjectChanged
 	}
-	doc, err := parseProject(live)
-	if err != nil {
-		return err
-	}
-	off = doc.settle(off)
 	data, next, deletedTrack, err := editProject(live, off, req)
 	if err != nil {
 		return err
@@ -143,23 +150,32 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 	if answer.err != "" {
 		return editRefusal("dalcy refuses this change: " + answer.err)
 	}
-	listed, err := movingList(doc, data, off, next, req)
-	if err != nil {
-		return err
-	}
 	err = a.inRoot(func(root *os.Root) error {
-		temp := ".dalcy-edit-" + rand.Text()
+		temp := stagedPrefix + rand.Text()
+		if err := root.MkdirAll(".dalcy/ui", 0700); err != nil {
+			return err
+		}
 		staged, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		if err != nil {
 			return err
 		}
-		defer func() { _ = root.Remove(temp) }()
+		named := false // while the saved list names the staged file, it stays: it tells that the rename did not happen
+		defer func() {
+			if !named {
+				_ = root.Remove(temp)
+			}
+		}()
 		_, err = staged.Write(data)
 		if err = errors.Join(err, staged.Chmod(mode), staged.Close()); err != nil {
 			return err
 		}
+		listed := movingList(off, next, req, temp)
 		if listed != nil {
-			if err := errors.Join(writeOff(root, listed), a.interrupted("listed")); err != nil {
+			if err := writeOff(root, listed); err != nil {
+				return err
+			}
+			named = true
+			if err := a.interrupted("listed"); err != nil {
 				return err
 			}
 		}
@@ -172,7 +188,9 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 		}
 		if err != nil {
 			if listed != nil {
-				err = errors.Join(err, writeOff(root, off))
+				failed := writeOff(root, off)
+				named = failed != nil
+				err = errors.Join(err, failed)
 			}
 			return err
 		}
@@ -199,65 +217,55 @@ func (a *App) interrupted(at string) error {
 	return a.interrupt(at)
 }
 
-// movingList is the turned-off list to save before the project file changes to data: the edit that moves is in it,
+// movingList is the turned-off list to save before the staged file replaces the project: the edit that moves is in it,
 // marked. It is nil when no edit moves between the two.
-func movingList(live *projectDoc, data []byte, off, next []OffEdit, req editRequest) ([]OffEdit, error) {
+func movingList(off, next []OffEdit, req editRequest, staged string) []OffEdit {
 	var list []OffEdit
 	var i int
-	without := live
 	switch req.Action {
 	case "off":
 		list, i = slices.Clone(next), len(next)-1
-		after, err := parseProject(data)
-		if err != nil {
-			return nil, err
-		}
-		without = after
 	case "on":
 		list, i = slices.Clone(off), slices.IndexFunc(off, func(e OffEdit) bool { return e.Key == req.Key })
 	default:
-		return nil, nil
+		return nil
 	}
-	n := without.holds(list[i])
-	list[i].Moving = &n
-	return list, nil
+	list[i].Moving = &moving{Staged: staged, On: req.Action == "on"}
+	return list
 }
 
-// holds counts the project's ops or tracks that are the same as e.
-func (p *projectDoc) holds(e OffEdit) int {
-	n := 0
-	if e.Kind == editTrack {
-		for _, track := range p.tracks {
-			if nodeValue(track, "name") == e.Name {
-				n++
-			}
-		}
-		return n
-	}
-	item, err := decodeOff(e)
-	if err != nil {
-		return 0
-	}
-	hash := opHash(item)
-	for _, op := range p.ops {
-		if opHash(op) == hash {
-			n++
-		}
-	}
-	return n
-}
-
-// settle is the turned-off list without the edits that a stopped change left in the project file too.
-func (p *projectDoc) settle(off []OffEdit) []OffEdit {
+// settle is the turned-off list as the project file has it. A marked edit moved if its staged file is gone, renamed
+// over the project: later saves of the project do not change that answer.
+func settle(root *os.Root, off []OffEdit) []OffEdit {
 	var out []OffEdit
 	for _, e := range off {
-		if e.Moving != nil && p.holds(e) > *e.Moving {
-			continue
+		if m := e.Moving; m != nil {
+			_, err := root.Lstat(m.Staged)
+			if moved := errors.Is(err, os.ErrNotExist); moved == m.On {
+				continue
+			}
+			e.Moving = nil
 		}
-		e.Moving = nil
 		out = append(out, e)
 	}
 	return out
+}
+
+// resolveOff saves the settled list and then removes the staged files that its marks named.
+func resolveOff(root *os.Root, off []OffEdit) ([]OffEdit, error) {
+	if !slices.ContainsFunc(off, func(e OffEdit) bool { return e.Moving != nil }) {
+		return off, nil
+	}
+	settled := settle(root, off)
+	if err := writeOff(root, settled); err != nil {
+		return nil, err
+	}
+	for _, e := range off {
+		if e.Moving != nil && strings.HasPrefix(e.Moving.Staged, stagedPrefix) {
+			_ = root.Remove(e.Moving.Staged)
+		}
+	}
+	return settled, nil
 }
 
 func readOff(ctx context.Context, root *os.Root) ([]OffEdit, error) {
@@ -546,6 +554,14 @@ func editProject(live []byte, off []OffEdit, req editRequest) (data []byte, next
 	return data, next, deletedTrack, err
 }
 
+// setOff is p.setOff on the app's folder. Without the folder the list stays as it was until the next read.
+func (a *App) setOff(p *Project, data []byte, list snapshot) {
+	_ = a.inRoot(func(root *os.Root) error {
+		p.setOff(root, data, list)
+		return nil
+	})
+}
+
 // sameOff reports whether both show the same turned-off edits.
 func (p *Project) sameOff(q Project) bool {
 	return slices.Equal(p.Tracks, q.Tracks) && slices.EqualFunc(p.Off, q.Off, func(a, b OffEdit) bool {
@@ -555,7 +571,7 @@ func (p *Project) sameOff(q Project) bool {
 
 // setOff sets the turned-off edits, each at its place in data, the project's bytes, and the tracks that can be turned
 // off. A list that cannot be read shows as empty; turning an edit off or on then says why.
-func (p *Project) setOff(data []byte, list snapshot) {
+func (p *Project) setOff(root *os.Root, data []byte, list snapshot) {
 	p.Off, p.Tracks = nil, nil
 	doc, err := parseProject(data)
 	if err != nil {
@@ -566,7 +582,7 @@ func (p *Project) setOff(data []byte, list snapshot) {
 	if json.Unmarshal(list.data, &off) != nil {
 		return
 	}
-	off = doc.settle(off)
+	off = settle(root, off)
 	var hashes []string
 	for _, op := range doc.ops {
 		hashes = append(hashes, opHash(op))

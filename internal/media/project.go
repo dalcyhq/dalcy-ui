@@ -134,7 +134,7 @@ func (a *App) project(s *server.Session, answer checkAnswer, data []byte, hist, 
 	}
 	p.Ops = doc.Ops
 	p.setApplied(hist)
-	p.setOff(data, off)
+	a.setOff(&p, data, off)
 	for _, c := range out.Clips {
 		if c.Media == "" {
 			continue // a color or text clip
