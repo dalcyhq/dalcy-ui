@@ -781,7 +781,7 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 					change = "the new mosaic takes its place"
 				}
 				warnings = append(warnings, fmt.Sprintf("The mosaic %q lies only in %s, where a transition shows %s and another clip. "+
-					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, frameSpan(old.FromFrame, old.ToFrame, fps), l.window.Clip, change))
+					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, server.FrameSpan(old.FromFrame, old.ToFrame, fps), l.window.Clip, change))
 				continue
 			}
 			if p.Replace && old.ID == l.id && (old.Mosaic || l.mosaic) && (!l.mosaic || !old.SameClip) {
@@ -809,7 +809,7 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		for _, lost := range [][2]int{{old.FromFrame, min(old.ToFrame, layers[i].from)}, {max(old.FromFrame, layers[i].to), old.ToFrame}} {
 			if lost[0] < lost[1] {
 				warnings = append(warnings, fmt.Sprintf("The replaced mosaic %q also covered %s; the new one does not.", old.ID,
-					frameSpan(lost[0], lost[1], fps)))
+					server.FrameSpan(lost[0], lost[1], fps)))
 			}
 		}
 	}
@@ -1030,7 +1030,7 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			return false, nil, gap.refusal()
 		}
 		warnings = append(warnings, fmt.Sprintf("Without a mosaic: %s from %s in %s. %s", gap.clip, gap.source,
-			frameSpan(gap.from, gap.to, gap.fps), gap.omitted))
+			server.FrameSpan(gap.from, gap.to, gap.fps), gap.omitted))
 	}
 	warnings = append(warnings, emptyWarnings(detections, mosaicOps)...)
 	return true, append(warnings, sharedWarnings(detections, mosaicOps)...), ""
@@ -1084,11 +1084,7 @@ func (g mosaicGap) refusal() string {
 	}
 	return fmt.Sprintf("Mosaic coverage is incomplete: clip %q from %q is visible in %s without a mosaic. %s, or add an "+
 		"omission with this source, clip, from_frame %d, to_frame %d, an empty matte_file and the reason.", g.clip, g.source,
-		frameSpan(g.from, g.to, g.fps), advice, g.from, g.to)
-}
-
-func frameSpan(from, to, fps int) string {
-	return fmt.Sprintf("program frames %d–%d (%.2f–%.2f s)", from, to, float64(from)/float64(fps), float64(to)/float64(fps))
+		server.FrameSpan(g.from, g.to, g.fps), advice, g.from, g.to)
 }
 
 // mosaicGaps gives the visible frames of each detected clip that no layer covers. The parts that no matte can cover are
@@ -1153,7 +1149,7 @@ func emptyWarnings(detections []mosaicDetection, layers []mosaicLayer) []string 
 			}
 			spans := make([]string, len(window.Empty))
 			for i, r := range window.Empty {
-				spans[i] = frameSpan(r.FromFrame, r.ToFrame, window.FPS)
+				spans[i] = server.FrameSpan(r.FromFrame, r.ToFrame, window.FPS)
 			}
 			warnings = append(warnings, fmt.Sprintf("The detector found nothing to cover, so nothing is pixelated, in %s: %s. "+
 				"Look at these times before you apply the plan.", window.Clip, strings.Join(spans, ", ")))
@@ -1172,7 +1168,7 @@ func sharedWarnings(detections []mosaicDetection, layers []mosaicLayer) []string
 					return l.clip == r.Clip && l.from <= r.FromFrame && r.ToFrame <= l.to
 				})
 				warning := fmt.Sprintf("In %s the transition also shows %s, which has no mosaic there.",
-					frameSpan(r.FromFrame, r.ToFrame, window.FPS), r.Clip)
+					server.FrameSpan(r.FromFrame, r.ToFrame, window.FPS), r.Clip)
 				if !covered && !slices.Contains(warnings, warning) {
 					warnings = append(warnings, warning)
 				}

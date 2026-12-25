@@ -133,8 +133,8 @@ A new mosaic over a clip that already has one takes the place of the old one, so
 mosaic by accident. Two people in one clip can each have their own mosaic; the agent then names the mosaic that stays.
 
 In the turn that runs a detection the agent changes the project only through a review plan. In later turns it can edit the
-project directly again, but it can only remove a mosaic, not change one. When such an edit leaves frames without the
-mosaic they had, dalcy-ui names these times in the chat.
+project directly again, but it can only remove a mosaic, not change one, and it cannot change the frame rate while there is
+one. When such an edit leaves frames without the mosaic they had, dalcy-ui names these times in the chat.
 
 A short or weak detection of a real face can stay uncovered. Dalcy UI passes `--matte-track-peak 0.8` and
 `--matte-track-support 0.5`, which draw a tracked face only when one of its boxes scores 0.8 or three score 0.5, and
