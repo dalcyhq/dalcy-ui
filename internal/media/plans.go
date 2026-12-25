@@ -116,7 +116,7 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if p := a.projects[s]; p.State != "ready" || p.revision != revision {
-		return nil, http.StatusConflict, "the project changed; get_selection gives the new revision"
+		return nil, http.StatusConflict, projectChanged
 	}
 	a.planN++
 	c := &Card{Key: a.planN, Origin: origin, Name: name, Base: revision, Frame: max(frame, 0), State: "making",
@@ -125,6 +125,8 @@ func (a *App) newCard(s *server.Session, origin, name, revision string, ops []js
 	a.planRev[s]++
 	return c, 0, ""
 }
+
+const projectChanged = "the project changed; get_selection gives the new revision"
 
 // makePlan writes the card's ops to .dalcy/ui/ops/<key>.json, runs `dalcy edit plan` on them, and then previews the
 // plan. With replace, a layer.add with the ID of a layer in the project takes its place. With
@@ -377,7 +379,16 @@ func (a *App) ProposePlan(s *server.Session, revision string, ops []json.RawMess
 	if sel := a.sels[s]; sel != nil && sel.Program != nil {
 		frame = *sel.Program
 	}
+	p := a.projects[s]
 	a.mu.Unlock()
+	if p.State != "ready" || p.revision != revision {
+		return nil, errors.New(projectChanged)
+	}
+	if replace {
+		if msg := lostMosaic(p.Ops, ops, beforeCuts); msg != "" {
+			return nil, errors.New(msg)
+		}
+	}
 	c, _, msg := a.newCard(s, "agent", "Suggested edit", revision, ops, frame, true)
 	if c == nil {
 		return nil, errors.New(msg)

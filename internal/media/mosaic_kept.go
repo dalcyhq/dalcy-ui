@@ -1,8 +1,10 @@
 package media
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -255,6 +257,50 @@ func matteChangeDiagnostic(base, cand []byte) string {
 		old = old[i+1:]
 	}
 	return ""
+}
+
+// lostMosaic returns why ops, which replace the live layers that have their IDs, would take a mosaic away. A new layer may
+// change only the block size of a mosaic. With checked, another mosaic may also take its place, because the plan answers
+// a detection and its frames were compared with the old ones.
+func lostMosaic(live []map[string]any, ops []json.RawMessage, checked bool) string {
+	for _, raw := range ops {
+		var op map[string]any
+		if json.Unmarshal(raw, &op) != nil || opName(op) != "layer.add" || op["id"] == nil {
+			continue
+		}
+		for _, old := range live {
+			if opName(old) != "layer.add" || old["id"] != op["id"] {
+				continue
+			}
+			was, _ := mosaicOf(old)
+			is, _ := mosaicOf(op)
+			if was && !(is && checked) && canon(anyBlockSize(old)) != canon(anyBlockSize(op)) {
+				return fmt.Sprintf("The layer %q is a mosaic, and this plan would remove it or change where it lies. Give the new layer an "+
+					"id that the project does not have. To change the block size, repeat the layer and change only size. To cover "+
+					"other frames, run a new detection. To remove the mosaic, edit the project file; dalcy-ui then names the "+
+					"frames that lose it.", old["id"])
+			}
+		}
+	}
+	return ""
+}
+
+// anyBlockSize is a copy of the layer without the block sizes of its mosaics.
+func anyBlockSize(op map[string]any) map[string]any {
+	op = maps.Clone(op)
+	effects, _ := op["effects"].([]any)
+	effects = slices.Clone(effects)
+	for i, effect := range effects {
+		fields, _ := effect.(map[string]any)
+		if mosaic, ok := fields["mosaic"].(map[string]any); ok {
+			fields, mosaic = maps.Clone(fields), maps.Clone(mosaic)
+			delete(mosaic, "size")
+			fields["mosaic"] = mosaic
+			effects[i] = fields
+		}
+	}
+	op["effects"] = effects
+	return op
 }
 
 func hasKey(value any, key string) bool {
