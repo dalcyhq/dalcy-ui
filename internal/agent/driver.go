@@ -725,7 +725,6 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 		}
 	}
 	var mosaicOps []mosaicLayer
-	cut := false
 	for _, raw := range ops {
 		var op struct {
 			Name    string                       `json:"op"`
@@ -740,7 +739,8 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			return false, nil, "clip.level turns the picture under the mosaic. Plan it alone, and detect again after the user applies it."
 		}
 		if op.Name == "range.cut" {
-			cut = true
+			return false, nil, "A range.cut moves the frames that the mosaic and its bare times are counted in. Plan the cut on its own, " +
+				"after the user has applied the mosaic."
 		}
 		if op.Name != "layer.add" {
 			continue
@@ -752,9 +752,6 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			mosaic, ok := effect["mosaic"]
 			if !ok {
 				continue
-			}
-			if cut {
-				return false, nil, "A range.cut before a mosaic layer moves the frames under it. Put the mosaic layers first."
 			}
 			value, plain := plainMosaic(raw, mosaic, len(op.Effects)*len(effect))
 			if !plain {
