@@ -361,6 +361,8 @@ func (c *conv) prompt(edit bool) string {
 			"program-frame ranges. Never reuse a matte on another source or time range. For an uncovered or unsupported " +
 			"detector window, include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
 			"to_frame and reason. Use only exact windows returned in timeline_windows; do not invent frame ranges for failed scans. " +
+			"If a window has matte_speed, the clip's speed was changed: write its matte as {file: <matte_file>, speed: <matte_speed>, " +
+			"from: <matte_from>}, with those exact values. " +
 			"Name each range under bare in an omission of its own with an empty matte_file. " +
 			"Each window lists the layers of the project. If one has same_clip true, the clip already has a mosaic there: set " +
 			"replace to true and use its id for the new layer, so that the clip does not get a second one. If it covers a different " +
@@ -382,6 +384,10 @@ func (c *conv) prompt(edit bool) string {
 }
 
 func supportsMosaic(guide string) bool { return strings.Contains(guide, "- `mosaic`:") }
+
+func supportsMatteSpeed(guide string) bool {
+	return strings.Contains(guide, "- `layer.matte` takes `file`, `speed`")
+}
 
 func (c *conv) launch(args []string, state string, codex *codexRun) error {
 	cfg := c.app.profile(c.st.Agent)
@@ -948,7 +954,8 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			}
 			value, plain := plainMosaic(raw, mosaic, len(op.Effects)*len(effect))
 			if !plain {
-				return false, nil, "A mosaic layer has only op, id, from, to and the one effect `mosaic: {size, mask: {matte: {file}}}`. " +
+				return false, nil, "A mosaic layer has only op, id, from, to and the one effect `mosaic: {size, mask: {matte: {file}}}`, " +
+					"with speed and from in matte when its window has them. " +
 					"Any other field, such as rect, invert, window or qualifier, can leave the subject bare. Leave it out."
 			}
 			if value.Mask.Matte.File == "" {
@@ -981,6 +988,9 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			if matchedWindow.Clip == "" {
 				return false, nil, fmt.Sprintf("Mosaic layer with matte %q uses frames %d–%d, which do not exactly match a "+
 					"supported window in timeline_windows. Use the exact clip and frame range returned by detect_objects.", file, from, to)
+			}
+			if reason := value.playsAs(matchedWindow); reason != "" {
+				return false, nil, reason
 			}
 			mosaicOps = append(mosaicOps, mosaicLayer{matte: file, source: detection.Source, clip: matchedWindow.Clip,
 				from: from, to: to})
@@ -1074,9 +1084,28 @@ type mosaicEffect struct {
 	Size float64 `json:"size"`
 	Mask struct {
 		Matte struct {
-			File string `json:"file"`
+			File  string          `json:"file"`
+			Speed float64         `json:"speed"`
+			From  json.RawMessage `json:"from"`
 		} `json:"matte"`
 	} `json:"mask"`
+}
+
+// playsAs says why the layer's matte would not follow the clip of the window, or "".
+func (e mosaicEffect) playsAs(w server.MosaicWindow) string {
+	from, ok := 0, true
+	if e.Mask.Matte.From != nil {
+		from, ok = planFrame(e.Mask.Matte.From, []server.MosaicWindow{w})
+	}
+	want := fmt.Sprintf("{file: %s, speed: %g, from: %s}", e.Mask.Matte.File, w.MatteSpeed, w.MatteFrom)
+	if w.MatteSpeed == 0 {
+		want = fmt.Sprintf("{file: %s}, without speed and from", e.Mask.Matte.File)
+	}
+	if !ok || e.Mask.Matte.Speed != w.MatteSpeed || w.MatteSpeed == 0 && e.Mask.Matte.From != nil ||
+		w.MatteSpeed != 0 && fmt.Sprintf("%df", from) != w.MatteFrom {
+		return fmt.Sprintf("The matte on %s must play as its clip does. Write matte: %s.", w.Clip, want)
+	}
+	return ""
 }
 
 // plainMosaic reads the mosaic of a layer that has effects effects. It reports whether the layer has only the fields of

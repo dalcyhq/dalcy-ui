@@ -22,7 +22,7 @@ type mosaicProject struct {
 // matteLayer is one matte of a layer; a layer with several mosaics has one for each.
 type matteLayer struct {
 	layerStep
-	matte string
+	matteUse
 }
 
 func readMosaicProject(data, check []byte) (mosaicProject, error) {
@@ -79,7 +79,11 @@ func (p mosaicProject) starts() map[string]matteStart {
 			}
 		}
 		if on != nil && !layer.late {
-			starts[layer.matte] = matteStart{file: p.files[on.Media], frame: on.In + layer.From - on.Start}
+			start := layer.from
+			if layer.speed == 1 {
+				start = layer.From - on.Start
+			}
+			starts[layer.file] = matteStart{file: p.files[on.Media], frame: on.In + start}
 		}
 	}
 	return starts
@@ -91,16 +95,27 @@ func (p mosaicProject) covered(matte string, start matteStart, clip mosaicTimeli
 		return nil
 	}
 	var on, moved [][2]int
-	shift := clip.In - clip.Start
+	speed, _ := clip.rate()          // movedReason refused a varying one
+	skipped := start.frame - clip.In // the clip's source frames before the matte's first one
+	rate := float64(speed.P) / float64(speed.Q)
 	for _, l := range p.mattes {
 		from, to := max(l.From, clip.Start), min(l.To, clip.End)
-		if l.matte == matte && !l.late && start.frame-l.From == shift && from < to {
-			on = append(on, [2]int{from + shift, to + shift})
+		if l.file != matte || l.late || from >= to || l.From-clip.Start != speed.Frame(skipped) || l.speed != rate ||
+			rate != 1 && l.from != skipped {
+			continue
 		}
+		// Only a source frame that has the matte whenever it shows is covered, so one that also shows before the layer or
+		// after it is not.
+		first, last := 0, speed.Source(to-clip.Start)
+		if from > clip.Start {
+			first = speed.Source(from-clip.Start-1) + 1
+		}
+		on = append(on, [2]int{clip.In + max(first, skipped), min(clip.In+last, clip.Out)})
 	}
 	for _, r := range p.overlaps(clip) {
 		if r.Reason != "" {
-			moved = append(moved, [2]int{r.FromFrame + shift, r.ToFrame + shift})
+			moved = append(moved, [2]int{clip.In + speed.Source(r.FromFrame-clip.Start),
+				clip.In + speed.Source(r.ToFrame-clip.Start-1) + 1})
 		}
 	}
 	return without(on, moved)
@@ -127,13 +142,13 @@ func uncoveredBy(before, after mosaicProject) []string {
 	var notes []string
 	starts, seen := before.starts(), map[string]bool{}
 	for _, layer := range before.mattes {
-		if seen[layer.matte] {
+		if seen[layer.file] {
 			continue
 		}
-		seen[layer.matte] = true
-		start, known := starts[layer.matte]
-		kept := slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.matte == layer.matte })
-		late := slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.matte == layer.matte && l.late })
+		seen[layer.file] = true
+		start, known := starts[layer.file]
+		kept := slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.file == layer.file })
+		late := slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.file == layer.file && l.late })
 		const unchecked = "dalcy-ui could not check whether the mosaic %q still covers its subject, because it %s. Look at it before you render."
 		switch {
 		case !known && !kept:
@@ -143,7 +158,7 @@ func uncoveredBy(before, after mosaicProject) []string {
 		case !known || late:
 			notes = append(notes, fmt.Sprintf(unchecked, layer.ID, "follows a cut"))
 		default:
-			for _, where := range lostFrames(before, after, layer.matte, start) {
+			for _, where := range lostFrames(before, after, layer.file, start) {
 				if kept {
 					notes = append(notes, fmt.Sprintf("After this edit the mosaic %q does not cover %s. Undo the edit, or ask for a new "+
 						"detection.", layer.ID, where))
@@ -166,10 +181,13 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 			continue
 		}
 		on := before.covered(matte, start, clip)
-		off := without([][2]int{{clip.In, clip.In + clip.End - clip.Start}}, on)
-		for f := clip.Start; f < clip.End; f++ {
-			if server.AfterCuts(f, before.cuts) == server.AfterCuts(f+1, before.cuts) {
-				off = without(off, [][2]int{{clip.In + f - clip.Start, clip.In + f + 1 - clip.Start}})
+		off := without([][2]int{{clip.In, clip.Out}}, on)
+		if speed, constant := clip.rate(); constant {
+			for k := range clip.Out - clip.In { // leave out the source frames that a cut hid, not those that the speed skips
+				from, to := clip.Start+speed.Frame(k), clip.Start+speed.Frame(k+1)
+				if from < to && server.AfterCuts(from, before.cuts) == server.AfterCuts(to, before.cuts) {
+					off = without(off, [][2]int{{clip.In + k, clip.In + k + 1}})
+				}
 			}
 		}
 		for _, key := range []string{before.keys[i], ""} {
@@ -178,7 +196,7 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 	}
 	var lost []string
 	for i, clip := range after.Clips {
-		whole := [][2]int{{clip.In, clip.In + clip.End - clip.Start}}
+		whole := [][2]int{{clip.In, clip.Out}}
 		if clip.Media == "" || after.files[clip.Media] != start.file || slices.Equal(without(whole, covered[""]), whole) {
 			continue
 		}
@@ -188,9 +206,13 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 		}
 		var spans []string
 		for _, s := range without(without(whole, after.covered(matte, start, clip)), was) {
-			from, to := server.AfterCuts(s[0]-clip.In+clip.Start, after.cuts), server.AfterCuts(s[1]-clip.In+clip.Start, after.cuts)
-			if from < to {
-				spans = append(spans, server.FrameSpan(from, to, after.FPS))
+			from, to := clip.Start, clip.End // a varying speed does not tell which frames show the span
+			if speed, constant := clip.rate(); constant {
+				from, to = clip.Start+speed.Frame(s[0]-clip.In), min(clip.Start+speed.Frame(s[1]-clip.In), clip.End)
+			}
+			from, to = server.AfterCuts(from, after.cuts), server.AfterCuts(to, after.cuts)
+			if span := server.FrameSpan(from, to, after.FPS); from < to && !slices.Contains(spans, span) {
+				spans = append(spans, span)
 			}
 		}
 		if len(spans) > 0 {
@@ -285,8 +307,7 @@ func matteChangeDiagnostic(base, cand []byte) string {
 // agent package has compared each mosaic of the plan, and only another kind of layer may not replace one.
 func mosaicRefusal(live []map[string]any, ops []json.RawMessage, replace, checked bool) string {
 	for _, op := range layerAdds(ops) {
-		mattes := mosaicsOf(op)
-		if len(mattes) > 0 && checked {
+		if checked && len(mosaicsOf(op, 0)) > 0 {
 			continue
 		}
 		i := slices.IndexFunc(live, func(old map[string]any) bool {
@@ -296,18 +317,26 @@ func mosaicRefusal(live []map[string]any, ops []json.RawMessage, replace, checke
 			continue
 		}
 		if i >= 0 {
-			if len(mosaicsOf(live[i])) > 0 {
+			if len(mosaicsOf(live[i], 0)) > 0 {
 				return fmt.Sprintf("The layer %q is a mosaic, and this plan would remove it or change where it lies. Give the new layer an "+
 					"id that the project does not have, and leave replace out. To change the block size, repeat the layer and change only size. To cover "+
 					"other frames, run a new detection. To remove the mosaic, edit the project file; dalcy-ui then names the "+
 					"frames that lose it.", op["id"])
 			}
 		}
-		for _, matte := range mattes {
-			if strings.Contains("/"+matte, "/.dalcy/ui/analysis/") {
-				return fmt.Sprintf("The matte %s is not from a detection that is waiting for a plan, so dalcy-ui cannot check which "+
-					"frames it covers. Call detect_objects again and plan with the matte and the windows it returns.", matte)
-			}
+		if matte := detectorMatte(op); matte != "" {
+			return fmt.Sprintf("The matte %s is not from a detection that is waiting for a plan, so dalcy-ui cannot check which "+
+				"frames it covers. Call detect_objects again and plan with the matte and the windows it returns.", matte)
+		}
+	}
+	return ""
+}
+
+// detectorMatte gives a matte of the layer's mosaics that a detection of dalcy-ui made, or "".
+func detectorMatte(layer map[string]any) string {
+	for _, m := range mosaicsOf(layer, 0) {
+		if strings.Contains("/"+m.file, "/.dalcy/ui/analysis/") {
+			return m.file
 		}
 	}
 	return ""

@@ -129,6 +129,10 @@ uncovered. A mosaic also covers its clip during a dissolve, a fade or a wipe. It
 so the chat names the frames that stay without a mosaic. Dalcy reads a frame every 0.1 seconds for the matte, or less
 often when the range is longer than about 290 seconds.
 
+A mosaic follows a clip whose speed was changed to a constant value. It cannot follow a speed that varies or smooth slow
+motion. It also needs a source with at least 20 frames per second, or one whose frames fit evenly into the program's,
+such as 8 or 12 in 24.
+
 A new mosaic over a clip that already has one takes the place of the old one, so that an edit does not add a second
 mosaic by accident. In a project with a cut, a new mosaic goes before the first cut, so that the cut takes the same
 frames from the mosaic as from the picture. Two people in one clip can each have their own mosaic; the agent then names
@@ -161,7 +165,7 @@ compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. C
 face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
-current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@06faa929dcd951a73dd9d0d699b4122a610db465`.
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@79be3548458963866bf7d5ebd99fe7a7f5e39a5a`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on

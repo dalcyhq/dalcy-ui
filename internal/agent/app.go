@@ -388,7 +388,10 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 				File      string   `json:"file"`
 				Classes   []string `json:"classes"`
 				MatteFile string   `json:"matte_file"`
-				Coverage  struct {
+				Range     *struct {
+					From float64 `json:"from"`
+				} `json:"range"`
+				Coverage struct {
 					Uncovered []sourceRange `json:"uncovered_ranges"`
 				} `json:"matte_coverage"`
 				Samples []struct {
@@ -412,9 +415,21 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 				http.Error(w, "the configured detector did not analyze the requested "+target+" class; no mosaic plan was created", http.StatusUnprocessableEntity)
 				return
 			}
+			if report.Range != nil { // the detection can start earlier than asked
+				input.From = report.Range.From
+			}
 			windows := []server.MosaicWindow{{Clip: report.File, Reason: "clip timing could not be checked"}}
 			if provider, ok := a.next.(mosaicWindowProvider); ok {
 				windows = provider.MosaicWindows(s, input.Revision, report.File, input.From, input.To)
+			}
+			if !supportsMatteSpeed(a.cfg.Guide) {
+				for i := range windows {
+					if windows[i].Reason == "" && windows[i].MatteSpeed != 0 {
+						windows[i].Reason = "the clip's speed was changed, and the installed dalcy is too old to play a matte at that speed; " +
+							"update dalcy"
+						windows[i].FromFrame, windows[i].ToFrame = 0, 0
+					}
+				}
 			}
 			markEmptyFrames(windows, input.From, report.Coverage.Uncovered)
 			widest := 0.0
@@ -457,8 +472,8 @@ func markEmptyFrames(windows []server.MosaicWindow, from float64, uncovered []so
 			continue
 		}
 		for _, r := range uncovered {
-			start := w.FromFrame + int(math.Floor((r.From-from)*float64(w.FPS)+1e-6))
-			end := w.FromFrame + int(math.Ceil((r.To-from)*float64(w.FPS)-1e-6))
+			start := w.MatteFrame(int(math.Floor((r.From-from)*float64(w.FPS) + 1e-6)))
+			end := w.MatteFrame(int(math.Ceil((r.To-from)*float64(w.FPS) - 1e-6)))
 			if start, end = max(start, w.FromFrame), min(end, w.ToFrame); start < end {
 				w.Empty = append(w.Empty, server.MosaicRange{Clip: w.Clip, FromFrame: start, ToFrame: end})
 			}

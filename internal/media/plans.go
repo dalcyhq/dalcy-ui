@@ -138,6 +138,16 @@ func (a *App) makePlan(s *server.Session, c *Card, ops []json.RawMessage, replac
 		a.setCards(s, func() { c.State, c.Note = state, note })
 		return nil, errors.New(note)
 	}
+	if c.Origin == "user" { // the user may accept what an agent's plan is refused for
+		for _, layer := range layerAdds(ops) {
+			if matte := detectorMatte(layer); matte != "" {
+				a.setCards(s, func() {
+					c.Warnings = append(c.Warnings, fmt.Sprintf("dalcy-ui did not check which frames the detector's matte %s covers. "+
+						"Look at the whole layer before you apply this plan.", matte))
+				})
+			}
+		}
+	}
 	file := fmt.Sprintf(".dalcy/ui/ops/%d.json", c.Key)
 	b, _ := json.Marshal(ops) // checked ops always marshal
 	if err := a.write(file, b); err != nil {
@@ -202,7 +212,7 @@ func (a *App) finishPlan(s *server.Session, c *Card, res sandbox.Result, settled
 	a.setCards(s, func() {
 		c.Plan, c.Candidate, c.Frames, c.Steps, c.Project, c.State = out.Plan, out.Candidate, out.Frames, out.Steps,
 			texts, "previewing"
-		c.Warnings = warnings
+		c.Warnings = append(c.Warnings, warnings...)
 		c.fps = candidate.Output.FPS
 		if c.atOp {
 			var steps []struct {

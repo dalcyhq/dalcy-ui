@@ -28,6 +28,34 @@ type MosaicWindow struct {
 	Cuts [][2]int `json:"cuts,omitempty"`
 	// LateMosaic is the ID of a mosaic that stands after a cut, which makes the window unsupported.
 	LateMosaic string `json:"-"`
+	// MatteSpeed and MatteFrom are the speed and from that the layer's matte needs on a clip whose speed was changed.
+	// MatteFrom is a source frame of the clip, counted from its in point, such as "10f". Both are empty at normal speed.
+	MatteSpeed float64 `json:"matte_speed,omitempty"`
+	MatteFrom  string  `json:"matte_from,omitempty"`
+	Speed      Speed   `json:"-"`
+	Skipped    int     `json:"-"` // the clip's source frames before the matte's first one
+}
+
+// Speed is a clip's constant speed P/Q as dalcy plays it: frame j of the clip shows its source frame floor(j*P/Q). The
+// zero Speed is normal speed.
+type Speed struct{ P, Q int }
+
+// Source is the source frame that frame j of the clip shows, counted from the clip's in point.
+func (s Speed) Source(j int) int { return floorDiv(j*max(s.P, 1), max(s.Q, 1)) }
+
+// Frame is the first frame of the clip that shows source frame k or a later one.
+func (s Speed) Frame(k int) int { return -floorDiv(-k*max(s.Q, 1), max(s.P, 1)) }
+
+func floorDiv(a, b int) int {
+	if a < 0 {
+		return -((b - 1 - a) / b)
+	}
+	return a / b
+}
+
+// MatteFrame is the program frame that first shows frame n of the window's matte or a later one.
+func (w MosaicWindow) MatteFrame(n int) int {
+	return w.FromFrame + w.Speed.Frame(w.Skipped+n) - w.Speed.Frame(w.Skipped)
 }
 
 // AfterCuts gives the frame of the finished program for a frame that counts the program before the cuts. A frame that a

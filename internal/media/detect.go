@@ -66,6 +66,9 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	if !ok {
 		return nil, errors.New("object detection is unavailable; configure dalcy-ui with --detect-model model.xml")
 	}
+	if matte {
+		from = a.matteFrom(ctx, s, file, from)
+	}
 	args := []string{"--from", strconv.FormatFloat(from, 'f', -1, 64), "--to", strconv.FormatFloat(to, 'f', -1, 64),
 		"--every", strconv.FormatFloat(every, 'f', -1, 64), "--min", strconv.FormatFloat(minDuration, 'f', -1, 64),
 		"--confidence", strconv.FormatFloat(confidence, 'f', -1, 64)}
@@ -143,6 +146,40 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 		return nil, errors.New("object detection returned too much detail; increase the sample spacing and try again")
 	}
 	return b, nil
+}
+
+// matteFrom moves a detection for a clip with a changed speed back to the start of the source frame that is shown at from,
+// so the matte and the picture change frames together. It keeps from when a clip of the source plays at normal speed or
+// starts in between, or when the source does not show each frame for the same number of program frames.
+func (a *App) matteFrom(ctx context.Context, s *server.Session, file string, from float64) float64 {
+	a.mu.Lock()
+	p := a.projects[s]
+	a.mu.Unlock()
+	var timeline videoTimeline
+	if json.Unmarshal(p.Check, &timeline) != nil || timeline.FPS <= 0 {
+		return from
+	}
+	file = filepath.ToSlash(filepath.Clean(file))
+	frame := int(math.Round(from * float64(timeline.FPS)))
+	shown := framesShown(a.videoRate(ctx, file), timeline.FPS)
+	if shown < 2 || math.Abs(from*float64(timeline.FPS)-float64(frame)) > 1e-6 {
+		return from
+	}
+	start, retimed := frame-frame%shown, false
+	for _, clip := range timeline.Clips {
+		if clip.Kind != "media" || filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
+			continue
+		}
+		speed, constant := clip.rate()
+		if constant && speed.P == speed.Q || clip.In > start && clip.In <= frame {
+			return from
+		}
+		retimed = retimed || constant
+	}
+	if !retimed {
+		return from
+	}
+	return float64(start) / float64(timeline.FPS)
 }
 
 // matteWarning names the spacing dalcy used, which is wider than the requested one for a long range.
