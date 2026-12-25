@@ -264,6 +264,10 @@ func uncoveredNotes(live, liveCheck, edit, editCheck []byte) []string {
 	if err != nil || errAfter != nil {
 		return []string{"dalcy-ui could not check whether the mosaics still cover their clips. Look at them before you render."}
 	}
+	if before.fps != after.fps {
+		return []string{fmt.Sprintf("This edit changes the frame rate from %d to %d, so dalcy-ui could not check whether the mosaics "+
+			"still cover their clips. Look at them before you render.", before.fps, after.fps)}
+	}
 	return uncoveredBy(before, after)
 }
 
