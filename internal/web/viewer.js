@@ -544,7 +544,9 @@ function settleSeek(p) {
   if (!section || !c || vw.clip !== p.clip || video.readyState < 1) return false;
   if (!p.clip.holds(section.from, section.to)) return false;
   vw.seekTarget = null;
-  video.currentTime = frame / Math.max(c.fps, 1);
+  // A hundredth of a frame past its start: the browser cuts the time to whole microseconds, which would show the frame
+  // before.
+  video.currentTime = (frame + 0.01) / Math.max(c.fps, 1);
   vw.coverageNotice = "";
   if (vw.playback?.requested && video.paused) video.play().catch(playbackRefused);
   show();

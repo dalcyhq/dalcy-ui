@@ -123,11 +123,17 @@ C.fragment = (bytes) => {
 C.open = (fps, position, changed, failed) => {
   const media = new (C.source())(), url = URL.createObjectURL(media);
   let sections = [], growing = true, buffer = null, busy = false, closed = false;
-  const slack = 0.0001; // seconds; times in the files are rounded
+  // The player rounds times, so they are compared with a tolerance. It is a part of a frame, since a section may have
+  // one frame only.
+  const frame = 1 / fps, slack = frame / 100;
+  // given names the sections that the player took. The player's own ranges cannot tell alone that it holds a section of
+  // a frame or two, since a browser joins ranges over such a gap, but they tell when the browser dropped one.
+  const given = new Set(), name = (from, to) => from + "-" + to;
   const holds = (from, to) => {
-    if (!buffer || !media.sourceBuffers.length) return false;
+    if (!buffer || !media.sourceBuffers.length || !given.has(name(from, to))) return false;
     for (let i = 0; i < buffer.buffered.length; i++) {
-      if (buffer.buffered.start(i) <= from / fps + 0.02 && buffer.buffered.end(i) >= to / fps - 0.02) return true;
+      const start = buffer.buffered.start(i), end = buffer.buffered.end(i);
+      if (start <= from / fps + frame / 4 && end >= to / fps - frame / 4) return true;
     }
     return false;
   };
@@ -166,6 +172,7 @@ C.open = (fps, position, changed, failed) => {
     buffer.appendWindowStart = Math.max(0, s.from / fps - slack);
     buffer.timestampOffset = s.from / fps - C.LEAD;
     await settled(() => buffer.appendBuffer(part.bytes));
+    given.add(name(s.from, s.to));
   };
   // step makes one change to the player and reports whether it made one.
   const step = async () => {
@@ -173,6 +180,7 @@ C.open = (fps, position, changed, failed) => {
     const extra = sections.find((s) => !keep.includes(s) && holds(s.from, s.to));
     const next = keep.find((s) => !holds(s.from, s.to));
     if (extra && next) {
+      given.delete(name(extra.from, extra.to));
       await settled(() => buffer.remove(extra.from / fps, extra.to / fps));
       return true;
     }
@@ -183,7 +191,7 @@ C.open = (fps, position, changed, failed) => {
     }
     // Until its end is final and in the player, a clip is a little longer than its last section. The player then waits
     // at the end of that section, where it would otherwise stop, and start over at frame 0 when the user plays on.
-    if (media.readyState === "open" && !(media.duration >= end + 0.005)) media.duration = end + 0.01;
+    if (media.readyState === "open" && !(media.duration >= end + frame / 4)) media.duration = end + frame / 2;
     const last = sections.at(-1);
     if (!growing && media.readyState === "open" && last && holds(last.from, last.to)) media.endOfStream();
     return false;
