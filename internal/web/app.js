@@ -139,9 +139,8 @@ function showSources() {
       button.type = "button";
       button.setAttribute("aria-label", "Play preview of " + name);
       Object.assign(button.dataset, { action: "open-source-video", file: name, url: source.url });
-      if (f?.sheet) button.append(Object.assign(document.createElement("img"), { src: f.sheet, alt: "" }));
-      else button.append(el("span", "source-video-placeholder", "Play video"));
-      button.append(el("span", "source-play", "▶"));
+      const sound = /\.(m4a|wav|mp3|aac|flac)$/i.test(name);
+      button.append(el("span", "source-video-placeholder", "▶ Play " + (sound ? "sound" : "video")));
       pic.append(button);
       const metadata = Object.assign(document.createElement("video"), { src: source.url, preload: "metadata", hidden: true });
       metadata.addEventListener("loadedmetadata", () => {

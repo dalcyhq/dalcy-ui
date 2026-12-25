@@ -23,10 +23,12 @@ type MosaicWindow struct {
 	Empty []MosaicRange `json:"empty,omitempty"`
 	// Layers are the layers that the project already has.
 	Layers []AppliedLayer `json:"layers,omitempty"`
+	// Cuts are the frames that each range.cut removes, counted before that cut. All other frames of a window count the
+	// program before the first cut.
+	Cuts [][2]int `json:"cuts,omitempty"`
+	// LateMosaic is the ID of a mosaic that stands after a cut, which makes the window unsupported.
+	LateMosaic string `json:"-"`
 }
-
-// CutBeforeMosaic is the Reason of a window in a project that has a cut.
-const CutBeforeMosaic = "earlier cuts move clip frames, so no mosaic can be placed or changed after a cut; the cut must be undone first"
 
 // AfterCuts gives the frame of the finished program for a frame that counts the program before the cuts. A frame that a
 // cut removes becomes the next one that is left.

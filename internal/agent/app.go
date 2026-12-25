@@ -40,7 +40,7 @@ type Pages interface {
 	Current(w http.ResponseWriter, s *server.Session, token int64) bool
 	Revision(s *server.Session) string
 	Selection(s *server.Session) []byte
-	ProposePlan(s *server.Session, revision string, ops []json.RawMessage, replace bool) ([]byte, error)
+	ProposePlan(s *server.Session, revision string, ops []json.RawMessage, replace, beforeCuts bool) ([]byte, error)
 }
 
 type projectEditor interface {
@@ -296,7 +296,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 				return
 			}
 		}
-		b, err := a.next.ProposePlan(s, plan.Revision, plan.Ops, plan.Replace)
+		b, err := a.next.ProposePlan(s, plan.Revision, plan.Ops, plan.Replace, mosaicReview)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -429,7 +429,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			c.markMatteRequested(active, mosaicDetection{MatteFile: report.MatteFile, Source: report.File,
 				Classes: classes, From: input.From, To: input.To, Windows: windows, Block: block,
 				Revision: input.Revision})
-			c.noteCut(active, windows)
+			c.noteLateMosaic(active, windows)
 			b, err = addTimelineWindows(b, windows, block)
 			if err != nil {
 				http.Error(w, "the detector result could not be linked to the project timeline", http.StatusConflict)
