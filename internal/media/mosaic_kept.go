@@ -14,9 +14,15 @@ import (
 // mosaicProject is what decides where the mosaics of a project lie.
 type mosaicProject struct {
 	videoTimeline
-	mattes []layerStep // the mosaics with a matte
+	mattes []matteLayer
 	cuts   [][2]int
 	keys   []string // of the clips
+}
+
+// matteLayer is one matte of a layer; a layer with several mosaics has one for each.
+type matteLayer struct {
+	layerStep
+	matte string
 }
 
 func readMosaicProject(data, check []byte) (mosaicProject, error) {
@@ -25,8 +31,13 @@ func readMosaicProject(data, check []byte) (mosaicProject, error) {
 		err = errors.New("dalcy check gives no frame-accurate steps")
 	}
 	p := mosaicProject{videoTimeline: t, keys: clipKeys(t)}
-	p.mattes, p.cuts = t.layers()
-	p.mattes = slices.DeleteFunc(p.mattes, func(l layerStep) bool { return l.matte == "" })
+	layers, cuts := t.layers()
+	p.cuts = cuts
+	for _, layer := range layers {
+		for _, matte := range layer.mattes {
+			p.mattes = append(p.mattes, matteLayer{layer, matte})
+		}
+	}
 	return p, err
 }
 
@@ -121,8 +132,8 @@ func uncoveredBy(before, after mosaicProject) []string {
 		}
 		seen[layer.matte] = true
 		start, known := starts[layer.matte]
-		kept := slices.ContainsFunc(after.mattes, func(l layerStep) bool { return l.matte == layer.matte })
-		late := slices.ContainsFunc(after.mattes, func(l layerStep) bool { return l.matte == layer.matte && l.late })
+		kept := slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.matte == layer.matte })
+		late := slices.ContainsFunc(after.mattes, func(l matteLayer) bool { return l.matte == layer.matte && l.late })
 		const unchecked = "dalcy-ui could not check whether the mosaic %q still covers its subject, because it %s. Look at it before you render."
 		switch {
 		case !known && !kept:
@@ -195,7 +206,7 @@ func uncoveredNotes(live, liveCheck, edit, editCheck []byte, settled ...string) 
 		return nil
 	}
 	before, err := readMosaicProject(live, liveCheck)
-	before.mattes = slices.DeleteFunc(before.mattes, func(l layerStep) bool { return slices.Contains(settled, l.ID) })
+	before.mattes = slices.DeleteFunc(before.mattes, func(l matteLayer) bool { return slices.Contains(settled, l.ID) })
 	if err == nil && len(before.mattes) == 0 {
 		return nil
 	}
@@ -207,7 +218,13 @@ func uncoveredNotes(live, liveCheck, edit, editCheck []byte, settled ...string) 
 		return []string{fmt.Sprintf("This edit changes the frame rate from %d to %d, so dalcy-ui could not check whether the mosaics "+
 			"still cover their clips. Look at them before you render.", before.FPS, after.FPS)}
 	}
-	return uncoveredBy(before, after)
+	var notes []string
+	for _, note := range uncoveredBy(before, after) {
+		if !slices.Contains(notes, note) { // two mosaics of one layer can lose the same frames
+			notes = append(notes, note)
+		}
+	}
+	return notes
 }
 
 // matteChangeDiagnostic returns why cand adds or changes a layer with a matte, changes a cut before one, or changes the
@@ -265,7 +282,8 @@ func matteChangeDiagnostic(base, cand []byte) string {
 // agent package has compared each mosaic of the plan, and only another kind of layer may not replace one.
 func mosaicRefusal(live []map[string]any, ops []json.RawMessage, replace, checked bool) string {
 	for _, op := range layerAdds(ops) {
-		if is, _ := mosaicOf(op); is && checked {
+		mattes := mosaicsOf(op)
+		if len(mattes) > 0 && checked {
 			continue
 		}
 		i := slices.IndexFunc(live, func(old map[string]any) bool {
@@ -275,15 +293,14 @@ func mosaicRefusal(live []map[string]any, ops []json.RawMessage, replace, checke
 			continue
 		}
 		if i >= 0 {
-			if was, _ := mosaicOf(live[i]); was {
+			if len(mosaicsOf(live[i])) > 0 {
 				return fmt.Sprintf("The layer %q is a mosaic, and this plan would remove it or change where it lies. Give the new layer an "+
-					"id that the project does not have. To change the block size, repeat the layer and change only size. To cover "+
+					"id that the project does not have, and leave replace out. To change the block size, repeat the layer and change only size. To cover "+
 					"other frames, run a new detection. To remove the mosaic, edit the project file; dalcy-ui then names the "+
 					"frames that lose it.", op["id"])
 			}
 		}
-		for _, effect := range op["effects"].([]any) { // a layer can have several mosaics
-			_, matte := mosaicOf(map[string]any{"effects": []any{effect}})
+		for _, matte := range mattes {
 			if strings.Contains("/"+matte, "/.dalcy/ui/analysis/") {
 				return fmt.Sprintf("The matte %s is not from a detection that is waiting for a plan, so dalcy-ui cannot check which "+
 					"frames it covers. Call detect_objects again and plan with the matte and the windows it returns.", matte)
