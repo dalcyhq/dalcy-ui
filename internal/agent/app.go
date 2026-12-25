@@ -54,6 +54,13 @@ type opsRemover interface {
 	ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (written, diagnostic string, err error)
 }
 
+// mosaicKeeper publishes the direct edits of the turns after a detection turn, and says what a direct edit did to the
+// applied mosaics.
+type mosaicKeeper interface {
+	ApplyAgentEditAfterDetection(ctx context.Context, s *server.Session, revision, path string) (written, diagnostic string, err error)
+	UncoveredNotes(s *server.Session, revision string) []string
+}
+
 type tightener interface {
 	Tighten(ctx context.Context, s *server.Session, revision, clip, language string) ([]byte, error)
 }
@@ -364,6 +371,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 		if c != nil {
 			c.beginDetectionReview()
+			defer c.endDetection()
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
