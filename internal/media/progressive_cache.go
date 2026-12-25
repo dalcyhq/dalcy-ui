@@ -21,7 +21,8 @@ import (
 const (
 	progressiveCacheRoot       = ".dalcy/ui/progressive-cache"
 	progressiveCacheVersion    = 1
-	progressiveCacheMaxBytes   = int64(1 << 30)
+	progressiveCacheMaxBytes   = int64(4 << 30)
+	progressiveCacheSpareDisk  = int64(10 << 30) // no segment is saved with less disk space than this free
 	progressiveManifestMaxSize = 4 << 20
 	progressiveCacheMaxEntries = 4096
 	progressiveCacheLockWait   = 15 * time.Second
@@ -29,6 +30,7 @@ const (
 
 var errProgressiveCacheSafety = errors.New("progressive cache input safety check failed")
 var errProgressiveCacheFull = errors.New("progressive preview cache reached its size limit")
+var errProgressiveCacheDisk = errors.New("the disk is too full to save preview segments")
 var errInvalidProgressiveManifest = errors.New("invalid saved preview segment manifest")
 
 const (
@@ -53,7 +55,20 @@ const (
 )
 
 const progressiveCacheUnavailableMessage = "This segment is playable, but it could not be saved; saved sections remain available."
-const progressiveCacheFullMessage = "Full preview storage is full (1 GiB). This segment can play now but will need rendering again after reload."
+const progressiveCacheFullMessage = "Full preview storage is full (4 GiB). This segment can play now but will need rendering again after reload."
+const manualCacheFullMessage = "Saved preview storage reached 4 GiB; this range can play now but needs rendering again later."
+const progressiveCacheDiskMessage = "Less than 10 GiB of disk space is free, so this segment was not saved. It can play now but needs rendering again later."
+
+// progressiveCacheWarning says why a rendered segment was not saved; full is the message for the size limit.
+func progressiveCacheWarning(err error, full string) string {
+	switch {
+	case errors.Is(err, errProgressiveCacheFull):
+		return full
+	case errors.Is(err, errProgressiveCacheDisk):
+		return progressiveCacheDiskMessage
+	}
+	return progressiveCacheUnavailableMessage
+}
 
 type progressiveCacheSettings struct {
 	Version  int    `json:"version"`
@@ -104,6 +119,8 @@ func (a *App) progressiveCacheConfig(j *Job) (progressiveCacheSettings, bool) {
 		Runner: identity.CacheIdentity()}, true
 }
 
+// ProgressiveCache lists the saved segments of the loaded project whose files are there in full size. It does not hash
+// them, so its time does not grow with what is saved: lookupProgressiveSegment hashes a segment before it is served.
 func (a *App) ProgressiveCache(ctx context.Context, s *server.Session) (progressiveCacheListing, error) {
 	a.mu.Lock()
 	p := a.projects[s]
@@ -149,10 +166,8 @@ func (a *App) ProgressiveCache(ctx context.Context, s *server.Session) (progress
 			continue
 		}
 		info, statErr := file.Stat()
-		digest, hashErr := hashFileContext(ctx, file)
 		_ = file.Close()
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() != segment.Size || hashErr != nil ||
-			digest != segment.SHA256 {
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() != segment.Size {
 			continue
 		}
 		valid = append(valid, segment)
@@ -546,6 +561,13 @@ func (a *App) saveProgressiveSegment(ctx context.Context, j *Job, settings progr
 	}
 	if total+stat.Size() > progressiveCacheMaxBytes {
 		return errProgressiveCacheFull
+	}
+	var disk unix.Statfs_t
+	if err := unix.Statfs(source, &disk); err != nil {
+		return err
+	}
+	if int64(disk.Bavail)*disk.Bsize < a.spareDisk {
+		return errProgressiveCacheDisk
 	}
 	mode := progressiveSegmentMode(j)
 	size, sha, err := a.linkSourceIntoProgressiveCache(ctx, source, mode, j.From, j.To)

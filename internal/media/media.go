@@ -67,6 +67,7 @@ type App struct {
 	cleanup      sync.WaitGroup
 	times        projectTimes
 	hashes       hashCache // the SHA-256 of the files previews read
+	spareDisk    int64     // the free disk space under which no preview segment is saved
 	// uploading is held while a file is added to the folder: one upload at a time.
 	uploading sync.Mutex
 
@@ -93,7 +94,7 @@ type App struct {
 // New returns the app for an absolute folder. web holds index.html, app.js and style.css.
 func New(folder string, run Runner, web fs.FS) *App {
 	return &App{folder: folder, run: run, web: web, queue: make(chan struct{}, 1), times: defaultProjectTimes,
-		machine: newMachine(), lists: map[*server.Session]*Listing{}, owners: map[*server.Session]*projectOwner{},
+		machine: newMachine(), spareDisk: progressiveCacheSpareDisk, lists: map[*server.Session]*Listing{}, owners: map[*server.Session]*projectOwner{},
 		projects: map[*server.Session]Project{}, sels: map[*server.Session]*Selection{},
 		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{},
 		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}, plans: map[*server.Session][]*Card{},

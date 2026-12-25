@@ -570,11 +570,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 					if errors.Is(err, errProgressiveCacheSafety) {
 						return end("failed", err.Error())
 					}
-					if errors.Is(err, errProgressiveCacheFull) {
-						a.setJob(s, j, func() { j.CacheWarning = progressiveCacheFullMessage })
-					} else {
-						a.setJob(s, j, func() { j.CacheWarning = progressiveCacheUnavailableMessage })
-					}
+					a.setJob(s, j, func() { j.CacheWarning = progressiveCacheWarning(err, progressiveCacheFullMessage) })
 				} else {
 					a.mu.Lock()
 					j.CacheStored = true
@@ -599,13 +595,7 @@ func (a *App) runJob(ctx context.Context, s *server.Session, j *Job, dst string,
 				if errors.Is(err, errProgressiveCacheSafety) {
 					return end("failed", err.Error())
 				}
-				if errors.Is(err, errProgressiveCacheFull) {
-					a.setJob(s, j, func() {
-						j.CacheWarning = "Saved preview storage reached 1 GiB; this range can play now but needs rendering again later."
-					})
-				} else {
-					a.setJob(s, j, func() { j.CacheWarning = progressiveCacheUnavailableMessage })
-				}
+				a.setJob(s, j, func() { j.CacheWarning = progressiveCacheWarning(err, manualCacheFullMessage) })
 			} else {
 				a.mu.Lock()
 				j.CacheStored = true
