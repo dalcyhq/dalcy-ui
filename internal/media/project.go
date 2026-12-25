@@ -316,6 +316,7 @@ func readTimeline(project, check []byte) (videoTimeline, error) {
 type layerStep struct {
 	checkedStep
 	mosaic, late bool
+	mosaics      int
 	mattes       []string
 }
 
@@ -329,7 +330,7 @@ func (t videoTimeline) layers() (layers []layerStep, cuts [][2]int) {
 			layer := layerStep{checkedStep: step, late: len(cuts) > 0}
 			if i < len(t.ops) {
 				mattes := mosaicsOf(t.ops[i])
-				layer.mosaic = len(mattes) > 0
+				layer.mosaics, layer.mosaic = len(mattes), len(mattes) > 0
 				layer.mattes = slices.DeleteFunc(mattes, func(matte string) bool { return matte == "" })
 			}
 			layers = append(layers, layer)

@@ -200,13 +200,16 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 	return lost
 }
 
-// uncoveredNotes compares the mosaics of the live project with those of an edit of it, except the layers in settled.
+// uncoveredNotes compares the mosaics of the live project with those of an edit of it. A layer in settled was compared
+// with its one replacement, so it is left out, unless it has more mosaics than that one can stand for.
 func uncoveredNotes(live, liveCheck, edit, editCheck []byte, settled ...string) []string {
 	if project, err := decodeProject(live); err == nil && !hasKey(project, "matte") {
 		return nil
 	}
 	before, err := readMosaicProject(live, liveCheck)
-	before.mattes = slices.DeleteFunc(before.mattes, func(l matteLayer) bool { return slices.Contains(settled, l.ID) })
+	before.mattes = slices.DeleteFunc(before.mattes, func(l matteLayer) bool {
+		return l.mosaics == 1 && slices.Contains(settled, l.ID)
+	})
 	if err == nil && len(before.mattes) == 0 {
 		return nil
 	}
