@@ -61,7 +61,9 @@ type App struct {
 	web    fs.FS
 	queue  chan struct{} // holds the one job that runs (or applies a plan) at a time; enter takes it
 	// writes is held by whoever is replacing the project file. A render does not hold it, so an edit does not wait for one.
-	writes       sync.Mutex
+	writes sync.Mutex
+	// interrupt is nil except in a test, see interrupted.
+	interrupt    func(at string) error
 	machine      *machine
 	sheetMu      sync.Mutex
 	sheetLookups *sync.WaitGroup // cache lookups admitted by the sheet that owns queue

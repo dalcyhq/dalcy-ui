@@ -27,7 +27,7 @@ const (
 
 // OffEdit is one edit that is turned off: an op, or a track above the first video track.
 type OffEdit struct {
-	Key    int64  `json:"key"`
+	Key    string `json:"key"` // never used again, so a request cannot reach another edit
 	Kind   string `json:"kind"`
 	Name   string `json:"name,omitempty"` // the track's name
 	Title  string `json:"title"`          // the row's text, as the page showed it
@@ -36,17 +36,21 @@ type OffEdit struct {
 	YAML   string `json:"yaml"`
 	// After names what came before the edit, so it goes back to the same place: op hashes or track names.
 	After []string `json:"after,omitempty"`
+	// Moving is set while the edit goes between this list and the project file: how many ops or tracks like it the
+	// project holds without it. More means that it is in the project, whatever stopped the change.
+	Moving *int `json:"moving,omitempty"`
 }
 
 // editRequest turns an edit off or on, or deletes it. Op is the op's index, Track a track's name, and Key a turned-off
 // edit's number.
 type editRequest struct {
-	Token, Seq, Key int64
-	Revision        string
-	Action          string // off, on or delete
-	Op              *int
-	Track           string
-	Title, Detail   string
+	Token, Seq    int64
+	Key           string
+	Revision      string
+	Action        string // off, on or delete
+	Op            *int
+	Track         string
+	Title, Detail string
 }
 
 // editRefusal is why an edit cannot change; the page shows it.
@@ -89,7 +93,8 @@ func (a *App) editPost(w http.ResponseWriter, r *http.Request, s *server.Session
 }
 
 // changeEdit replaces the project file only when dalcy check accepts the result and the project is still at the
-// request's revision. A turned-off edit is saved before it leaves the project file, and forgotten only after it is back.
+// request's revision. A turned-off edit is saved before it leaves the project file, and forgotten only after it is back;
+// in between it is marked as moving, so a change that stops halfway leaves it in one of the two places.
 func (a *App) changeEdit(s *server.Session, req editRequest) error {
 	// A request that ends while the change is written must not stop it halfway.
 	ctx := s.Context()
@@ -115,6 +120,11 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 	if projectRevision(live) != req.Revision {
 		return errProjectChanged
 	}
+	doc, err := parseProject(live)
+	if err != nil {
+		return err
+	}
+	off = doc.settle(off)
 	data, next, deletedTrack, err := editProject(live, off, req)
 	if err != nil {
 		return err
@@ -133,6 +143,10 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 	if answer.err != "" {
 		return editRefusal("dalcy refuses this change: " + answer.err)
 	}
+	listed, err := movingList(doc, data, off, next, req)
+	if err != nil {
+		return err
+	}
 	err = a.inRoot(func(root *os.Root) error {
 		temp := ".dalcy-edit-" + rand.Text()
 		staged, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
@@ -144,8 +158,8 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 		if err = errors.Join(err, staged.Chmod(mode), staged.Close()); err != nil {
 			return err
 		}
-		if req.Action == "off" {
-			if err := writeOff(root, next); err != nil {
+		if listed != nil {
+			if err := errors.Join(writeOff(root, listed), a.interrupted("listed")); err != nil {
 				return err
 			}
 		}
@@ -157,15 +171,16 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 			err = root.Rename(temp, projectFile)
 		}
 		if err != nil {
-			if req.Action == "off" {
+			if listed != nil {
 				err = errors.Join(err, writeOff(root, off))
 			}
 			return err
 		}
-		if req.Action != "off" {
-			if err := writeOff(root, next); err != nil {
-				return err
-			}
+		if err := a.interrupted("written"); err != nil {
+			return err
+		}
+		if err := writeOff(root, next); err != nil {
+			return err
 		}
 		return forgetTrack(root, deletedTrack)
 	})
@@ -174,6 +189,75 @@ func (a *App) changeEdit(s *server.Session, req editRequest) error {
 	}
 	owner.commitProject(projectRevision(data), answer)
 	return nil
+}
+
+// interrupted lets a test stop a change between its writes, as a process that ends there does.
+func (a *App) interrupted(at string) error {
+	if a.interrupt == nil {
+		return nil
+	}
+	return a.interrupt(at)
+}
+
+// movingList is the turned-off list to save before the project file changes to data: the edit that moves is in it,
+// marked. It is nil when no edit moves between the two.
+func movingList(live *projectDoc, data []byte, off, next []OffEdit, req editRequest) ([]OffEdit, error) {
+	var list []OffEdit
+	var i int
+	without := live
+	switch req.Action {
+	case "off":
+		list, i = slices.Clone(next), len(next)-1
+		after, err := parseProject(data)
+		if err != nil {
+			return nil, err
+		}
+		without = after
+	case "on":
+		list, i = slices.Clone(off), slices.IndexFunc(off, func(e OffEdit) bool { return e.Key == req.Key })
+	default:
+		return nil, nil
+	}
+	n := without.holds(list[i])
+	list[i].Moving = &n
+	return list, nil
+}
+
+// holds counts the project's ops or tracks that are the same as e.
+func (p *projectDoc) holds(e OffEdit) int {
+	n := 0
+	if e.Kind == editTrack {
+		for _, track := range p.tracks {
+			if nodeValue(track, "name") == e.Name {
+				n++
+			}
+		}
+		return n
+	}
+	item, err := decodeOff(e)
+	if err != nil {
+		return 0
+	}
+	hash := opHash(item)
+	for _, op := range p.ops {
+		if opHash(op) == hash {
+			n++
+		}
+	}
+	return n
+}
+
+// settle is the turned-off list without the edits that a stopped change left in the project file too.
+func (p *projectDoc) settle(off []OffEdit) []OffEdit {
+	var out []OffEdit
+	for _, e := range off {
+		if e.Moving != nil && p.holds(e) > *e.Moving {
+			continue
+		}
+		e.Moving = nil
+		out = append(out, e)
+	}
+	return out
 }
 
 func readOff(ctx context.Context, root *os.Root) ([]OffEdit, error) {
@@ -380,10 +464,7 @@ func editProject(live []byte, off []OffEdit, req editRequest) (data []byte, next
 		if err != nil {
 			return err
 		}
-		for _, x := range off {
-			e.Key = max(e.Key, x.Key)
-		}
-		e.Key++
+		e.Key = rand.Text()
 		e.YAML, e.Title, e.Detail = string(b), req.Title, req.Detail
 		next = append(next, e)
 		return nil
@@ -485,6 +566,7 @@ func (p *Project) setOff(data []byte, list snapshot) {
 	if json.Unmarshal(list.data, &off) != nil {
 		return
 	}
+	off = doc.settle(off)
 	var hashes []string
 	for _, op := range doc.ops {
 		hashes = append(hashes, opHash(op))

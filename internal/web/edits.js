@@ -6,6 +6,11 @@
 // ed is the buttons of the list's rows (controls() sets them) and the change that is running.
 const ed = { buttons: [], busy: false, seq: 0 };
 
+// addedTrack names the track a history row says was added.
+function addedTrack(row) {
+  return /^track \d+: added name ([^,]+)/.exec(row.detail)?.[1];
+}
+
 // editRows gives the applied rows their edits and adds the turned-off ones, each at its place.
 function editRows(items) {
   const p = tl.project || {}, c = check(), off = p.off || [], tracks = new Set(p.tracks || []);
@@ -19,13 +24,17 @@ function editRows(items) {
       row.edit = { op: c.steps[next++].index };
       continue;
     }
-    const name = /^track \d+: added name ([^,]+)/.exec(row.detail)?.[1];
+    const name = addedTrack(row);
     if (tracks.has(name)) row.edit = { track: name };
   }
+  // A track that no history row names, as one of a project the app did not make, gets a row of its own.
+  const named = new Set([...rows.map(addedTrack), ...off.map((e) => e.name)]);
+  if (c) rows.unshift(...[...tracks].filter((name) => !named.has(name))
+    .map((name) => ({ title: "Track " + name, detail: "In the project file", edit: { track: name } })));
   for (const e of off) {
     const row = { title: e.title, detail: e.detail || "", edit: { key: e.key } };
     if (e.kind === "track") {
-      const i = rows.findIndex((r) => /^track \d+: added name ([^,]+)/.exec(r.detail)?.[1] === e.name);
+      const i = rows.findIndex((r) => addedTrack(r) === e.name);
       if (i >= 0) rows[i].edit = row.edit;
       else rows.push(row);
       continue;
@@ -60,7 +69,7 @@ async function editAction(b) {
   const action = d.action === "edit-delete" ? "delete" : off ? "on" : "off";
   if (action === "delete" && !confirm("Delete \"" + d.title + "\"?")) return;
   const body = { action, revision: check()?.revision, seq: ++ed.seq, title: d.title, detail: d.detail };
-  if (off) body.key = Number(d.key);
+  if (off) body.key = d.key;
   else if (d.op !== undefined) body.op = Number(d.op);
   else body.track = d.track;
   ed.busy = true;

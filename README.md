@@ -46,7 +46,7 @@ reads as its program time range, measured after the earlier ops, and how many pi
 its ID and range, with its effects when dalcy-ui read the project file at the same revision it checked. The list is
 open beside the conversation on a desktop and closed under Result on a phone.
 
-Each op, and each track added above the first video track, has an on/off button and a Delete button. Turning an edit
+Each op, and each named track other than the first video track, has an on/off button and a Delete button. Turning an edit
 off takes it out of the project file and keeps it in `.dalcy/ui/off-edits.json`, so previews and renders leave it out;
 turning it on puts it back in its place. Delete asks first and cannot be undone. dalcy-ui changes the project only when
 `dalcy check` accepts the result. A cut cannot be turned off or deleted while a later cut or layer exists, because
