@@ -231,7 +231,8 @@ project folder, its own program under `~/.local/share/claude` and `~/.claude` re
 file, its session folder, a temporary `~/.claude.json`, and a private project copy mounted under `.dalcy/agent-edit/`.
 dalcy-ui grants Edit and Write only for the private project copy. Claude reaches `get_selection` and `propose_plan`
 over the host network through `dalcy-ui mcp`, which calls the server with the browser session's agent token. dalcy-ui
-answers `get_selection` at once and asks the user before making a proposed plan card. If Claude reports a different
+answers `get_selection` at once and asks the user before making a proposed plan card. A turn that asks for a plan
+card publishes no direct edit, also when the request fails or the user declines it. If Claude reports a different
 tool list, dalcy-ui stops it. Closing the dalcy-ui tab stops Claude within about ten seconds. A plan
 still waiting for an answer is then refused and can no longer be answered. A reload keeps it running. Sign in to Claude in a terminal
 (`claude`, then `/login`); dalcy-ui never reads the token file.
