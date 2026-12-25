@@ -39,8 +39,10 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
 	"Ordinary plan requests require user approval before a review card appears. A validated mosaic request creates a review card automatically, but only the user can choose Apply. " +
-	"Once detection starts, do not use direct Edit or Write to add or change anything; use propose_plan so the user can review it. " +
-	"To undo an existing op after detection, remove only that op from the file with Edit; dalcy-ui publishes a removal of existing ops and nothing else."
+	"In a turn that runs a detection, and while a mosaic request has no plan yet, do not use direct Edit or Write to add or change " +
+	"anything; use propose_plan so the user can review it. dalcy-ui then publishes only a removal of existing ops. " +
+	"In a later turn you may edit the file directly again, but a layer with a matte may only be removed. dalcy-ui itself tells the " +
+	"user which frames an edit leaves without their mosaic."
 
 // projectMoved goes before a message when the project is no longer as the agent's last turn left it.
 const projectMoved = "The project file changed after your last answer, for example because the user undid or redid a " +
@@ -107,6 +109,7 @@ type run struct {
 	planCreated     bool
 	noPlanNoticed   bool
 	cutNoted        bool // the user was told that a cut blocks the mosaic
+	detected        bool // a detection ran in this turn
 	codex           *codexRun
 }
 
@@ -136,7 +139,8 @@ type conv struct {
 	stopping         <-chan struct{} // the previous agent has not exited
 	history          map[string]conversation
 	claudeID         string
-	detectionReview  bool
+	detectionReview  bool // a detection ran in this conversation
+	detecting        int  // the detections that run now
 	mosaicTarget     string
 	mosaicDetections []mosaicDetection
 	ended            bool
@@ -221,7 +225,7 @@ func (c *conv) send(w http.ResponseWriter, token, seq int64, text, revision, age
 	}
 	r := c.run
 	r.revision, r.edited, r.corrections = "", false, 0
-	r.planCreated, r.noPlanNoticed, r.cutNoted = false, false, false
+	r.planCreated, r.noPlanNoticed, r.cutNoted, r.detected = false, false, false, false
 	if target := mosaicTargetForText(text); target != "" {
 		c.mosaicTarget = target
 	}
@@ -327,7 +331,7 @@ func (c *conv) prompt(edit bool) string {
 		"When a local detector is configured and the user asks whether people or other selected objects appear in a clip, use detect_objects with source-relative times. " +
 		"Use the configured classes unless the user asks for other model class names and IDs. Treat empty ranges as candidates only and propose any deletion as a plan card for user review. " +
 		"When the user requests detection or a mosaic, use the matching configured model class. A person model is required for whole-person coverage; a face model only detects faces. Split longer clips into source-time segments that fit the detector's sample cap and explain uncovered intervals. " +
-		"Once detection starts, direct Edit and Write may only remove existing ops from the project file. Use propose_plan for any other edit so the user can review and apply it. " +
+		"In a turn that runs a detection, direct Edit and Write may only remove existing ops from the project file. Use propose_plan for any other edit so the user can review and apply it. " +
 		"Never apply a detection-based edit without the user's review."
 	if edit {
 		text = fmt.Sprintf(instruction, c.editPath())
@@ -585,11 +589,16 @@ func (c *conv) finishEdit(r *run) bool {
 		c.editMu.Unlock()
 		return false
 	}
-	c.mu.Unlock()
 	apply := c.app.editor.ApplyAgentEdit
-	if removal {
+	keeper, _ := c.app.next.(mosaicKeeper)
+	open := r.detected || c.detecting > 0 || c.mosaicTarget != "" || len(c.mosaicDetections) > 0
+	switch {
+	case removal && !open && keeper != nil:
+		apply = keeper.ApplyAgentEditAfterDetection
+	case removal:
 		apply = c.app.remover.ApplyAgentRemoval
 	}
+	c.mu.Unlock()
 	written, diagnostic, err := apply(r.editCtx, c.s, r.revision, filepath.Join(r.editDir, sandbox.ProjectFile))
 	c.mu.Lock()
 	c.editMu.Unlock()
@@ -611,6 +620,11 @@ func (c *conv) finishEdit(r *run) bool {
 	case written != "":
 		c.seen = written
 		c.notice("dalcy-ui applied the project edit.")
+		if keeper != nil {
+			for _, note := range keeper.UncoveredNotes(c.s, written) {
+				c.notice(note)
+			}
+		}
 	}
 	return false
 }
@@ -767,7 +781,7 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 					change = "the new mosaic takes its place"
 				}
 				warnings = append(warnings, fmt.Sprintf("The mosaic %q lies only in %s, where a transition shows %s and another clip. "+
-					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, frameSpan(old.FromFrame, old.ToFrame, fps), l.window.Clip, change))
+					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, server.FrameSpan(old.FromFrame, old.ToFrame, fps), l.window.Clip, change))
 				continue
 			}
 			if p.Replace && old.ID == l.id && (old.Mosaic || l.mosaic) && (!l.mosaic || !old.SameClip) {
@@ -795,7 +809,7 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		for _, lost := range [][2]int{{old.FromFrame, min(old.ToFrame, layers[i].from)}, {max(old.FromFrame, layers[i].to), old.ToFrame}} {
 			if lost[0] < lost[1] {
 				warnings = append(warnings, fmt.Sprintf("The replaced mosaic %q also covered %s; the new one does not.", old.ID,
-					frameSpan(lost[0], lost[1], fps)))
+					server.FrameSpan(lost[0], lost[1], fps)))
 			}
 		}
 	}
@@ -1016,7 +1030,7 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			return false, nil, gap.refusal()
 		}
 		warnings = append(warnings, fmt.Sprintf("Without a mosaic: %s from %s in %s. %s", gap.clip, gap.source,
-			frameSpan(gap.from, gap.to, gap.fps), gap.omitted))
+			server.FrameSpan(gap.from, gap.to, gap.fps), gap.omitted))
 	}
 	warnings = append(warnings, emptyWarnings(detections, mosaicOps)...)
 	return true, append(warnings, sharedWarnings(detections, mosaicOps)...), ""
@@ -1070,11 +1084,7 @@ func (g mosaicGap) refusal() string {
 	}
 	return fmt.Sprintf("Mosaic coverage is incomplete: clip %q from %q is visible in %s without a mosaic. %s, or add an "+
 		"omission with this source, clip, from_frame %d, to_frame %d, an empty matte_file and the reason.", g.clip, g.source,
-		frameSpan(g.from, g.to, g.fps), advice, g.from, g.to)
-}
-
-func frameSpan(from, to, fps int) string {
-	return fmt.Sprintf("program frames %d–%d (%.2f–%.2f s)", from, to, float64(from)/float64(fps), float64(to)/float64(fps))
+		server.FrameSpan(g.from, g.to, g.fps), advice, g.from, g.to)
 }
 
 // mosaicGaps gives the visible frames of each detected clip that no layer covers. The parts that no matte can cover are
@@ -1139,7 +1149,7 @@ func emptyWarnings(detections []mosaicDetection, layers []mosaicLayer) []string 
 			}
 			spans := make([]string, len(window.Empty))
 			for i, r := range window.Empty {
-				spans[i] = frameSpan(r.FromFrame, r.ToFrame, window.FPS)
+				spans[i] = server.FrameSpan(r.FromFrame, r.ToFrame, window.FPS)
 			}
 			warnings = append(warnings, fmt.Sprintf("The detector found nothing to cover, so nothing is pixelated, in %s: %s. "+
 				"Look at these times before you apply the plan.", window.Clip, strings.Join(spans, ", ")))
@@ -1158,7 +1168,7 @@ func sharedWarnings(detections []mosaicDetection, layers []mosaicLayer) []string
 					return l.clip == r.Clip && l.from <= r.FromFrame && r.ToFrame <= l.to
 				})
 				warning := fmt.Sprintf("In %s the transition also shows %s, which has no mosaic there.",
-					frameSpan(r.FromFrame, r.ToFrame, window.FPS), r.Clip)
+					server.FrameSpan(r.FromFrame, r.ToFrame, window.FPS), r.Clip)
 				if !covered && !slices.Contains(warnings, warning) {
 					warnings = append(warnings, warning)
 				}
@@ -1277,6 +1287,22 @@ func (c *conv) beginDetectionReview() {
 	c.editMu.Lock()
 	defer c.editMu.Unlock()
 	c.requirePlanReview()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.detecting++
+	if c.run != nil {
+		c.run.detected = true
+	}
+}
+
+// endDetection marks the turn that may have received the result, which can be a later one than the detection's own.
+func (c *conv) endDetection() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.detecting--
+	if c.run != nil {
+		c.run.detected = true
+	}
 }
 
 // permit answers tool requests. Valid mosaic plans pass through for review; other plans wait for the user.

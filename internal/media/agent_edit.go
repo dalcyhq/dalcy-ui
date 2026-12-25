@@ -49,18 +49,40 @@ func (a *App) StageAgentEdit(s *server.Session, revision, path string) error {
 // when the stage passes dalcy check and the base revision still holds. It returns the revision it wrote, or none and why
 // dalcy refused the stage.
 func (a *App) ApplyAgentEdit(ctx context.Context, s *server.Session, revision, path string) (string, string, error) {
-	return a.applyAgentEdit(ctx, s, revision, path, false)
+	return a.applyAgentEdit(ctx, s, revision, path, nil)
 }
 
 // ApplyAgentRemoval is ApplyAgentEdit for a conversation that went through object detection, where only the user's
 // review may add or change an edit. It refuses, with a diagnostic, a staged file that is not the live file with some
 // ops removed.
 func (a *App) ApplyAgentRemoval(ctx context.Context, s *server.Session, revision, path string) (string, string, error) {
-	return a.applyAgentEdit(ctx, s, revision, path, true)
+	return a.applyAgentEdit(ctx, s, revision, path, removalOnlyDiagnostic)
+}
+
+// ApplyAgentEditAfterDetection is ApplyAgentEdit for a later turn of such a conversation. It refuses, with a diagnostic, a
+// staged file that adds or changes a layer with a matte.
+func (a *App) ApplyAgentEditAfterDetection(ctx context.Context, s *server.Session, revision, path string) (string, string, error) {
+	return a.applyAgentEdit(ctx, s, revision, path, matteChangeDiagnostic)
+}
+
+// uncoveredEdit is what the session's last direct edit did to the mosaics, and the revision it wrote.
+type uncoveredEdit struct {
+	revision string
+	notes    []string
+}
+
+// UncoveredNotes says which frames the direct edit that wrote revision left without the mosaic they had.
+func (a *App) UncoveredNotes(s *server.Session, revision string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if edit := a.uncovered[s]; edit.revision == revision {
+		return edit.notes
+	}
+	return nil
 }
 
 func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, path string,
-	removalOnly bool) (string, string, error) {
+	refusal func(live, staged []byte) string) (string, string, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return "", "", err
@@ -85,17 +107,16 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 		a.kickProject(s)
 		return "", "", errProjectChanged
 	}
-	if removalOnly {
-		var live []byte
-		err := a.inRoot(func(root *os.Root) (err error) { live, _, err = projectBytes(root); return })
-		if err != nil {
-			return "", "", err
-		}
-		if projectRevision(live) != revision {
-			a.kickProject(s)
-			return "", "", errProjectChanged
-		}
-		if reason := removalOnlyDiagnostic(live, data); reason != "" {
+	var live []byte
+	if err := a.inRoot(func(root *os.Root) (err error) { live, _, err = projectBytes(root); return }); err != nil {
+		return "", "", err
+	}
+	if projectRevision(live) != revision {
+		a.kickProject(s)
+		return "", "", errProjectChanged
+	}
+	if refusal != nil {
+		if reason := refusal(live, data); reason != "" {
 			return "", reason, nil
 		}
 	}
@@ -117,6 +138,13 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 	if owner == nil {
 		return "", "", errors.New("the session does not run")
 	}
+	a.mu.Lock()
+	liveCheck := a.projects[s].Check
+	if a.projects[s].revision != revision {
+		liveCheck = nil // the notes then say that the mosaics could not be checked
+	}
+	a.mu.Unlock()
+	notes := uncoveredNotes(live, liveCheck, data, res.Stdout)
 	err = a.inRoot(func(root *os.Root) error {
 		_, mode, err := projectBytes(root)
 		if err != nil {
@@ -163,6 +191,9 @@ func (a *App) applyAgentEdit(ctx context.Context, s *server.Session, revision, p
 	if err != nil {
 		return "", "", err
 	}
+	a.mu.Lock()
+	a.uncovered[s] = uncoveredEdit{candidate, notes}
+	a.mu.Unlock()
 	// The edit is written whatever the owner finds: if another program saved since, the owner shows that save.
 	owner.commitProject(candidate, checkAnswer{out: out, stdout: res.Stdout})
 	return candidate, "", nil

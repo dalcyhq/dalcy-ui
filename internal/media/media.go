@@ -90,6 +90,7 @@ type App struct {
 	plans         map[*server.Session][]*Card
 	planRev       map[*server.Session]int64
 	applyRefusals map[*server.Session]applyRefusal
+	uncovered     map[*server.Session]uncoveredEdit
 	planN         int64                      // the folder's last card number
 	jobDirs       map[*server.Session]string // each session's folder of job folders, which goes when the session ends
 	jobN          int64                      // the last job folder's number
@@ -106,7 +107,7 @@ func New(folder string, run Runner, web fs.FS) *App {
 		jobs: map[*server.Session][]*Job{}, views: map[*server.Session]map[string]*view{},
 		jobRev: map[*server.Session]int64{}, tokens: map[*server.Session]int64{}, plans: map[*server.Session][]*Card{},
 		planRev: map[*server.Session]int64{}, applyRefusals: map[*server.Session]applyRefusal{},
-		jobDirs: map[*server.Session]string{}}
+		jobDirs: map[*server.Session]string{}, uncovered: map[*server.Session]uncoveredEdit{}}
 }
 
 // StartSession starts the open-folder job for the session. A launch token makes one session, so listings are kept

@@ -1,0 +1,267 @@
+package media
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/dalcyhq/dalcy-ui/internal/server"
+)
+
+// mosaicProject is what decides where the mosaics of a project lie.
+type mosaicProject struct {
+	videoTimeline
+	mattes []layerStep // the mosaics with a matte
+	cuts   [][2]int
+	keys   []string // of the clips
+}
+
+func readMosaicProject(data, check []byte) (mosaicProject, error) {
+	t, err := readTimeline(data, check)
+	if err == nil && len(t.Steps) != len(t.ops) {
+		err = errors.New("dalcy check gives no frame-accurate steps")
+	}
+	p := mosaicProject{videoTimeline: t, keys: clipKeys(t)}
+	p.mattes, p.cuts = t.layers()
+	p.mattes = slices.DeleteFunc(p.mattes, func(l layerStep) bool { return l.matte == "" })
+	return p, err
+}
+
+// clipKeys names each clip so that it can be found again after an edit. Equal clips without an ID are numbered, and when
+// an edit changes how many there are, none of them is found.
+func clipKeys(t videoTimeline) []string {
+	keys, count, nth := make([]string, len(t.Clips)), map[string]int{}, map[string]int{}
+	for i, clip := range t.Clips {
+		if keys[i] = "id " + clip.ID; clip.ID == "" {
+			keys[i] = fmt.Sprintf("%s %d %d", t.files[clip.Media], clip.In, clip.Out)
+		}
+		count[keys[i]]++
+	}
+	for i, key := range keys {
+		nth[key]++
+		keys[i] = fmt.Sprintf("%s, %d of %d", key, nth[key], count[key])
+	}
+	return keys
+}
+
+// matteStart says which source file a matte was made from, and the source frame of its first picture.
+type matteStart struct {
+	file  string
+	frame int
+}
+
+// starts reads from the layers where each matte starts in its source. The layer starts on the clip it was made for. A
+// matte is left out when its layers do not tell that clip.
+func (p mosaicProject) starts() map[string]matteStart {
+	starts := map[string]matteStart{}
+	for _, layer := range p.mattes {
+		var on *mosaicTimelineClip
+		for i, clip := range p.Clips {
+			if clip.Media == "" || layer.From < clip.Start || layer.From >= clip.End || on != nil && clip.Start <= on.Start {
+				continue
+			}
+			if own, _ := layerOnClip(layer.From, layer.To, clip, p.Clips); own {
+				on = &p.Clips[i]
+			}
+		}
+		if on != nil && !layer.late {
+			starts[layer.matte] = matteStart{file: p.files[on.Media], frame: on.In + layer.From - on.Start}
+		}
+	}
+	return starts
+}
+
+// covered gives the source frames of the clip on which the matte lies in its place.
+func (p mosaicProject) covered(matte string, start matteStart, clip mosaicTimelineClip) [][2]int {
+	if p.movedReason(clip) != "" {
+		return nil
+	}
+	var on, moved [][2]int
+	shift := clip.In - clip.Start
+	for _, l := range p.mattes {
+		from, to := max(l.From, clip.Start), min(l.To, clip.End)
+		if l.matte == matte && !l.late && start.frame-l.From == shift && from < to {
+			on = append(on, [2]int{from + shift, to + shift})
+		}
+	}
+	for _, r := range p.overlaps(clip) {
+		if r.Reason != "" {
+			moved = append(moved, [2]int{r.FromFrame + shift, r.ToFrame + shift})
+		}
+	}
+	return without(on, moved)
+}
+
+// without takes the frames of gone out of spans.
+func without(spans, gone [][2]int) [][2]int {
+	for _, g := range gone {
+		var rest [][2]int
+		for _, s := range spans {
+			for _, part := range [][2]int{{s[0], min(s[1], g[0])}, {max(s[0], g[1]), s[1]}} {
+				if part[0] < part[1] {
+					rest = append(rest, part)
+				}
+			}
+		}
+		spans = rest
+	}
+	return spans
+}
+
+// uncoveredBy says which frames an edit from before to after leaves without the mosaic that their clip had.
+func uncoveredBy(before, after mosaicProject) []string {
+	var notes []string
+	starts, seen := before.starts(), map[string]bool{}
+	for _, layer := range before.mattes {
+		if seen[layer.matte] {
+			continue
+		}
+		seen[layer.matte] = true
+		start, known := starts[layer.matte]
+		kept := slices.ContainsFunc(after.mattes, func(l layerStep) bool { return l.matte == layer.matte })
+		late := slices.ContainsFunc(after.mattes, func(l layerStep) bool { return l.matte == layer.matte && l.late })
+		const unchecked = "dalcy-ui could not check whether the mosaic %q still covers its subject, because it %s. Look at it before you render."
+		switch {
+		case !known && !kept:
+			notes = append(notes, fmt.Sprintf("This edit removed the mosaic %q.", layer.ID))
+		case !known && !layer.late:
+			notes = append(notes, fmt.Sprintf(unchecked, layer.ID, "lies only in a transition, where two clips are visible"))
+		case !known || late:
+			notes = append(notes, fmt.Sprintf(unchecked, layer.ID, "follows a cut"))
+		default:
+			for _, where := range lostFrames(before, after, layer.matte, start) {
+				if kept {
+					notes = append(notes, fmt.Sprintf("After this edit the mosaic %q does not cover %s. Undo the edit, or ask for a new "+
+						"detection.", layer.ID, where))
+				} else {
+					notes = append(notes, fmt.Sprintf("This edit removed the mosaic %q, which covered %s.", layer.ID, where))
+				}
+			}
+		}
+	}
+	return notes
+}
+
+// lostFrames names, for each clip of the matte's source, the finished frames that the edit leaves without the matte. The
+// frames that the same clip showed without it before are left out. For a clip that the edit made or changed beyond
+// recognition, those are the source frames that no clip had covered.
+func lostFrames(before, after mosaicProject, matte string, start matteStart) []string {
+	covered, bare := map[string][][2]int{}, map[string][][2]int{} // by clip key, and "" for all clips
+	for i, clip := range before.Clips {
+		if clip.Media == "" || before.files[clip.Media] != start.file {
+			continue
+		}
+		on := before.covered(matte, start, clip)
+		off := without([][2]int{{clip.In, clip.In + clip.End - clip.Start}}, on)
+		for _, key := range []string{before.keys[i], ""} {
+			covered[key], bare[key] = append(covered[key], on...), append(bare[key], off...)
+		}
+	}
+	var lost []string
+	for i, clip := range after.Clips {
+		whole := [][2]int{{clip.In, clip.In + clip.End - clip.Start}}
+		if clip.Media == "" || after.files[clip.Media] != start.file || slices.Equal(without(whole, covered[""]), whole) {
+			continue
+		}
+		was, found := bare[after.keys[i]]
+		if !found {
+			was = without(bare[""], covered[""])
+		}
+		var spans []string
+		for _, s := range without(without(whole, after.covered(matte, start, clip)), was) {
+			from, to := server.AfterCuts(s[0]-clip.In+clip.Start, after.cuts), server.AfterCuts(s[1]-clip.In+clip.Start, after.cuts)
+			if from < to {
+				spans = append(spans, server.FrameSpan(from, to, after.FPS))
+			}
+		}
+		if len(spans) > 0 {
+			lost = append(lost, clip.Path+" in "+strings.Join(spans, ", "))
+		}
+	}
+	return lost
+}
+
+// uncoveredNotes compares the mosaics of the live project with those of an edit of it.
+func uncoveredNotes(live, liveCheck, edit, editCheck []byte) []string {
+	if project, err := decodeProject(live); err == nil && !hasKey(project, "matte") {
+		return nil
+	}
+	before, err := readMosaicProject(live, liveCheck)
+	if err == nil && len(before.mattes) == 0 {
+		return nil
+	}
+	after, errAfter := readMosaicProject(edit, editCheck)
+	if err != nil || errAfter != nil {
+		return []string{"dalcy-ui could not check whether the mosaics still cover their clips. Look at them before you render."}
+	}
+	if before.FPS != after.FPS {
+		return []string{fmt.Sprintf("This edit changes the frame rate from %d to %d, so dalcy-ui could not check whether the mosaics "+
+			"still cover their clips. Look at them before you render.", before.FPS, after.FPS)}
+	}
+	return uncoveredBy(before, after)
+}
+
+// matteChangeDiagnostic returns why cand adds or changes a layer with a matte, changes a cut before one, or changes the
+// frame rate under one. A layer with a matte may be removed.
+func matteChangeDiagnostic(base, cand []byte) string {
+	const prefix = "without review, an edit after an object detection may remove a layer with a matte but not add or change one; "
+	if reason := plainYAML(cand); reason != "" {
+		return prefix + reason
+	}
+	b, baseErr := decodeProject(base)
+	c, candErr := decodeProject(cand)
+	if baseErr != nil || candErr != nil {
+		return prefix + "a project file could not be read"
+	}
+	baseOps, baseErr := opsOf(b)
+	candOps, candErr := opsOf(c)
+	if baseErr != nil || candErr != nil {
+		return prefix + "ops must be a list"
+	}
+	// Each layer is compared together with the cuts before it, which decide the frames it lies on.
+	layers := func(ops []any) []string {
+		var out []string
+		cuts := ""
+		for _, op := range ops {
+			text := canon(op)
+			if opName(op) == "range.cut" {
+				cuts += text
+			} else if opName(op) == "layer.add" && hasKey(op, "matte") {
+				out = append(out, cuts+"\n"+text)
+			}
+		}
+		return out
+	}
+	fps := func(project map[string]any) string {
+		output, _ := project["output"].(map[string]any)
+		return canon(output["fps"])
+	}
+	old, kept := layers(baseOps), layers(candOps)
+	if len(kept) > 0 && fps(b) != fps(c) {
+		return "the frame rate cannot change while a layer has a matte, because the matte would no longer follow the picture; " +
+			"keep the frame rate, or remove the layer first and detect again"
+	}
+	for _, layer := range kept {
+		i := slices.Index(old, layer)
+		if i < 0 {
+			return prefix + "use propose_plan for that change"
+		}
+		old = old[i+1:]
+	}
+	return ""
+}
+
+func hasKey(value any, key string) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for k, nested := range value {
+			if k == key || hasKey(nested, key) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(value, func(item any) bool { return hasKey(item, key) })
+	}
+	return false
+}

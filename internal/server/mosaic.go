@@ -1,5 +1,7 @@
 package server
 
+import "fmt"
+
 // MosaicWindow identifies a clip occurrence in program-frame coordinates that a detector matte can cover.
 type MosaicWindow struct {
 	Clip      string `json:"clip"`
@@ -25,6 +27,22 @@ type MosaicWindow struct {
 
 // CutBeforeMosaic is the Reason of a window in a project that has a cut.
 const CutBeforeMosaic = "earlier cuts move clip frames, so no mosaic can be placed or changed after a cut; the cut must be undone first"
+
+// AfterCuts gives the frame of the finished program for a frame that counts the program before the cuts. A frame that a
+// cut removes becomes the next one that is left.
+func AfterCuts(frame int, cuts [][2]int) int {
+	for _, cut := range cuts {
+		if frame > cut[0] {
+			frame = max(cut[0], frame-(cut[1]-cut[0]))
+		}
+	}
+	return frame
+}
+
+// FrameSpan names a range of program frames for the user.
+func FrameSpan(from, to, fps int) string {
+	return fmt.Sprintf("program frames %d–%d (%.2f–%.2f s)", from, to, float64(from)/float64(fps), float64(to)/float64(fps))
+}
 
 // AppliedLayer is a layer of the project. SameClip reports a mosaic over the clip and frames of the window that lists
 // it. UnclearClip reports one that lies only in frames that this clip and another both show, so it can belong to either.

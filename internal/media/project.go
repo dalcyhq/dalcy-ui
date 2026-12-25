@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -178,29 +179,23 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 	if p.State != "ready" || p.revision != revision {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project revision changed before the detector range could be aligned"}}
 	}
-	var checked struct {
-		FPS    int                  `json:"fps"`
-		Width  int                  `json:"width"`
-		Height int                  `json:"height"`
-		Clips  []mosaicTimelineClip `json:"clips"`
-		Steps  []checkedStep        `json:"steps"`
-	}
-	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 || checked.Width <= 0 || checked.Height <= 0 {
-		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current project does not expose frame-accurate clip timing"}}
-	}
 	// The transitions and effects come from one read of the file, at the revision that gave the clip times.
 	var live []byte
 	err := a.inRoot(func(root *os.Root) (err error) { live, _, err = projectBytes(root); return err })
 	if err == nil && projectRevision(live) != revision {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project changed before the detector range could be aligned; detect again"}}
 	}
-	var tracks []timelineTrack
-	if err == nil {
-		tracks, err = timelineTracks(live)
-	}
 	if err != nil {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current video tracks could not be checked"}}
 	}
+	timeline, err := readTimeline(live, p.Check)
+	if err != nil {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: err.Error()}}
+	}
+	if timeline.Width <= 0 || timeline.Height <= 0 {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: errNoClipTiming.Error()}}
+	}
+	timeline.ops = p.Ops
 	file = filepath.ToSlash(filepath.Clean(file))
 	if slices.ContainsFunc(p.Ops, func(op map[string]any) bool { return op["op"] == "range.cut" }) {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: server.CutBeforeMosaic}}
@@ -209,19 +204,12 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "a layer changes only a part of the picture; this matte cannot be aligned safely"}}
 	}
 	var windows []server.MosaicWindow
-	var videoClips []mosaicTimelineClip
-	for _, clip := range checked.Clips {
-		if clip.Track >= 0 && clip.Track < len(tracks) && tracks[clip.Track].Kind == "video" {
-			videoClips = append(videoClips, clip)
-		}
-	}
-	for _, clip := range checked.Clips {
-		if clip.Track < 0 || clip.Track >= len(tracks) || tracks[clip.Track].Kind != "video" ||
-			clip.Media == "" || clip.Kind != "media" ||
-			filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
+	layers, _ := timeline.layers()
+	for _, clip := range timeline.Clips {
+		if clip.Media == "" || clip.Kind != "media" || filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
 			continue
 		}
-		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS, Width: checked.Width,
+		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: timeline.FPS, Width: timeline.Width,
 			ClipFrom: clip.Start, ClipTo: clip.End}
 		sourceFile := p.Media[clip.Media].File
 		sourceAspect, probeErr := a.videoDisplayAspect(s.Context(), sourceFile)
@@ -230,32 +218,19 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			windows = append(windows, window)
 			continue
 		}
-		timelineAspect := float64(checked.Width) / float64(checked.Height)
+		timelineAspect := float64(timeline.Width) / float64(timeline.Height)
 		if math.Abs(sourceAspect/timelineAspect-1) > 1e-9 {
 			window.Reason = "the source and timeline have different aspect ratios, so the matte would not follow Dalcy's fitted picture"
 			windows = append(windows, window)
 			continue
 		}
-		if slices.ContainsFunc(p.Ops, func(op map[string]any) bool {
-			return op["op"] == "clip.level" && (clip.ID == "" || op["id"] == clip.ID)
-		}) {
-			window.Reason = "the clip is levelled, so source-space detector boxes cannot be aligned safely"
+		if window.Reason = timeline.movedReason(clip); window.Reason != "" {
 			windows = append(windows, window)
 			continue
 		}
-		if reason := clipSpatialReason(live, clip.Path); reason != "" {
-			window.Reason = reason
-			windows = append(windows, window)
-			continue
-		}
-		if clip.Speed != "" && clip.Speed != "1/1" {
-			window.Reason = "the clip is retimed, so the detector matte cannot be aligned safely"
-			windows = append(windows, window)
-			continue
-		}
-		clipFrom, clipTo := float64(clip.In)/float64(checked.FPS), float64(clip.Out)/float64(checked.FPS)
-		requestedFromFrame := math.Round(from * float64(checked.FPS))
-		if math.Abs(from*float64(checked.FPS)-requestedFromFrame) > 1e-6 || float64(clip.In) > requestedFromFrame {
+		clipFrom, clipTo := float64(clip.In)/float64(timeline.FPS), float64(clip.Out)/float64(timeline.FPS)
+		requestedFromFrame := math.Round(from * float64(timeline.FPS))
+		if math.Abs(from*float64(timeline.FPS)-requestedFromFrame) > 1e-6 || float64(clip.In) > requestedFromFrame {
 			window.Reason = "the clip starts after the matte's first frame, so the mask would be shifted in time"
 			windows = append(windows, window)
 			continue
@@ -266,17 +241,17 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			windows = append(windows, window)
 			continue
 		}
-		window.FromFrame = clip.Start + int(math.Round((mappedFrom-clipFrom)*float64(checked.FPS)))
-		window.ToFrame = clip.Start + int(math.Ceil((mappedTo-clipFrom)*float64(checked.FPS)-1e-9))
+		window.FromFrame = clip.Start + int(math.Round((mappedFrom-clipFrom)*float64(timeline.FPS)))
+		window.ToFrame = clip.Start + int(math.Ceil((mappedTo-clipFrom)*float64(timeline.FPS)-1e-9))
 		if window.FromFrame < clip.Start || window.ToFrame > clip.End || window.ToFrame <= window.FromFrame {
 			window.FromFrame, window.ToFrame = 0, 0
 			window.Reason = "the detected range falls outside the active clip frames"
 		}
 		if window.Reason == "" {
-			shareFrames(&window, tracks, videoClips, clip)
+			shareFrames(&window, timeline.overlaps(clip), clip)
 		}
 		if window.Reason == "" {
-			window.Layers = appliedLayers(window, p.Ops, checked.Steps, videoClips, clip)
+			window.Layers = appliedLayers(window, layers, timeline.Clips, clip)
 		}
 		windows = append(windows, window)
 	}
@@ -292,6 +267,90 @@ type checkedStep struct {
 	ID   string `json:"id"`
 	From int    `json:"from_frame"`
 	To   int    `json:"to_frame"`
+}
+
+// videoTimeline is a project as its file and dalcy check describe it: the clips of the video tracks, counted before any op,
+// and the ops.
+type videoTimeline struct {
+	FPS    int                  `json:"fps"`
+	Width  int                  `json:"width"`
+	Height int                  `json:"height"`
+	Clips  []mosaicTimelineClip `json:"clips"`
+	Steps  []checkedStep        `json:"steps"`
+	tracks []timelineTrack
+	files  map[string]string // the source file of each media key
+	ops    []map[string]any
+}
+
+var errNoClipTiming = errors.New("the current project does not expose frame-accurate clip timing")
+
+func readTimeline(project, check []byte) (videoTimeline, error) {
+	var t videoTimeline
+	var doc struct {
+		Media  map[string]string `yaml:"media"`
+		Tracks []timelineTrack   `yaml:"tracks"`
+		Ops    []map[string]any  `yaml:"ops"`
+	}
+	if json.Unmarshal(check, &t) != nil || t.FPS <= 0 {
+		return t, errNoClipTiming
+	}
+	if yaml.Unmarshal(project, &doc) != nil {
+		return t, errors.New("the current video tracks could not be checked")
+	}
+	t.tracks, t.files, t.ops = doc.Tracks, doc.Media, doc.Ops
+	for key, file := range t.files {
+		t.files[key] = filepath.ToSlash(filepath.Clean(file))
+	}
+	t.Clips = slices.DeleteFunc(t.Clips, func(clip mosaicTimelineClip) bool {
+		return clip.Track < 0 || clip.Track >= len(t.tracks) || t.tracks[clip.Track].Kind != "video"
+	})
+	return t, nil
+}
+
+// layerStep is a layer of the project. matte is the matte file of its mosaic. A late layer follows a cut, so its frames
+// do not count like those of the clips.
+type layerStep struct {
+	checkedStep
+	mosaic, late bool
+	matte        string
+}
+
+// layers gives the project's layers, and the frames that each range.cut removes, counted before that cut.
+func (t videoTimeline) layers() (layers []layerStep, cuts [][2]int) {
+	for i, step := range t.Steps {
+		switch step.Op {
+		case "range.cut":
+			cuts = append(cuts, [2]int{step.From, step.To})
+		case "layer.add":
+			layer := layerStep{checkedStep: step, late: len(cuts) > 0}
+			if i < len(t.ops) {
+				layer.mosaic, layer.matte = mosaicOf(t.ops[i])
+			}
+			layers = append(layers, layer)
+		}
+	}
+	return layers, cuts
+}
+
+// mosaicOf reports whether a layer has a mosaic, and gives the matte file of that mosaic.
+func mosaicOf(op map[string]any) (mosaic bool, matte string) {
+	effects, _ := op["effects"].([]any)
+	for _, effect := range effects {
+		fields, _ := effect.(map[string]any)
+		value, ok := fields["mosaic"]
+		if !ok {
+			continue
+		}
+		mosaic = true
+		for _, key := range []string{"mask", "matte", "file"} {
+			fields, _ = value.(map[string]any)
+			value = fields[key]
+		}
+		if file, _ := value.(string); file != "" {
+			return true, filepath.ToSlash(filepath.Clean(file))
+		}
+	}
+	return mosaic, ""
 }
 
 // layerOnClip reports whether a layer over the given frames was made for the clip, as far as the frames tell. The mosaic
@@ -320,19 +379,11 @@ func layerOnClip(layerFrom, layerTo int, clip mosaicTimelineClip, clips []mosaic
 }
 
 // appliedLayers gives the project's layers, and marks the mosaics that lie over the window and belong to its clip.
-func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []checkedStep, clips []mosaicTimelineClip,
+func appliedLayers(window server.MosaicWindow, steps []layerStep, clips []mosaicTimelineClip,
 	clip mosaicTimelineClip) []server.AppliedLayer {
 	var layers []server.AppliedLayer
 	for _, step := range steps {
-		if step.Op != "layer.add" {
-			continue
-		}
-		layer := server.AppliedLayer{ID: step.ID, FromFrame: step.From, ToFrame: step.To}
-		for _, op := range ops {
-			if op["op"] == "layer.add" && op["id"] == step.ID {
-				layer.Mosaic = hasMosaic(op["effects"])
-			}
-		}
+		layer := server.AppliedLayer{ID: step.ID, FromFrame: step.From, ToFrame: step.To, Mosaic: step.mosaic}
 		if layer.Mosaic && step.From < window.ToFrame && window.FromFrame < step.To {
 			layer.SameClip, layer.UnclearClip = layerOnClip(step.From, step.To, clip, clips)
 		}
@@ -341,33 +392,15 @@ func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []che
 	return layers
 }
 
-func hasMosaic(effects any) bool {
-	list, _ := effects.([]any)
-	return slices.ContainsFunc(list, func(effect any) bool {
-		fields, _ := effect.(map[string]any)
-		_, ok := fields["mosaic"]
-		return ok
-	})
-}
-
-// timelineTrack is a track of the project file, with the transition of each clip.
+// timelineTrack is a track of the project file, with the transition and the effects of each clip.
 type timelineTrack struct {
 	Kind  string `yaml:"kind"`
 	Clips []struct {
 		Transition struct {
 			Kind string `yaml:"kind"`
 		} `yaml:"transition"`
+		Effects []map[string]any `yaml:"effects"`
 	} `yaml:"clips"`
-}
-
-func timelineTracks(project []byte) ([]timelineTrack, error) {
-	var doc struct {
-		Tracks []timelineTrack `yaml:"tracks"`
-	}
-	if err := yaml.Unmarshal(project, &doc); err != nil {
-		return nil, err
-	}
-	return doc.Tracks, nil
 }
 
 func (a *App) videoDisplayAspect(ctx context.Context, file string) (float64, string) {
@@ -430,25 +463,7 @@ func hasSpatialLayer(ops []map[string]any) bool {
 			if _, ok := op["rect"]; ok {
 				return true
 			}
-			if hasSpatialKey(op["effects"]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func hasSpatialKey(value any) bool {
-	switch value := value.(type) {
-	case map[string]any:
-		for key, nested := range value {
-			if key == "transform" || key == "crop" || hasSpatialKey(nested) {
-				return true
-			}
-		}
-	case []any:
-		for _, item := range value {
-			if hasSpatialKey(item) {
+			if hasKey(op["effects"], "transform") || hasKey(op["effects"], "crop") {
 				return true
 			}
 		}
@@ -466,31 +481,18 @@ var stillTransitions = strings.Fields(`dissolve scatter fadeblack fadewhite fade
 // shareFrames settles the frames of the window in which another video clip is visible too. In a transition that leaves
 // the pictures in place both clips can have their matte. The window ends before any other overlap: the matte's first
 // frame is the window's, so the frames after the overlap need a detection of their own.
-func shareFrames(window *server.MosaicWindow, tracks []timelineTrack, clips []mosaicTimelineClip, clip mosaicTimelineClip) {
+func shareFrames(window *server.MosaicWindow, overlaps []server.MosaicRange, clip mosaicTimelineClip) {
 	from, to := window.FromFrame, window.ToFrame
-	for _, other := range clips {
-		start, end := max(clip.Start, other.Start), min(clip.End, other.End)
-		if other.Path == clip.Path || start >= end {
-			continue
-		}
-		kind, joined := transitionBetween(tracks, clip.Path, other.Path)
-		still := slices.Contains(stillTransitions, kind)
-		if other.Kind != "media" && (!joined || still) {
-			continue // a title, color or image over the clip, or blended with it, does not move the clip
-		}
-		if still {
-			if s, e := max(start, from), min(end, to); s < e {
-				window.Shared = append(window.Shared, server.MosaicRange{Clip: other.Path, FromFrame: s, ToFrame: e})
+	for _, r := range overlaps {
+		if r.Reason == "" {
+			if r.FromFrame, r.ToFrame = max(r.FromFrame, from), min(r.ToFrame, to); r.FromFrame < r.ToFrame {
+				window.Shared = append(window.Shared, r)
 			}
 			continue
 		}
-		reason := "another video clip overlaps this time range, so source coordinates are ambiguous"
-		if joined && kind != "" {
-			reason = "the " + kind + " transition moves or changes the picture, so the matte would not follow it"
-		}
-		window.Bare = append(window.Bare, server.MosaicRange{Clip: other.Path, FromFrame: start, ToFrame: end, Reason: reason})
-		if end > from {
-			window.ToFrame = min(window.ToFrame, max(start, from))
+		window.Bare = append(window.Bare, r)
+		if r.ToFrame > from {
+			window.ToFrame = min(window.ToFrame, max(r.FromFrame, from))
 		}
 	}
 	if window.ToFrame > from {
@@ -512,6 +514,29 @@ func shareFrames(window *server.MosaicWindow, tracks []timelineTrack, clips []mo
 			float64(clip.In+next-clip.Start)/float64(window.FPS))
 	}
 	window.FromFrame, window.ToFrame, window.Shared = 0, 0, nil
+}
+
+// overlaps gives the frames of the clip in which another video clip is visible too. Those with a Reason cannot have a matte
+// that lies on the clip. A title, color or image over the clip, or blended with it, does not move the clip.
+func (t videoTimeline) overlaps(clip mosaicTimelineClip) []server.MosaicRange {
+	var ranges []server.MosaicRange
+	for _, other := range t.Clips {
+		r := server.MosaicRange{Clip: other.Path, FromFrame: max(clip.Start, other.Start), ToFrame: min(clip.End, other.End)}
+		kind, joined := transitionBetween(t.tracks, clip.Path, other.Path)
+		if other.Path == clip.Path || r.FromFrame >= r.ToFrame || !joined && other.Kind != "media" {
+			continue
+		}
+		if !slices.Contains(stillTransitions, kind) {
+			r.Reason = "another video clip overlaps this time range, so source coordinates are ambiguous"
+			if joined && kind != "" {
+				r.Reason = "the " + kind + " transition moves or changes the picture, so the matte would not follow it"
+			}
+		} else if other.Kind != "media" {
+			continue
+		}
+		ranges = append(ranges, r)
+	}
+	return ranges
 }
 
 // transitionBetween gives the kind of the transition between two neighbouring clips of one track, and whether the clips
@@ -541,27 +566,24 @@ func clipPlace(path string) (track, index int, ok bool) {
 var stillEffects = strings.Fields(`opacity color curves lut balance vignette blur sharpen mosaic chroma_key luma_key
 	shape_mask video_denoise fade_in fade_out audio_eq hum denoise compress pan pitch`)
 
-func clipSpatialReason(data []byte, path string) string {
-	var doc struct {
-		Tracks []struct {
-			Clips []struct {
-				Effects []map[string]any `yaml:"effects"`
-			} `yaml:"clips"`
-		} `yaml:"tracks"`
+// movedReason says why a matte of the source cannot lie on the clip's picture, or "".
+func (t videoTimeline) movedReason(clip mosaicTimelineClip) string {
+	if slices.ContainsFunc(t.ops, func(op map[string]any) bool { return op["op"] == "clip.level" && op["id"] == clip.ID }) {
+		return "the clip is levelled, so source-space detector boxes cannot be aligned safely"
 	}
-	if yaml.Unmarshal(data, &doc) != nil {
+	track, index, ok := clipPlace(clip.Path)
+	if !ok || track >= len(t.tracks) || index >= len(t.tracks[track].Clips) {
 		return "the clip's spatial effects could not be checked"
 	}
-	track, index, ok := clipPlace(path)
-	if !ok || track >= len(doc.Tracks) || index >= len(doc.Tracks[track].Clips) {
-		return "the clip's spatial effects could not be checked"
-	}
-	for _, effect := range doc.Tracks[track].Clips[index].Effects {
+	for _, effect := range t.tracks[track].Clips[index].Effects {
 		for name := range effect {
 			if !slices.Contains(stillEffects, name) {
 				return "the clip can be cropped or transformed by its " + name + " effect, so source-space detector boxes cannot be aligned safely"
 			}
 		}
+	}
+	if clip.Speed != "" && clip.Speed != "1/1" {
+		return "the clip is retimed, so the detector matte cannot be aligned safely"
 	}
 	return ""
 }

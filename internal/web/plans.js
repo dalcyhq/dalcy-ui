@@ -12,7 +12,7 @@ const pl = { cards: [], rev: -1, buttons: [], last: 0, nodes: new Map(), applyin
 
 const planStates = {
   making: "dalcy is making the plan…", previewing: "dalcy is making the preview…",
-  ready: "Apply changes the project. It cannot be undone yet.",
+  ready: "Apply changes the project. Undo last change can take it back until the project changes again.",
   discarded: "This preview was thrown away; preview again.", changed: "Files changed since this preview; preview again.",
   applying: "Applying…", applied: "Applied.", stale: "The project changed; rebuild this plan.", failed: "dalcy failed.",
   unconfirmed: "Apply outcome is unknown. Check its status.",
