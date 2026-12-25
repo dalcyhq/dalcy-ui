@@ -21,6 +21,15 @@ const planButtons = [
   ["plan-rebuild", "Rebuild", "asks the chat agent for the plan again after the project changed"]
 ];
 
+// reviewButtons is the button below the chat that opens the plans, by the state of the newest plan.
+const reviewButtons = [
+  ["ready", "Review plans", "opens the plans with their changes and pictures"],
+  ["applying", "View apply progress", "opens the plans while a plan is being applied"],
+  ["applied", "View applied plan", "opens the plans after the newest one was applied"],
+  ["unconfirmed", "Review apply status", "opens the plans when it is not known whether Apply changed the project"]
+];
+const reviewNames = Object.fromEntries(reviewButtons);
+
 const planStates = {
   making: "dalcy is making the plan…", previewing: "dalcy is making the preview…",
   ready: "Apply changes the project. Undo last change can take it back until the project changes again.",
@@ -89,9 +98,7 @@ function showProposal() {
   $("chat-proposal").hidden = !latest;
   $("chat-proposal-title").textContent = latest?.name || "";
   const state = latest && planState(latest);
-  $("chat-proposal").querySelector("button").textContent = {
-    applying: "View apply progress", applied: "View applied plan", unconfirmed: "Review apply status",
-  }[state] || "Review plans";
+  $("chat-proposal").querySelector("button").textContent = reviewNames[state] || reviewNames.ready;
 }
 
 function makeCard(key) {

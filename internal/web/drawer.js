@@ -11,6 +11,13 @@ const requestButtons = [
 ];
 const requestNames = Object.fromEntries(requestButtons);
 
+// restartButtons is the restart button by the agent in use. The chat agent gets only the row of its own.
+const restartButtons = [
+  ["Claude", "Restart Claude", "stops the chat agent, which the next message starts again"],
+  ["Codex", "Restart Codex", "stops the chat agent, which the next message starts again"]
+];
+const restartNames = Object.fromEntries(restartButtons);
+
 const dw = { st: null, missing: false, point: null, cards: [], confirm: false, clearing: null, switching: null,
   json: new Set() }; // json: the requests whose JSON is open
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
@@ -270,7 +277,7 @@ function showChat(st) {
   $("agent-claude").setAttribute("aria-pressed", String(agent === "Claude"));
   $("agent-codex").setAttribute("aria-pressed", String(agent === "Codex"));
   $("drawer").setAttribute("aria-label", agent);
-  $("restart").textContent = "Restart " + agent;
+  $("restart").textContent = restartNames[agent];
   $("drawer-text").setAttribute("aria-label", "Message " + agent);
   $("drawer-text").placeholder = "Tell " + agent + " what to change";
   const stoppedNotice = st.status === "stopped" && st.messages.at(-1)?.role === "notice" ? st.messages.at(-1) : null;

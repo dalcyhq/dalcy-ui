@@ -22,12 +22,13 @@ var (
 	pageButton = regexp.MustCompile(`(?s)<(?:button|a)\b([^>]*)>(.*?)</(?:button|a)>`)
 	buttonHelp = regexp.MustCompile(`data-help="([^"]*)"`)
 	markup     = regexp.MustCompile(`<[^>]*>`)
-	madeButton = regexp.MustCompile(`(?s)const \w+Buttons = (\[\n.*?\n\]);`)
+	madeButton = regexp.MustCompile(`(?s)const (\w+Buttons) = (\[\n.*?\n\]);`)
 )
 
 // Buttons lists the page's buttons, one line each with the name the page shows and what the button does. The names come
-// from the page itself: the data-help buttons of index.html and the Buttons lists of the scripts.
-func Buttons() string {
+// from the page itself: the data-help buttons of index.html and the Buttons lists of the scripts, which also have the
+// buttons whose name changes. agent is the chat agent in use, Claude or Codex, whose restart button the page shows.
+func Buttons(agent string) string {
 	var list strings.Builder
 	add := func(name, help string) { list.WriteString("- " + name + ": " + help + ".\n") }
 	page, _ := Files.ReadFile("index.html") // embedded, so it is there
@@ -37,15 +38,17 @@ func Buttons() string {
 			add(html.UnescapeString(name), html.UnescapeString(string(help[1])))
 		}
 	}
-	for _, file := range []string{"plans.js", "drawer.js", "edits.js"} {
+	for _, file := range []string{"app.js", "timeline.js", "drawer.js", "plans.js", "edits.js"} {
 		script, _ := Files.ReadFile(file)
 		for _, m := range madeButton.FindAllSubmatch(script, -1) {
 			var rows [][3]string
-			if json.Unmarshal(m[1], &rows) != nil {
+			if json.Unmarshal(m[2], &rows) != nil {
 				continue // a test checks that each list is JSON
 			}
 			for _, row := range rows {
-				add(row[1], row[2])
+				if string(m[1]) != "restartButtons" || row[0] == agent {
+					add(row[1], row[2])
+				}
 			}
 		}
 	}

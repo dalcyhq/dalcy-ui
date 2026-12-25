@@ -67,9 +67,9 @@
     <div class="workspace-heading">
       <p id="viewer-label" class="facts-line" role="status">Loading the project…</p>
       <button id="play-pause" type="button"
-        data-help="plays the preview; it reads Pause while the preview plays">Play</button>
+        data-names="playButtons">Play</button>
       <button id="ask-at-time" type="button"
-        data-help="attaches the time shown in the preview to the next chat message">Ask about <span id="point-time">this time</span></button>
+        data-help="attaches the time shown in the preview to the next chat message; the name has that time instead of the words this time">Ask about <span id="point-time">this time</span></button>
     </div>
     <p class="why note-line" role="status"></p>
     <p id="final" class="facts-line"><button id="final-render" type="button"
@@ -123,16 +123,16 @@
   <p id="drawer-agent-note" class="note-line" role="status"></p>
   <p id="drawer-status" class="facts-line">Connecting…</p>
   <p class="facts-line"><button id="new-conversation" type="button"
-        data-help="clears the conversation and starts a new one">New conversation</button>
+        data-names="conversationButtons">New conversation</button>
     <button id="restart" type="button"
-        data-help="stops the chat agent, which the next message starts again; it names the agent that is chosen">Restart Claude</button></p>
+        data-names="restartButtons">Restart Claude</button></p>
   <p id="drawer-hidden" class="note-line"></p>
   <ol id="drawer-log"></ol>
   <ul id="drawer-requests"></ul>
   <section id="chat-proposal" class="card" aria-label="Latest plan" hidden>
     <h3 id="chat-proposal-title"></h3>
     <button type="button" data-action="review-plans" aria-haspopup="dialog"
-        data-help="opens the plans with their changes and pictures">Review plans</button>
+        data-names="reviewButtons">Review plans</button>
   </section>
   <p id="drawer-note" class="note-line" role="status"></p>
   <p id="drawer-why" class="note-line" role="status"></p>
@@ -150,7 +150,7 @@
   <p id="project-delete-message"></p>
   <div class="project-actions">
     <button id="project-delete-cancel" type="button" autofocus
-        data-help="closes the question and keeps the project">Cancel</button>
+        data-names="cancelButtons">Cancel</button>
     <button id="project-delete-confirm" type="button"
         data-help="moves the project to the trash">Move to trash</button>
   </div>

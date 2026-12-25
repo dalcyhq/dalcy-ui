@@ -1,5 +1,18 @@
 "use strict";
 
+// The names of two buttons change. Each row is a state, the button's name in it and what the button does. The rows are JSON,
+// which dalcy-ui reads to give the names to the chat agent (web.Buttons).
+const playButtons = [
+  ["paused", "Play", "plays the preview"],
+  ["playing", "Pause", "pauses the preview while it plays"]
+];
+const playNames = Object.fromEntries(playButtons);
+const conversationButtons = [
+  ["ready", "New conversation", "clears the conversation and starts a new one"],
+  ["confirm", "Click again to stop the reply and start a new conversation", "shown after New conversation while the agent answers"]
+];
+const conversationNames = Object.fromEntries(conversationButtons);
+
 // Shared page request and formatting functions.
 const T = {};
 
@@ -289,11 +302,10 @@ function controls() {
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
     ...cards, ...(typeof ed === "object" ? ed.buttons.map((b) => [b, ask || (ed.busy ? "Changing an edit." : "")]) : [])];
   for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason || tip(b) });
-  $("play-pause").textContent = typeof vw === "object" && vw.playback?.requested ? "Pause" : "Play";
+  $("play-pause").textContent = typeof vw === "object" && vw.playback?.requested ? playNames.playing : playNames.paused;
   $("project-delete-confirm").hidden = launch;
   $("drawer-why").textContent = d.st?.status === "working" && send === agent + " is answering." ? "" : send;
-  $("new-conversation").textContent = d.confirm ? "Click again to stop the reply and start a new conversation" :
-    "New conversation";
+  $("new-conversation").textContent = d.confirm ? conversationNames.confirm : conversationNames.ready;
   // A touch screen never shows a title, so each part of the page (.why-scope) also lists the distinct reasons of its
   // shown controls in its .why line. No part repeats the reason #drawer-why shows.
   const lines = new Map();

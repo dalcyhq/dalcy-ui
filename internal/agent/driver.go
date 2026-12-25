@@ -5,6 +5,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -346,7 +347,7 @@ func (c *conv) prompt(edit bool) string {
 	text += " To change a layer that the project already has with propose_plan, give the layer.add its id and set replace to true; " +
 		"it then keeps its place in the list."
 	text += "\n\nThe buttons of the dalcy-ui page are listed here with what each does. When you tell the user to use a button, use its " +
-		"name from this list, and name no button that is not in it. A button is shown only when it applies.\n" + web.Buttons()
+		"name from this list, and name no button that is not in it. A button is shown only when it applies.\n" + web.Buttons(cmp.Or(c.st.Agent, "Claude"))
 	if supportsMatteSource(c.app.cfg.Guide) {
 		text += "\nWhen you put a detector matte into a clip's own effects, write the matte_source of the detector result as its " +
 			"source: {file: <matte_file>, source: <matte_source>}. The matte then follows the clip's source frames when the user " +
