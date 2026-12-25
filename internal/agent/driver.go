@@ -115,6 +115,10 @@ type mosaicDetection struct {
 	From      float64               `json:"from"`
 	To        float64               `json:"to"`
 	Windows   []server.MosaicWindow `json:"windows"`
+	// Block is an eighth of the widest detected box, in project pixels from 24 to 128.
+	Block float64 `json:"block,omitempty"`
+	// Revision is the project the windows belong to.
+	Revision string `json:"revision"`
 }
 
 // conv is one browser session's conversation. Its Claude process starts with the first message and again, resumed,
@@ -340,9 +344,10 @@ func (c *conv) prompt(edit bool) string {
 	if supportsMosaic(c.app.cfg.Guide) && c.app.cfg.DetectorConfigured {
 		text += "The installed dalcy guide supports the mosaic effect. For each eligible clip, use its detector matte as " +
 			"`mask: {matte: {file: <matte_file>}}` with `mosaic: {size: <pixels>}`; never substitute blur. " +
-			"Use the block size the user asks for, from 8 to 128. If the user names none, make the blocks an eighth as wide as the widest detected face in that layer, " +
-			"in project pixels: (box[2] - box[0]) * project width / 8, rounded, at least 24 and at most 128. " +
-			"Name the size you used in your answer. Read the project and selection. Detect each clip's whole visible source time, from its in to its out, transitions included. " +
+			"Use the block size the user asks for, from 8 to 128, and pass it as asked_block_size too. If the user names none, " +
+			"use the block_size of the detector result. " +
+			"Name the size you used in your answer. Read the project and selection. Detect each clip's " +
+			"whole visible source time, from its in to its out, transitions included. " +
 			"The detector result includes timeline_windows. Match every layer's from/to exactly to those " +
 			"program-frame ranges. Never reuse a matte on another source or time range. For an uncovered or unsupported " +
 			"detector window, include an omission with its source file, matte_file if one was made, exact clip path, from_frame, " +
@@ -635,13 +640,24 @@ func (c *conv) requestedMosaicTarget() string {
 	return c.mosaicTarget
 }
 
-func (c *conv) mosaicPlanValidation(r *run, ops []json.RawMessage, omissions []mosaicOmission) (bool, []string, string) {
+func (c *conv) mosaicPlanValidation(r *run, plan mosaicPlanInput) (bool, []string, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r == nil || c.run != r || c.mosaicTarget == "" || len(c.mosaicDetections) == 0 {
 		return false, nil, "No successful detector result is available for this mosaic request."
 	}
-	return mosaicOpsCoverDetections(ops, c.mosaicDetections, c.mosaicTarget, omissions)
+	return plan.covers(c.mosaicDetections, c.mosaicTarget)
+}
+
+// covers checks the plan against the detections made at its own revision: another revision can have other transitions
+// and times.
+func (p mosaicPlanInput) covers(detections []mosaicDetection, target string) (bool, []string, string) {
+	current := slices.DeleteFunc(slices.Clone(detections), func(d mosaicDetection) bool { return d.Revision != p.Revision })
+	if len(current) == 0 && len(detections) > 0 {
+		return false, nil, "The project changed after the detection, so its timeline_windows are out of date. " +
+			"Call get_selection and detect_objects again, then plan with the new windows and mattes."
+	}
+	return mosaicOpsCoverDetections(p.Ops, current, target, p.Omissions, p.AskedSize)
 }
 
 func (c *conv) markPlanCreated(r *run, warnings []string) {
@@ -675,10 +691,11 @@ type mosaicPlanInput struct {
 	Revision  string            `json:"revision"`
 	Ops       []json.RawMessage `json:"ops"`
 	Omissions []mosaicOmission  `json:"omissions"`
+	AskedSize float64           `json:"asked_block_size"` // the size the user asked for, or 0
 }
 
 func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetection, target string,
-	omissions []mosaicOmission) (bool, []string, string) {
+	omissions []mosaicOmission, asked float64) (bool, []string, string) {
 	if len(detections) == 0 {
 		return false, nil, "No successful detector result is available for this mosaic request."
 	}
@@ -726,6 +743,7 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 				continue
 			}
 			var value struct {
+				Size float64 `json:"size"`
 				Mask struct {
 					Matte struct {
 						File string `json:"file"`
@@ -739,6 +757,10 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			detection, ok := byMatte[file]
 			if !ok {
 				return false, nil, fmt.Sprintf("Mosaic layer uses unknown matte %q. Use a matte_file returned by detect_objects.", file)
+			}
+			if value.Size < detection.Block && value.Size != asked {
+				return false, nil, fmt.Sprintf("Mosaic blocks of %g pixels are too small for the widest detection of matte %q. "+
+					"Use size %g or more. Only if the user asked for %g, set asked_block_size to it.", value.Size, file, detection.Block, value.Size)
 			}
 			from, fromOK := planFrame(op.From, detection.Windows)
 			to, toOK := planFrame(op.To, detection.Windows)
@@ -839,6 +861,7 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 		warnings = append(warnings, fmt.Sprintf("Without a mosaic: %s from %s in %s. %s", gap.clip, gap.source,
 			frameSpan(gap.from, gap.to, gap.fps), gap.omitted))
 	}
+	warnings = append(warnings, emptyWarnings(detections, mosaicOps)...)
 	return true, append(warnings, sharedWarnings(detections, mosaicOps)...), ""
 }
 
@@ -917,6 +940,28 @@ func mosaicGaps(detections []mosaicDetection, layers []mosaicLayer) []mosaicGap 
 		}
 	}
 	return gaps
+}
+
+// emptyWarnings names the times inside a planned layer in which its matte is black, so that nothing is pixelated.
+func emptyWarnings(detections []mosaicDetection, layers []mosaicLayer) []string {
+	var warnings []string
+	for _, detection := range detections {
+		for _, window := range detection.Windows {
+			planned := slices.ContainsFunc(layers, func(l mosaicLayer) bool {
+				return l.matte == detection.MatteFile && l.clip == window.Clip && l.from == window.FromFrame && l.to == window.ToFrame
+			})
+			if !planned || len(window.Empty) == 0 {
+				continue
+			}
+			spans := make([]string, len(window.Empty))
+			for i, r := range window.Empty {
+				spans[i] = frameSpan(r.FromFrame, r.ToFrame, window.FPS)
+			}
+			warnings = append(warnings, fmt.Sprintf("The detector found nothing to cover, so nothing is pixelated, in %s: %s. "+
+				"Look at these times before you apply the plan.", window.Clip, strings.Join(spans, ", ")))
+		}
+	}
+	return warnings
 }
 
 // sharedWarnings names the clips that a transition shows together with a covered one while they have no mosaic.
@@ -1082,7 +1127,7 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 				r.respond(id, false, nil, "A mosaic review plan needs valid JSON. Use the exact detector windows and mattes returned by detect_objects.")
 				return
 			}
-			valid, _, reason := mosaicOpsCoverDetections(plan.Ops, c.mosaicDetections, c.mosaicTarget, plan.Omissions)
+			valid, _, reason := plan.covers(c.mosaicDetections, c.mosaicTarget)
 			if !valid {
 				r.respond(id, false, nil, reason)
 				return

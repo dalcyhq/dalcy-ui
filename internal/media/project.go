@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"os"
@@ -206,7 +207,7 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			filepath.ToSlash(filepath.Clean(p.Media[clip.Media].File)) != file {
 			continue
 		}
-		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS,
+		window := server.MosaicWindow{Clip: clip.Path, Source: file, FPS: checked.FPS, Width: checked.Width,
 			ClipFrom: clip.Start, ClipTo: clip.End}
 		sourceFile := p.Media[clip.Media].File
 		sourceAspect, probeErr := a.videoDisplayAspect(s.Context(), sourceFile)
@@ -254,6 +255,16 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			shareFrames(&window, tracks, videoClips, clip)
 		}
 		windows = append(windows, window)
+	}
+	// The transitions and effects came from the file, the times from the check: both must be of this revision.
+	if a.inRoot(func(root *os.Root) error {
+		live, _, err := projectBytes(root)
+		if err == nil && projectRevision(live) != revision {
+			err = errProjectChanged
+		}
+		return err
+	}) != nil {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project changed while the detector range was aligned; detect again"}}
 	}
 	if len(windows) == 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the detected source is not used by an active video clip in this project"}}
@@ -381,7 +392,7 @@ func hasSpatialKey(value any) bool {
 
 // stillTransitions are the transitions that leave both pictures where they are, so that a matte still lies on its
 // subject. The others move, scale or smear a picture.
-var stillTransitions = strings.Fields(`dissolve scatter fadeblack fadewhite fadegrays fadefast fadeslow distance pixelize
+var stillTransitions = strings.Fields(`dissolve scatter fadeblack fadewhite fadegrays fadefast fadeslow distance
 	wipeleft wiperight wipeup wipedown wipetl wipetr wipebl wipebr circleopen circleclose circlecrop rectcrop radial
 	smoothleft smoothright smoothup smoothdown vertopen vertclose horzopen horzclose diagtl diagtr diagbl diagbr
 	hlslice hrslice vuslice vdslice hlwind hrwind vuwind vdwind`)
