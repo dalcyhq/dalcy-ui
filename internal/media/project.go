@@ -36,6 +36,9 @@ type Project struct {
 	AppliedSummaries []string         `json:"applied_summaries,omitempty"`
 	AppliedGroups    []int            `json:"applied_groups,omitempty"`
 	AppliedError     string           `json:"applied_error,omitempty"` // why the applied-edits history is unreadable
+	// Off are the turned-off edits, and Tracks the names of the tracks that can be turned off.
+	Off    []OffEdit `json:"off,omitempty"`
+	Tracks []string  `json:"tracks,omitempty"`
 
 	revision    string // the revision in Check
 	fps, frames int    // the program's rate, rounded, and its length after the ops
@@ -118,7 +121,7 @@ func (a *App) publishProject(s *server.Session, p Project) {
 
 // project builds the page's project from a good check of data, the project file's bytes, so the media names, the ops
 // and the revision belong together.
-func (a *App) project(s *server.Session, answer checkAnswer, data []byte, hist snapshot) Project {
+func (a *App) project(s *server.Session, answer checkAnswer, data []byte, hist, off snapshot) Project {
 	out := answer.out
 	p := Project{State: "ready", Check: answer.stdout, Media: map[string]Source{}, revision: out.Revision,
 		fps: int(math.Round(out.Fps)), frames: out.Frames}
@@ -131,6 +134,7 @@ func (a *App) project(s *server.Session, answer checkAnswer, data []byte, hist s
 	}
 	p.Ops = doc.Ops
 	p.setApplied(hist)
+	p.setOff(data, off)
 	for _, c := range out.Clips {
 		if c.Media == "" {
 			continue // a color or text clip

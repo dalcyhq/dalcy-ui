@@ -11,6 +11,7 @@
 <script src="/viewer.js" defer></script>
 <script src="/drawer.js" defer></script>
 <script src="/plans.js" defer></script>
+<script src="/edits.js" defer></script>
 </head>
 <body>
 <header>
@@ -97,8 +98,8 @@
     </details>
     <details id="applied" open>
       <summary>Applied changes <span id="applied-count" class="facts-line"></span></summary>
-      <p class="facts-line">Oldest first. To change or undo one, use the chat.</p>
       <ol id="applied-list" aria-label="Applied changes"></ol>
+      <p id="edits-note" class="note-line" role="status"></p>
       <p id="applied-empty" class="note-line">No changes are applied yet.</p>
     </details>
     <p id="plans-note" class="note-line" role="status"></p>

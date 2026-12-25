@@ -154,6 +154,8 @@ const ACTIONS = [
       "Use the person detector class, not face boxes, and do not substitute blur. If a clip or interval cannot be " +
       "aligned safely, name it and leave it out; do not claim complete coverage.", $("drawer-text")) },
   { name: "drop-chip", run: () => { dw.point = null; showDrawerChips(); } },
+  { name: "edit-toggle", run: (b) => editAction(b) },
+  { name: "edit-delete", run: (b) => editAction(b) },
   { name: "plan-apply", run: (b) => planAction(b) },
   { name: "plan-refresh", local: true, run: (b) => planAction(b) },
   { name: "plan-draft", run: (b) => planAction(b) },
@@ -284,7 +286,7 @@ function controls() {
   $("drawer-agent-note").textContent = agentNote || (d.st?.status === "working" && switchWhy === agent + " is answering." ? "" : switchWhy);
   const cards = typeof pl === "object" ? pl.buttons.map((b) => [b, planWhy(b, ask, send)]) : [];
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
-    ...cards];
+    ...cards, ...(typeof ed === "object" ? ed.buttons.map((b) => [b, ask || (ed.busy ? "Changing an edit." : "")]) : [])];
   for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason });
   $("full-preview").textContent = typeof vw === "object" && Number.isInteger(vw.resumeFrame) ?
     "Resume full preview" : "Full preview";

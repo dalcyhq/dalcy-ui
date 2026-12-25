@@ -224,3 +224,6 @@ main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); g
   #drawer-form textarea { height: 54px; }
   dialog { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
 }
+#applied-list li > .edit-buttons { display: flex; gap: 8px; margin-top: 4px; }
+#applied-list li.edit-off > details { opacity: 0.55; }
+#applied-list li.edit-off .applied-summary { text-decoration: line-through; }

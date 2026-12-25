@@ -1459,11 +1459,12 @@ function showApplied() {
   const c = check(), items = c ? V.mergeApplied(V.applied(c, tl.project.ops), tl.project.applied || [],
     tl.project.applied_ops || [], tl.project.applied_summaries || [], tl.project.applied_groups || []) : [];
   items.push(...V.transitions(c, tl.project.applied || []));
-  $("applied-count").textContent = items.length ? "(" + items.length + ")" : "";
+  const rows = typeof editRows === "function" ? editRows(items) : items;
+  $("applied-count").textContent = rows.length ? "(" + rows.length + ")" : "";
   const unreadable = tl.project.applied_error;
   $("applied-empty").textContent = unreadable || "No changes are applied yet.";
-  $("applied-empty").hidden = items.length > 0 && !unreadable;
-  $("applied-list").replaceChildren(...items.map(({ title, detail }) => {
+  $("applied-empty").hidden = rows.length > 0 && !unreadable;
+  $("applied-list").replaceChildren(...rows.map(({ title, detail, edit }) => {
     const li = document.createElement("li");
     const disclosure = document.createElement("details"), summary = document.createElement("summary");
     const chars = Array.from(title);
@@ -1473,8 +1474,10 @@ function showApplied() {
     summary.append(label);
     disclosure.append(summary, Object.assign(document.createElement("span"), { className: "facts-line", textContent: detail }));
     li.append(disclosure);
+    if (edit) editControls(li, edit, title);
     return li;
   }));
+  if (typeof editRows === "function") controls();
 }
 
 function startViewer() {

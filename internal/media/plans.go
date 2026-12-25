@@ -306,7 +306,9 @@ func (a *App) apply(s *server.Session, c *Card) (int, string) {
 	if !ok {
 		return end(http.StatusConflict, "changed", "files changed since this preview")
 	}
+	a.writes.Lock()
 	res, err := a.run.Run(s.Context(), sandbox.DalcyWrite, a.folder, "edit", "apply", "--plan", c.Plan, "--json")
+	a.writes.Unlock()
 	if err != nil {
 		return end(http.StatusInternalServerError, "failed", err.Error())
 	}

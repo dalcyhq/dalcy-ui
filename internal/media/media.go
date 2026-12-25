@@ -56,10 +56,12 @@ type Listing struct {
 
 // App serves one folder's media page.
 type App struct {
-	folder       string
-	run          Runner
-	web          fs.FS
-	queue        chan struct{} // holds the one job that runs (or applies a plan) at a time; enter takes it
+	folder string
+	run    Runner
+	web    fs.FS
+	queue  chan struct{} // holds the one job that runs (or applies a plan) at a time; enter takes it
+	// writes is held by whoever is replacing the project file. A render does not hold it, so an edit does not wait for one.
+	writes       sync.Mutex
 	machine      *machine
 	sheetMu      sync.Mutex
 	sheetLookups *sync.WaitGroup // cache lookups admitted by the sheet that owns queue
@@ -249,6 +251,8 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		a.upload(w, r, s)
 	case "POST /api/selection":
 		a.selectionPost(w, r, s)
+	case "POST /api/edits":
+		a.editPost(w, r, s)
 	case "POST /api/view":
 		a.viewPost(w, r, s)
 	case "POST /api/plan", "POST /api/plan/preview", "POST /api/plan/apply", "POST /api/plan/apply-status",
@@ -275,6 +279,7 @@ func (a *App) ServeSession(w http.ResponseWriter, r *http.Request, s *server.Ses
 		w.Header().Set("X-Dalcy-CSRF", s.CSRF())
 		_, _ = w.Write(b)
 	case "GET /", "GET /app.js", "GET /timeline.js", "GET /clip.js", "GET /viewer.js", "GET /drawer.js", "GET /plans.js",
+		"GET /edits.js",
 		"GET /style.css":
 		web.ServeFiles(w, r, a.web)
 	default:
