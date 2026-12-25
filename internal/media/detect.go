@@ -26,6 +26,14 @@ const maxDetectionResponse = 900 << 10
 // spacing, so a face that moves or is missed between two samples stays covered.
 const matteEvery = "0.1"
 
+// These rules leave weak boxes on water, hands and foliage out of the matte. dalcy draws a track when one of its boxes
+// reaches matteTrackPeak or five reach matteTrackSupport, and draws its boxes only near one that reaches the support.
+// A short or weak detection of a real face can stay uncovered. The README says how to make a matte without them.
+const (
+	matteTrackPeak    = "0.8"
+	matteTrackSupport = "0.5"
+)
+
 type detectorRunner interface {
 	RunDetect(context.Context, string, ...string) (sandbox.Result, error)
 }
@@ -69,7 +77,8 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 			return nil, fmt.Errorf("make a unique matte name: %w", err)
 		}
 		args = append(args, "--matte-out", "analysis/face-matte-"+hex.EncodeToString(nonce[:])+".mkv",
-			"--matte-padding", fmt.Sprintf("%.3f", mattePadding), "--matte-every", matteEvery)
+			"--matte-padding", fmt.Sprintf("%.3f", mattePadding), "--matte-every", matteEvery,
+			"--matte-track-peak", matteTrackPeak, "--matte-track-support", matteTrackSupport)
 	}
 	args = append(args, "--json", path)
 	res, err := func() (sandbox.Result, error) {
@@ -105,6 +114,9 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 		if strings.Contains(detail, "no module named") || strings.Contains(detail, "modulenotfounderror") {
 			return nil, errors.New("object detection needs OpenVINO, OpenCV and NumPy in the local Python 3 environment")
 		}
+		if matte && strings.Contains(detail, "flag provided but not defined: -matte-") {
+			return nil, errors.New("the installed dalcy is too old to make a face matte: its detect command lacks --matte-every, --matte-track-peak or --matte-track-support. Install a newer dalcy; the dalcy-ui README names the version")
+		}
 		return nil, errors.New(strings.ReplaceAll(diagnostic(res), path, filepath.ToSlash(file)))
 	}
 	if a.Revision(s) != revision {
@@ -118,7 +130,7 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 	report["file"] = filepath.ToSlash(file)
 	if matteFile, ok := report["matte_file"].(string); ok {
 		report["matte_file"] = filepath.ToSlash(filepath.Join(".dalcy", "ui", matteFile))
-		report["matte_warning"] = "The matte uses padded detector rectangles, not object silhouettes. It follows frames read every 0.1 seconds, not only the listed samples, draws a track only when one of its boxes scores 0.8 or more, and carries a track over a few missed frames; longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
+		report["matte_warning"] = matteWarning(report)
 	}
 	report["review_required"] = true
 	report["warning"] = "These ranges had no selected-class detections at sampled timestamps. Objects may appear between samples or be missed by the model. Review any proposed edit plan before applying it. Only the user can apply a plan."
@@ -130,6 +142,21 @@ func (a *App) DetectObjects(ctx context.Context, s *server.Session, revision, fi
 		return nil, errors.New("object detection returned too much detail; increase the sample spacing and try again")
 	}
 	return b, nil
+}
+
+// matteWarning names the spacing dalcy used, which is wider than the requested one for a long range.
+func matteWarning(report map[string]any) string {
+	spacing := "between the listed samples"
+	if coverage, ok := report["matte_coverage"].(map[string]any); ok {
+		if sampling, ok := coverage["sampling"].(map[string]any); ok {
+			if every, ok := sampling["every_s"].(float64); ok {
+				spacing = fmt.Sprintf("every %.3g seconds", every)
+			}
+		}
+	}
+	return "The matte uses padded detector rectangles, not object silhouettes. It follows frames read " + spacing +
+		", not only the listed samples, and carries a track over a few missed frames. It draws a track only when one of its boxes scores " + matteTrackPeak +
+		" or five score " + matteTrackSupport + ", so a short or weak detection of a real face can stay uncovered. Longer uncovered intervals stay black. Review the preview before applying a mosaic plan."
 }
 
 func validDetectionClasses(value string) bool {

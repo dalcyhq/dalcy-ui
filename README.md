@@ -118,7 +118,22 @@ For mosaics, the agent can request a detector matte and propose a masked pixelat
 detector boxes, not object silhouettes. Configure `--detect-classes` with the right class for the model. A face
 detector only finds faces; it does not establish that every person was found. Detection samples frames and can miss
 people between samples or during fast movement. The report names uncovered intervals, and the matte leaves long gaps
-uncovered. Review the coverage and preview before applying the plan. The plan does not change the project until you
+uncovered. Dalcy reads a frame every 0.1 seconds for the matte, or less often when the range is longer than about
+290 seconds.
+
+A short or weak detection of a real face can stay uncovered. Dalcy UI passes `--matte-track-peak 0.8` and
+`--matte-track-support 0.5`, which draw a tracked face only when one of its boxes scores 0.8 or five score 0.5, and
+only within half a second of a box that scores 0.5. Without these rules the mosaic also lands on water, hands and
+foliage. To make a matte that draws every detected box, run `dalcy detect` in the project's `.dalcy/ui` folder without
+the two options, over the same range as the clip in the timeline. Then set the mosaic layer's `matte` `file` in the
+project file to `.dalcy/ui/analysis/all-faces.mkv`:
+
+```sh
+dalcy detect --from 0 --to 30 --every 0.5 --confidence 0.2 --model face.xml --classes face:0 --format ssd7 \
+  --matte-every 0.1 --matte-out analysis/all-faces.mkv ../../clip.mp4
+```
+
+Review the coverage and preview before applying the plan. The plan does not change the project until you
 choose Apply.
 
 The bundled face-detection model is configured as `face:0`. Renaming that label to `person:0` does not turn it into a
@@ -127,7 +142,7 @@ compatible COCO DETR ResNet-50 example uses `person:0` and the `coco6` format. C
 face mosaics available while enabling whole-person mosaics.
 
 Mosaics require an installed Dalcy whose `dalcy guide project` lists the `mosaic` effect. For example, install the
-current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@eb350bc683a9b5c060b0e55fc61806ad05a9f513`.
+current Dalcy main commit with `go install github.com/dalcyhq/dalcy/cmd/dalcy@5672cde6e34e0187bf47641c334fbc735c0e2be3`.
 When the installed guide lacks `mosaic`, dalcy-ui explains that requirement and does not substitute blur.
 
 `--listen ip:port` sets the address, `127.0.0.1:0` (a random loopback port) by default; `0.0.0.0:8080` listens on
