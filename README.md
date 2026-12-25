@@ -15,11 +15,12 @@ clears the error without a save. `edit.dalcy.yaml` must be a regular file of at 
 inside the folder. When the opened folder is moved or another folder takes its place, the page reports that and shows
 no project until the folder is back at its path or you open the project again.
 
-Add clips, in Media, sends `.mp4`, `.mov` and `.m4v` files from the browser (a phone's camera roll, say)
-into the folder, one at a time, each up to 8 GiB, with its progress. A file is written as `.<name>.part` and moved to
-its name when it is whole, so a cut upload leaves no media file. dalcy-ui refuses a name that is already in the
-folder, a name with a path or a leading dot, and a second upload while one runs. It then lists, probes and sheets the
-new file. New edit waits until every picked file is in.
+Add clips, in Media, sends videos, sounds and still pictures from the browser (a phone's camera roll, say) into the
+folder: `.mp4`, `.mov`, `.m4v`, `.mkv`, `.webm`, `.avi`, `.mxf`, `.m4a`, `.wav`, `.mp3`, `.aac`, `.flac`, `.png`, `.jpg`
+and `.jpeg`. A new project needs at least one video. The files go one at a time, each up to 8 GiB, and the page shows
+the progress of each. A file is written as `.<name>.part` and moved to its name when it is whole, so a cut upload leaves
+no media file. dalcy-ui refuses a name that is already in the folder, a name with a path or a leading dot, and a second
+upload while one runs. It then lists, probes and sheets the new file. New edit waits until every picked file is in.
 
 Result shows the preview as one video that grows while dalcy renders the whole project in sections of up to four
 seconds. It starts by itself when a project loads, and after a change to the project it starts again at the frame you
