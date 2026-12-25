@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,9 +17,6 @@ import (
 
 	"github.com/dalcyhq/dalcy-ui/internal/server"
 )
-
-// uploadExts are the file types the page may add to the folder: the ones phones record.
-var uploadExts = map[string]struct{}{".mp4": {}, ".mov": {}, ".m4v": {}}
 
 var errExists = errors.New("a file of that name is already in the folder")
 
@@ -29,8 +28,8 @@ func uploadRefusal(name string) string {
 	case strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, "."):
 		return "the file name must be a plain name that does not start with a dot"
 	}
-	if _, ok := uploadExts[strings.ToLower(path.Ext(name))]; !ok {
-		return "only .mp4, .mov and .m4v files can be added"
+	if _, ok := mediaExts[strings.ToLower(path.Ext(name))]; !ok {
+		return "only these file types can be added: " + strings.Join(slices.Sorted(maps.Keys(mediaExts)), " ")
 	}
 	return ""
 }

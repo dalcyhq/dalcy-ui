@@ -22,7 +22,8 @@ import (
 	"github.com/dalcyhq/dalcy-ui/internal/web"
 )
 
-// mediaExts are the file types listed and probed.
+// mediaExts are the file types listed and probed, and the ones that the page may add to the folder. The picker in
+// index.html offers the same.
 var mediaExts = map[string]struct{}{".mp4": {}, ".mov": {}, ".mkv": {}, ".m4v": {}, ".webm": {}, ".avi": {},
 	".mxf": {}, ".m4a": {}, ".wav": {}, ".mp3": {}, ".aac": {}, ".flac": {}, ".png": {}, ".jpg": {}, ".jpeg": {}}
 
