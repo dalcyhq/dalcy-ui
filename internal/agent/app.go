@@ -306,7 +306,11 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 		_, _ = w.Write(b)
 	case "/agent/tool/tighten":
-		var input struct{ Revision, Clip, Language string }
+		var input struct { // the page reads these names in a request from Codex
+			Revision string `json:"revision"`
+			Clip     string `json:"clip"`
+			Language string `json:"language"`
+		}
 		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Revision == "" || input.Clip == "" || input.Language == "" {
 			http.Error(w, "tighten takes revision, clip and language", http.StatusBadRequest)
 			return

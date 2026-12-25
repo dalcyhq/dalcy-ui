@@ -63,7 +63,7 @@ function askedChange(op, replace) {
   const range = [has(op?.from) && "from " + time(op.from), has(op?.to) && "to " + time(op.to)].filter(Boolean).join(" ");
   const name = has(op?.id) ? " " + op.id : "";
   if (op?.op === "range.cut") return "Cut the project " + range;
-  if (op?.op === "clip.level") return "Rotate clip" + name + " by " + op.rotate + " degrees";
+  if (op?.op === "clip.level" && has(op.rotate)) return "Rotate clip" + name + " by " + op.rotate + " degrees";
   if (op?.op !== "layer.add") return (op?.op || "Unknown change") + name + (range && " " + range);
   const r = op.rect;
   return (replace ? "Add or replace layer" : "Add layer") + name + ": " + (V.effects(op) || "no effect") + ", " +
@@ -75,11 +75,12 @@ function askedChange(op, replace) {
 function askedLines(q) {
   const input = q.input || {};
   try {
-    if (/tighten/.test(q.tool)) return ["Find filler words and long silences in clip " + input.clip + " and propose cuts"];
+    if (/tighten/.test(q.tool) && input.clip) return ["Find filler words and long silences in clip " + input.clip + " and propose cuts"];
     const lines = (input.ops || []).map((op) => askedChange(op, input.replace));
     for (const o of input.omissions || []) {
       const frames = o.to_frame > 0 ? " in frames " + (o.from_frame || 0) + "–" + o.to_frame : "";
-      lines.push("Leave " + (o.clip || o.source) + frames + " without a mosaic: " + o.reason);
+      lines.push("Leave " + (o.clip || o.source || "a clip") + frames + " without a mosaic: " +
+        (o.reason || "no reason given"));
     }
     if (lines.length) return lines;
   } catch { /* shown as JSON */ }
