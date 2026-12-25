@@ -39,9 +39,10 @@ const instruction = "You run inside dalcy-ui, a video editor, in the user's read
 	"Use tighten for filler words or long pauses in a clip; report when it only removes silence. " +
 	"Never say an edit was applied unless dalcy-ui confirms that it published the edit or the user applied the plan. " +
 	"Ordinary plan requests require user approval before a review card appears. A validated mosaic request creates a review card automatically, but only the user can choose Apply. " +
-	"In a turn that runs a detection, and while a mosaic request has no plan yet, do not use direct Edit or Write to add or change " +
+	"In a turn that runs a detection, do not use direct Edit or Write to add or change " +
 	"anything; use propose_plan so the user can review it. dalcy-ui then publishes only a removal of existing ops. " +
-	"In a later turn you may edit the file directly again, but a layer with a matte may only be removed. dalcy-ui itself tells the " +
+	"In a later turn you may edit the file directly again, also when a mosaic request got no plan, but a layer with a matte may " +
+	"only be removed. dalcy-ui itself tells the " +
 	"user which frames an edit leaves without their mosaic."
 
 // projectMoved goes before a message when the project is no longer as the agent's last turn left it.
@@ -546,7 +547,7 @@ func (c *conv) handle(r *run, m *line) {
 		if m.IsError {
 			c.notice(c.st.Agent + "'s turn failed: " + m.Result)
 		}
-		if len(c.mosaicDetections) > 0 && !r.planCreated && !r.noPlanNoticed {
+		if r.detected && len(c.mosaicDetections) > 0 && !r.planCreated && !r.noPlanNoticed {
 			c.notice(c.noMosaicPlanNotice())
 			c.st.MosaicNeedsPlan = c.app.cfg.DetectorConfigured && supportsMosaic(c.app.cfg.Guide)
 			r.noPlanNoticed = true
@@ -595,9 +596,9 @@ func (c *conv) finishEdit(r *run) bool {
 	}
 	apply := c.app.editor.ApplyAgentEdit
 	keeper, _ := c.app.next.(mosaicKeeper)
-	open := r.detected || c.detecting > 0 || c.mosaicTarget != "" || len(c.mosaicDetections) > 0
 	switch {
-	case removal && !open && keeper != nil:
+	// A mosaic request that never got a plan limits only the turn that detects, so that the chat can go on.
+	case removal && !r.detected && c.detecting == 0 && keeper != nil:
 		apply = keeper.ApplyAgentEditAfterDetection
 	case removal:
 		apply = c.app.remover.ApplyAgentRemoval
@@ -668,10 +669,26 @@ func (c *conv) noteLateMosaic(r *run, windows []server.MosaicWindow) {
 	c.publish()
 }
 
-func (c *conv) mosaicPlanRequired(r *run) bool {
+func (c *conv) mosaicPlanRequired(r *run, ops []json.RawMessage) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return r != nil && c.run == r && (c.mosaicTarget != "" || len(c.mosaicDetections) > 0)
+	return r != nil && c.run == r && c.answersMosaic(r, ops)
+}
+
+// answersMosaic reports whether a plan with these ops must fulfil the open mosaic request. After the turn of the
+// detection the request can stay open, and then a plan that hides nothing is an ordinary one. c.mu is held.
+func (c *conv) answersMosaic(r *run, ops []json.RawMessage) bool {
+	return (c.mosaicTarget != "" || len(c.mosaicDetections) > 0) && (r.detected || slices.ContainsFunc(ops, hidesPicture))
+}
+
+// hidesPicture reports whether the op is a layer with a mosaic or a blur, or cannot be read.
+func hidesPicture(raw json.RawMessage) bool {
+	var op struct {
+		Effects []map[string]json.RawMessage `json:"effects"`
+	}
+	return json.Unmarshal(raw, &op) != nil || slices.ContainsFunc(op.Effects, func(e map[string]json.RawMessage) bool {
+		return e["mosaic"] != nil || e["blur"] != nil
+	})
 }
 
 func (c *conv) requestedMosaicTarget() string {
@@ -822,21 +839,21 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 	return warnings, ""
 }
 
-func (c *conv) markPlanCreated(r *run, warnings []string) {
+func (c *conv) markPlanCreated(r *run, mosaic bool, warnings []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r != nil && c.run == r && c.st.Status == "working" {
-		mosaicRequest := c.mosaicTarget != "" || len(c.mosaicDetections) > 0
 		r.planCreated = true
+		if !mosaic {
+			return // an open mosaic request stays open
+		}
 		c.st.MosaicNeedsPlan = false
 		c.mosaicDetections = nil
 		c.mosaicTarget = ""
 		for _, warning := range warnings {
 			c.notice(warning)
 		}
-		if mosaicRequest {
-			c.notice("This plan uses sampled detector boxes, not full person silhouettes. People can be missed between samples or by the model, and boxes can cover background. Review every clip in the plan preview before applying it.")
-		}
+		c.notice("This plan uses sampled detector boxes, not full person silhouettes. People can be missed between samples or by the model, and boxes can cover background. Review every clip in the plan preview before applying it.")
 	}
 }
 
@@ -1370,14 +1387,16 @@ func (c *conv) permit(r *run, id, tool string, input json.RawMessage) {
 				r.respond(id, false, nil, "A mosaic review plan needs valid JSON. Use the exact detector windows and mattes returned by detect_objects.")
 				return
 			}
-			valid, _, reason := plan.covers(c.mosaicDetections, c.mosaicTarget)
-			if !valid {
-				r.respond(id, false, nil, reason)
-				return
-			}
-			if mosaicOnlyOps(plan.Ops) {
-				r.respond(id, true, input, "")
-				return
+			if c.answersMosaic(r, plan.Ops) {
+				valid, _, reason := plan.covers(c.mosaicDetections, c.mosaicTarget)
+				if !valid {
+					r.respond(id, false, nil, reason)
+					return
+				}
+				if mosaicOnlyOps(plan.Ops) {
+					r.respond(id, true, input, "")
+					return
+				}
 			}
 		}
 		c.st.Requests = append(c.st.Requests, &Request{ID: rand.Text(), Tool: tool, Input: input, State: "pending",

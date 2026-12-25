@@ -277,7 +277,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			return
 		}
 		var warnings []string
-		mosaicReview := c != nil && c.mosaicPlanRequired(active)
+		mosaicReview := c != nil && c.mosaicPlanRequired(active, plan.Ops)
 		if mosaicReview {
 			valid, omissions, reason := c.mosaicPlanValidation(active, plan)
 			if !valid {
@@ -302,7 +302,7 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 			return
 		}
 		if c != nil {
-			c.markPlanCreated(active, warnings)
+			c.markPlanCreated(active, mosaicReview, warnings)
 		}
 		_, _ = w.Write(b)
 	case "/agent/tool/tighten":
