@@ -1,7 +1,8 @@
 "use strict";
 
 // Chat state is streamed by revision. The optional point is a program time from the shown preview.
-const dw = { st: null, missing: false, point: null, cards: [], confirm: false, clearing: null, switching: null };
+const dw = { st: null, missing: false, point: null, cards: [], confirm: false, clearing: null, switching: null,
+  json: new Set() }; // json: the requests whose JSON is open
 const FOLLOW_PX = 48; // how near the end a scrolled chat counts as at the end
 const busy = { since: 0, output: 0, signature: "", sending: false, sendRev: 0, connected: true };
 
@@ -54,6 +55,36 @@ const chatStatus = {
   stopped: "Claude stopped. Send a message to start it again.",
   lost: "The saved conversation could not be continued. Start a New conversation to go on.",
 };
+
+// askedChange says what one op of a requested plan does. Its times are the agent's words: 84f is a program frame.
+function askedChange(op, replace) {
+  const time = (t) => /^\d+f$/.test(t) ? "frame " + t.slice(0, -1) : String(t);
+  const has = (v) => v !== undefined && v !== null && v !== "";
+  const range = [has(op?.from) && "from " + time(op.from), has(op?.to) && "to " + time(op.to)].filter(Boolean).join(" ");
+  const name = has(op?.id) ? " " + op.id : "";
+  if (op?.op === "range.cut") return "Cut the project " + range;
+  if (op?.op === "clip.level") return "Rotate clip" + name + " by " + op.rotate + " degrees";
+  if (op?.op !== "layer.add") return (op?.op || "Unknown change") + name + (range && " " + range);
+  const r = op.rect;
+  return (replace ? "Add or replace layer" : "Add layer") + name + ": " + (V.effects(op) || "no effect") + ", " +
+    (range || "over the whole project") + (r ? ", inside " + r.w + "×" + r.h + " pixels at " + r.x + ", " + r.y : "");
+}
+
+// askedLines are the lines of a request's card, one for each change it asks for. A request that is not shaped as
+// expected gets a line that points to its JSON.
+function askedLines(q) {
+  const input = q.input || {};
+  try {
+    if (/tighten/.test(q.tool)) return ["Find filler words and long silences in clip " + input.clip + " and propose cuts"];
+    const lines = (input.ops || []).map((op) => askedChange(op, input.replace));
+    for (const o of input.omissions || []) {
+      const frames = o.to_frame > 0 ? " in frames " + (o.from_frame || 0) + "–" + o.to_frame : "";
+      lines.push("Leave " + (o.clip || o.source) + frames + " without a mosaic: " + o.reason);
+    }
+    if (lines.length) return lines;
+  } catch { /* shown as JSON */ }
+  return ["This request cannot be shown as a list. Read its JSON."];
+}
 
 function tag(name, cls, text) {
   const e = document.createElement(name);
@@ -247,7 +278,8 @@ function showChat(st) {
     const li = tag("li", "card why-scope " + q.state);
     const plan = /propose_plan/.test(q.tool);
     li.append(tag("h2", "", plan ? "Prepare a review plan" : agent + " proposes a plan"),
-      tag("pre", "", JSON.stringify(q.input, null, 2)), tag("p", "why note-line"));
+      tag("ul", "asked"), askedJSON(q), tag("p", "why note-line"));
+    li.children[1].append(...askedLines(q).map((line) => tag("li", "", line)));
     if (q.state !== "pending") li.append(tag("p", "note", q.state));
     else for (const allow of [true, false]) {
       const b = tag("button", "", allow ? (plan ? "Create review plan" : "Prepare preview") : "Decline");
@@ -272,6 +304,15 @@ function showChat(st) {
   }
   controls(); // first: it fills the drawer's reason lines, which the scroll must include
   for (const e of follow) e.scrollTop = 1e9;
+}
+
+// askedJSON is the request as the agent sent it, closed until the user opens it. It stays open when the chat is drawn again.
+function askedJSON(q) {
+  const box = tag("details");
+  box.append(tag("summary", "", "Show the request as JSON"), tag("pre", "", JSON.stringify(q.input, null, 2)));
+  box.open = dw.json.has(q.id);
+  box.addEventListener("toggle", () => { if (box.open) dw.json.add(q.id); else dw.json.delete(q.id); });
+  return box;
 }
 
 async function loadChat(signal) {

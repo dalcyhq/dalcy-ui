@@ -1234,8 +1234,12 @@ func emptyWarnings(detections []mosaicDetection, layers []mosaicLayer) []string 
 			if len(spans) == 0 {
 				continue
 			}
-			warnings = append(warnings, fmt.Sprintf("The detector found nothing to cover, so nothing is pixelated, in %s: %s. "+
-				"Look at these times before you apply the plan.", window.Clip, strings.Join(spans, ", ")))
+			subject := "object"
+			if len(detection.Classes) > 0 {
+				subject = strings.Join(detection.Classes, " or ")
+			}
+			warnings = append(warnings, fmt.Sprintf("No %s is covered in %s: %s. "+
+				"Look at these times before you apply the plan.", subject, window.Clip, strings.Join(spans, ", ")))
 		}
 	}
 	return warnings
