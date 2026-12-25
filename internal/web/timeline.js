@@ -123,12 +123,8 @@ const ACTIONS = [
   { name: "add-clips", local: true, run: () => $("import-files").click() },
   { name: "youtube-signout", run: () => youTubeSignOut() },
   { name: "youtube-render", run: () => renderFinal() },
-  { name: "draft-here", run: () => draft() },
-  { name: "next-preview", run: () => nextPreview() },
-  { name: "full-preview", run: () => fullPreview() },
   { name: "play-pause", local: true, run: () => togglePlayback() },
   { name: "stop-full-preview", local: true, run: () => { newSeek(null); stopFullPreview(); } },
-  { name: "draft key", keys: ["d", "D"], control: "draft-here", run: () => draft() },
   { name: "ask-at-time", local: true, run: () => askAtTime() },
   { name: "open-sheet", run: (img) => openSheet(sheets.get(img.dataset.file)) },
   { name: "open-source-video", local: true, run: (button) => openSourceVideo(button.dataset.url, button.dataset.file) },
@@ -223,7 +219,11 @@ function showProject(p) {
 // later page took over, the event stream, the project, a running New edit and the viewer's picture. It is the only
 // code that enables or disables a control, and every change of that state calls it. A control that cannot work yet
 // stays shown, disabled, with the reason as its title.
+// tip is an element's hover tooltip. A screen that cannot hover shows none.
+function tip(e) { return globalThis.matchMedia?.("(hover: hover)").matches && e.dataset?.tip || ""; }
+
 function controls() {
+  for (const e of document.querySelectorAll?.("[data-tip]") || []) e.title = tip(e); // a reason below replaces the tip
   const p = tl.project, ready = p && p.state === "ready";
   const loading = tl.link === "failed" ? "dalcy-ui did not answer; click anywhere on the page to try again." :
     "The page is still loading.";
@@ -248,15 +248,11 @@ function controls() {
       picker.demo ? "The demo project cannot be deleted." : ""),
     "project-delete-cancel": "",
     "project-delete-confirm": projectAction,
-    "draft-here": ask || noProject,
-    "next-preview": ask || noProject ||
-      (shown?.kind === "draft" && nextStart() < p.check.frames ? "" : "There is no later preview to play."),
-    "full-preview": ask || noProject || (typeof vw === "object" && vw.progressive?.active ? "A full preview is already running." : ""),
     // Pausing needs nothing from dalcy-ui, and playback may wait for a section while the page reconnects.
     "play-pause": typeof vw === "object" && vw.playback?.requested ? "" :
-      ask || noProject || (shown?.kind === "draft" ? "" : "There is no preview to play."),
+      ask || noProject,
     "stop-full-preview": typeof vw === "object" &&
-      (vw.progressive?.active || vw.backgroundPreview?.active || vw.playback?.requested) ? "" :
+      (vw.progressive?.active || vw.playback?.requested) ? "" :
       "No preview rendering is running.",
     "final-render": ask || noProject || rendering,
     "youtube-signin": ask || (typeof yt === "object" ? yt.off : "The page is still loading."),
@@ -287,9 +283,7 @@ function controls() {
   const cards = typeof pl === "object" ? pl.buttons.map((b) => [b, planWhy(b, ask, send)]) : [];
   const all = [...Object.entries(why).map(([id, reason]) => [$(id), reason]), ...d.cards.map((b) => [b, talk]),
     ...cards, ...(typeof ed === "object" ? ed.buttons.map((b) => [b, ask || (ed.busy ? "Changing an edit." : "")]) : [])];
-  for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason });
-  $("full-preview").textContent = typeof vw === "object" && Number.isInteger(vw.resumeFrame) ?
-    "Resume full preview" : "Full preview";
+  for (const [b, reason] of all) Object.assign(b, { disabled: !!reason, title: reason || tip(b) });
   $("play-pause").textContent = typeof vw === "object" && vw.playback?.requested ? "Pause" : "Play";
   $("project-delete-confirm").hidden = launch;
   $("drawer-why").textContent = d.st?.status === "working" && send === agent + " is answering." ? "" : send;

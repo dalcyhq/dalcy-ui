@@ -944,7 +944,7 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		Displayed     *displayedDraft    `json:"displayed,omitempty"`
 		Range         *exactPreviewRange `json:"range,omitempty"`
 		ReuseSaved    bool               `json:"reuse_saved,omitempty"`
-		Ahead         *exactPreviewRange `json:"ahead,omitempty"` // the section a background request is followed by
+		Ahead         *exactPreviewRange `json:"ahead,omitempty"` // the section this request is followed by
 		Alone         bool               // the user waits for the running section: nothing renders beside it
 		Cancel        bool
 	}
@@ -1010,9 +1010,9 @@ func (a *App) viewPost(w http.ResponseWriter, r *http.Request, s *server.Session
 		http.Error(w, "background previews must reuse a checked draft range", http.StatusBadRequest)
 		return
 	}
-	if req.Ahead != nil && (!req.Background || req.Ahead.From < 0 || req.Ahead.To <= req.Ahead.From ||
+	if req.Ahead != nil && (!req.Background && !req.Progressive || req.Ahead.From < 0 || req.Ahead.To <= req.Ahead.From ||
 		req.Ahead.To > p.frames || req.Ahead.To-req.Ahead.From > 5*fps) {
-		http.Error(w, "only a background preview names the section after it, of at most five seconds", 400)
+		http.Error(w, "only a background or Full preview names the section after it, of at most five seconds", 400)
 		return
 	}
 	viewKind := cmp.Or(map[string]string{"scope": "scope", "final": "final"}[req.Kind], "viewer")
@@ -1088,6 +1088,10 @@ func (a *App) Preview(s *server.Session, revision string) error {
 	if v == nil {
 		v = &view{dirs: map[string]string{}}
 		a.views[s]["viewer"] = v
+	}
+	// A page that previews this revision already renders the whole of it, and another draft would stop that.
+	if v.series != nil && v.series.revision == revision {
+		return nil
 	}
 	v.series = nil
 	a.startViewLocked(s, v, "draft", revision, 0, 0, -a.jobN-1, true, false, false, nil, false, false)

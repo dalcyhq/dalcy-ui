@@ -21,20 +21,20 @@ its name when it is whole, so a cut upload leaves no media file. dalcy-ui refuse
 folder, a name with a path or a leading dot, and a second upload while one runs. It then lists, probes and sheets the
 new file. New edit waits until every picked file is in.
 
-Result opens on a draft from frame zero when the project loads. After a change to the project it opens again at the
-frame you were watching.
-Render preview plays a short draft of the project at its current revision.
-The preview button renders around the currently displayed program position, and Next preview starts near the end
-of the current draft. If the browser cannot play the video, Result requests a still from dalcy. The label says what
-job produced the picture. Open Jobs to see dalcy's recent sheets, drafts and stills with their state and running
-time. Jobs run one at a time. A new draft or still supersedes the earlier viewer job. Only the newest page can
-start a job or write to the project. An older page asks the user to reload.
+Result shows the preview as one video that grows while dalcy renders the whole project in sections of up to four
+seconds. It starts by itself when a project loads, and after a change to the project it starts again at the frame you
+were watching. Rendering does not start playback. Play it at any time; it waits where nothing is ready yet. A seek
+renders that place first. Stop preview rendering keeps what is ready, and Play renders on. Sections are saved, up to
+4 GiB per project, and are used again after a reload. A browser without Media Source cannot play the preview. The
+label says what is ready. Open Jobs to see dalcy's recent sheets, drafts and stills with their state and running time.
+Jobs run one at a time. A new draft or still supersedes the earlier viewer job. Only the newest page can start a job or
+write to the project. An older page asks the user to reload.
 
-Once a preview is ready, dalcy-ui prepares the project's other sections in the background. It renders two of them at
-once, the second at the lowest priority, while at least half of the processor time is free and 4 GiB of memory is
-available. The second render stops when other work leaves less than a quarter of the processor time or 2 GiB, when you
-ask for a preview or anything else that runs dalcy's renderer, and with Stop. Another one starts no sooner than 10
-seconds after a lack of room stopped one. A machine with fewer than four processors always renders one at a time.
+While it renders one section of the preview, dalcy-ui renders the next one too, at the lowest priority, while at least
+half of the processor time is free and 4 GiB of memory is available. The second render stops when other work leaves less
+than a quarter of the processor time or 2 GiB, when anything else needs dalcy's renderer, and with Stop. Another one
+starts no sooner than 10 seconds after a lack of room stopped one. A machine with fewer than four processors always
+renders one at a time.
 
 Render video renders the whole program (`dalcy render -o`) as a job that drafts and stills do not supersede. When it
 is done, Save to phone downloads the file as `<folder>-<date>.mp4`; a newer render replaces the file only once it is
