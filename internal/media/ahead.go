@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	aheadCheck = 250 * time.Millisecond // how often a render ahead looks whether the machine still has room for it
+	aheadCheck = 250 * time.Millisecond // how often a render ahead, or one that waits to start, looks for room on the machine
 	aheadPause = 10 * time.Second       // how long none starts after one had to stop for lack of room
 )
 
@@ -120,8 +120,9 @@ func (a *App) joinAhead(ctx context.Context, s *server.Session, j *Job) {
 	}
 }
 
-// startAhead renders the section that follows j's, which j's request names, beside j if the machine has room for it.
-// j holds the folder's queue and is running.
+// startAhead renders the section that follows j's, which j's request names, beside j once the machine has room for it. It
+// looks for room as long as j runs, since other work or a slow moment can take the room just when j starts. j holds the
+// folder's queue and is running.
 func (a *App) startAhead(ctx context.Context, s *server.Session, j *Job) {
 	run, ok := a.run.(spareRunner)
 	a.mu.Lock()
@@ -131,15 +132,23 @@ func (a *App) startAhead(ctx context.Context, s *server.Session, j *Job) {
 		return
 	}
 	a.work.Go(func() {
-		if !a.machine.canStart(ctx) {
-			return
-		}
-		a.mu.Lock()
-		// j may have ended, or may have been told to run alone, while the machine was measured.
-		if ctx.Err() != nil || j.State != "running" || j.ahead == nil || a.ahead != nil || a.entering > 0 ||
-			time.Since(a.aheadStopped) < aheadPause {
+		for {
+			room := a.machine.canStart(ctx)
+			a.mu.Lock()
+			// j may have ended, or may have been told to run alone, while the machine was measured.
+			if ctx.Err() != nil || j.State != "running" || j.ahead == nil {
+				a.mu.Unlock()
+				return
+			}
+			if room && a.ahead == nil && a.entering == 0 && time.Since(a.aheadStopped) >= aheadPause {
+				break // a.mu stays held
+			}
 			a.mu.Unlock()
-			return
+			select {
+			case <-time.After(aheadCheck):
+			case <-ctx.Done():
+				return
+			}
 		}
 		// Progressive saves the section as the one the page asks for next: a Full preview's or a background one.
 		next := &Job{Kind: "draft", Progressive: j.Progressive, Revision: j.Revision, From: j.ahead.From, To: j.ahead.To,
