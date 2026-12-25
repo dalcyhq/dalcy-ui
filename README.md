@@ -223,7 +223,7 @@ shows the bytes sent, then the video's link or YouTube's reason. When Google ref
 in to YouTube again. An upload stops when dalcy-ui stops; the next upload starts from the first byte.
 
 Every `dalcy` command runs inside bubblewrap. It sees the opened folder, `/usr`, the `dalcy`, `ffmpeg` and `ffprobe`
-programs and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
+programs, the library files outside `/usr` that `ldd` names for `ffmpeg` and `ffprobe`, and five `/etc` entries. Of the host's files it may write only `.dalcy/` inside the folder, except `dalcy
 init` for New edit, which writes in the folder; its `/tmp` is an empty one of its own. The browser receives only the
 sheets, drafts, stills, scope images and renders that dalcy wrote in its own session's job folders, under `.dalcy/ui/jobs/`, and the media
 files the project names, inside the folder. dalcy-ui refuses a folder path that holds a symlink and a `.dalcy`
@@ -256,7 +256,8 @@ Uploading to YouTube needs a Google Cloud project and OAuth client, made once.
 ## Requirements
 
 Linux or WSL, Go 1.26, `dalcy`, FFmpeg 9.1 or newer with `ffprobe` beside `ffmpeg`, and bubblewrap (`bwrap`) with
-unprivileged user namespaces. At start-up dalcy-ui names each missing required program and exits 1. The default
+unprivileged user namespaces. At start-up dalcy-ui names each missing required program and exits 1. It also runs
+`ffmpeg -version` and `ffprobe -version` in the sandbox and exits 1 with the reason when one does not run there. The default
 drawer needs `claude`. With `--agent codex`, put `codex` on PATH. A Chromium-based browser (Edge, Chrome) is the one tested.
 
 ## License

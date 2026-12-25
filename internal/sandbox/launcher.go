@@ -66,6 +66,7 @@ type Launcher struct {
 	detectorClasses                              string
 	detectorRuntime                              string
 	cacheID                                      string
+	libraries                                    libraries
 }
 
 // sandboxHome is HOME inside the sandbox: an empty read-only directory at a path of its own, so a folder anywhere on
@@ -182,7 +183,8 @@ func New(cfg Config) (*Launcher, error) {
 			l.detectorRuntime = runtime
 		}
 	}
-	l.cacheID = commandIdentity(l.dalcy, l.ffmpeg, l.ffprobe)
+	l.libraries = linkedLibraries(l.ffmpeg, l.ffprobe)
+	l.cacheID = commandIdentity(append([]string{l.dalcy, l.ffmpeg, l.ffprobe}, l.libraries.files...)...)
 	return l, nil
 }
 
@@ -545,13 +547,8 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 	if err != nil {
 		return Result{}, err
 	}
-	for _, prog := range []string{l.dalcy, l.ffmpeg, l.ffprobe} {
-		if prog != "" {
-			mounts = append([]string{"--ro-bind", prog, prog}, mounts...)
-		}
-	}
-	env := [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
-		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
+	mounts = append(l.programMounts(), mounts...)
+	env := l.baseEnv()
 	if detector != nil && l.detectorRuntime != "" {
 		env = append(env, [2]string{"DALCY_OPENVINO_PYTHON", filepath.Join(detectorRuntimePath, "bin", "python3")})
 	}
@@ -604,6 +601,12 @@ func (l *Launcher) runInto(ctx context.Context, p Profile, folder, out string, i
 		return res, fmt.Errorf("sandbox: run dalcy: %w", err)
 	}
 	return res, nil
+}
+
+// baseEnv is the environment of every dalcy command.
+func (l *Launcher) baseEnv() [][2]string {
+	return [][2]string{{"HOME", sandboxHome}, {"PATH", filepath.Dir(l.ffmpeg) + ":/usr/bin"}, {"TMPDIR", "/tmp"},
+		{"LANG", "C.UTF-8"}, {"XDG_CACHE_HOME", "/tmp/cache"}, {"DALCY_FFMPEG", l.ffmpeg}}
 }
 
 // lowPriority runs its arguments at the lowest priority, as `sh -c`. bubblewrap starts a new session, and a kernel that

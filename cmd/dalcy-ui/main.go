@@ -137,6 +137,9 @@ func run(ctx context.Context, arg string, open bool, listen server.Listen, youtu
 	if err != nil {
 		return err
 	}
+	if err := launcher.CheckFFmpeg(ctx); err != nil {
+		return err
+	}
 	preferred := "Claude"
 	if provider == "codex" {
 		preferred = "Codex"

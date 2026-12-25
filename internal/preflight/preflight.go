@@ -38,7 +38,7 @@ func Find(ctx context.Context) (Tools, []string, []string) {
 		}
 		if err != nil {
 			problems = append(problems, "ffprobe must sit beside the real ffmpeg program; the sandbox mounts only those "+
-				"two: "+err.Error())
+				"two and their libraries: "+err.Error())
 		}
 	}
 	t.Bwrap = look("bwrap", "install bubblewrap (apt install bubblewrap); dalcy-ui runs every dalcy command in it")
