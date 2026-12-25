@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/sys/unix"
 )
 
@@ -100,8 +103,8 @@ func (in *instance) serveCopyDemo(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// copyDemo copies project files without copying preview caches. The applied-edit
-// history is preserved separately because it belongs to the project.
+// copyDemo copies project files without copying preview caches. The mattes that the project uses and the applied-edit
+// history are preserved separately because they belong to the project.
 func copyDemo(source, destination string) error {
 	root, err := os.OpenRoot(source)
 	if err != nil {
@@ -134,6 +137,9 @@ func copyDemo(source, destination string) error {
 	if err != nil {
 		return err
 	}
+	if err := copyDemoMattes(root, destination, &remaining); err != nil {
+		return err
+	}
 	const history = ".dalcy/ui/applied-edits.json"
 	info, err := root.Lstat(history)
 	if errors.Is(err, os.ErrNotExist) {
@@ -149,6 +155,57 @@ func copyDemo(source, destination string) error {
 		return err
 	}
 	return copyDemoFile(root, history, filepath.Join(destination, history), &remaining)
+}
+
+// copyDemoMattes copies the mattes under .dalcy that the project names, because dalcy refuses a project without them. A
+// matte that the demo lacks too is left out; dalcy's check of the copy then names it.
+func copyDemoMattes(root *os.Root, destination string, remaining *int64) error {
+	project, err := root.ReadFile("edit.dalcy.yaml")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc any
+	if yaml.Unmarshal(project, &doc) != nil {
+		return nil // the page shows what dalcy says of the file
+	}
+	files := map[string]bool{}
+	matteFiles(doc, files)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Join(destination, filepath.Dir(name)), 0700); err != nil {
+			return err
+		}
+		if err := copyDemoFile(root, name, filepath.Join(destination, name), remaining); err != nil {
+			return fmt.Errorf("copy the matte %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// matteFiles collects the files under .dalcy that the mattes in v name.
+func matteFiles(v any, files map[string]bool) {
+	switch v := v.(type) {
+	case []any:
+		for _, item := range v {
+			matteFiles(item, files)
+		}
+	case map[string]any:
+		for key, item := range v {
+			if matte, ok := item.(map[string]any); ok && key == "matte" {
+				if file, ok := matte["file"].(string); ok {
+					if file = filepath.Clean(file); strings.HasPrefix(file, ".dalcy/") {
+						files[file] = true
+					}
+				}
+			}
+			matteFiles(item, files)
+		}
+	}
 }
 
 func copyDemoFile(root *os.Root, source, destination string, remaining *int64) error {

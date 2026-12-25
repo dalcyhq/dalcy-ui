@@ -101,8 +101,8 @@ dalcy-ui ~/videos/trip
 `--no-open` only prints it. Ctrl-C stops the server.
 
 `--demo` marks the startup project as a demo. Its first change creates a sibling project named
-`Demo copy` and applies the change there. The copy includes the demo's files and applied-edit history,
-but leaves preview caches behind. The demo files may total at most 1 GiB.
+`Demo copy` and applies the change there. The copy includes the demo's files, its applied-edit history
+and the mattes its project uses, but leaves preview caches behind. The demo files may total at most 1 GiB.
 
 `--whisper-models <dir>` supplies models for chat's clip tightening. English uses `ggml-base.en.bin`;
 Japanese selects `ggml-large-v3-turbo-q5_0.bin`, `ggml-small.bin`, or `ggml-base.bin`, in that order.
@@ -110,8 +110,10 @@ The directory is read-only in dalcy's sandbox. Without the flag or for other lan
 
 `--detect-model <model.xml>` enables a general detector. `--detect-format` selects `coco6` or `ssd7`, and
 `--detect-classes` selects comma-separated model labels and IDs, such as `person:0,car:2`.
-`--detect-person-model <model.xml>` and `--detect-face-model <model.xml>` configure dedicated models; Dalcy UI selects
-the matching model when the agent requests `person` or `face`. Their formats default to `coco6`, and their class maps
+`--detect-person-model <model.xml>` and `--detect-face-model <model.xml>` configure dedicated models; Dalcy UI uses
+them for every request for `person` or `face`. It matches classes by name and uses the ID that the model's class map
+gives. When the dedicated model cannot look for the requested classes, or no model has them, the request is refused with
+the reason, and no other model runs instead. Their formats default to `coco6`, and their class maps
 default to `person:0` and `face:0`; the `--detect-person-format`, `--detect-face-format`, `--detect-person-classes`
 and `--detect-face-classes` flags override those defaults. `--detect-runtime <dir>` optionally names a Python virtual
 environment for inference. Each OpenVINO IR `.xml` model and its sibling `.bin` weights are mounted read-only in
