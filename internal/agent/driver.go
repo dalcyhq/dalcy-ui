@@ -728,12 +728,10 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		layers = append(layers, l)
 		replaced[op.ID] = p.Replace
 	}
-	clipOf := make(map[string]string) // by layer ID
 	for i, l := range layers {
 		if !l.mosaic {
 			continue
 		}
-		clipOf[l.id] = l.window.Clip
 		for _, other := range layers[:i] {
 			if !other.mosaic || other.window.Clip != l.window.Clip || other.from >= l.to || l.from >= other.to {
 				continue
@@ -760,6 +758,18 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 			present = l.window.Layers // SameClip is about this window
 		}
 		for _, old := range present {
+			if l.mosaic && old.UnclearClip {
+				if replaced[old.ID] && old.ID != l.id {
+					continue // another layer of the plan names it
+				}
+				change := fmt.Sprintf("the new mosaic %q goes on top of it", l.id)
+				if replaced[old.ID] {
+					change = "the new mosaic takes its place"
+				}
+				warnings = append(warnings, fmt.Sprintf("The mosaic %q lies only in %s, where a transition shows %s and another clip. "+
+					"dalcy-ui cannot tell which clip it covers; %s.", old.ID, frameSpan(old.FromFrame, old.ToFrame, fps), l.window.Clip, change))
+				continue
+			}
 			if p.Replace && old.ID == l.id && (old.Mosaic || l.mosaic) && (!l.mosaic || !old.SameClip) {
 				return nil, fmt.Sprintf("The new layer %q would take the place of a layer that does something else, in program "+
 					"frames %d–%d. Give the new layer an id that the project does not have.", l.id, old.FromFrame, old.ToFrame)
@@ -777,22 +787,15 @@ func (p mosaicPlanInput) settleApplied(detections []mosaicDetection) (warnings [
 		}
 	}
 	for _, old := range known {
-		if !old.Mosaic || !replaced[old.ID] {
+		i := slices.IndexFunc(layers, func(l layer) bool { return l.mosaic && l.id == old.ID })
+		if !old.Mosaic || !p.Replace || i < 0 {
 			continue
 		}
-		start := -1
-		for frame := old.FromFrame; frame <= old.ToFrame; frame++ {
-			bare := frame < old.ToFrame && !slices.ContainsFunc(layers, func(l layer) bool {
-				// The mosaic of another clip follows another subject, also where a transition shows both.
-				return l.mosaic && l.window.Clip == clipOf[old.ID] && l.from <= frame && frame < l.to
-			})
-			if bare && start < 0 {
-				start = frame
-			}
-			if !bare && start >= 0 {
+		// Only the replacement counts: another mosaic on these frames can cover another subject.
+		for _, lost := range [][2]int{{old.FromFrame, min(old.ToFrame, layers[i].from)}, {max(old.FromFrame, layers[i].to), old.ToFrame}} {
+			if lost[0] < lost[1] {
 				warnings = append(warnings, fmt.Sprintf("The replaced mosaic %q also covered %s; the new one does not.", old.ID,
-					frameSpan(start, frame, fps)))
-				start = -1
+					frameSpan(lost[0], lost[1], fps)))
 			}
 		}
 	}

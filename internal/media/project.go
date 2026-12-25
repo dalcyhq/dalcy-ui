@@ -294,22 +294,34 @@ type checkedStep struct {
 	To   int    `json:"to_frame"`
 }
 
-// appliedLayers gives the project's layers, and marks the mosaics that lie over the window and belong to its clip. The
-// mosaic of a neighbouring clip reaches into this one during a transition. So a mosaic that also runs outside the clip
-// belongs to it only when it covers frames that show this clip alone.
-func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []checkedStep, clips []mosaicTimelineClip,
-	clip mosaicTimelineClip) []server.AppliedLayer {
+// layerOnClip reports whether a layer over the given frames was made for the clip, as far as the frames tell. The mosaic
+// of a neighbouring clip reaches into this one during a transition. So a layer belongs to the clip when it covers frames
+// that show this clip alone, or when no other clip of the track holds all of it. unclear is a layer that lies only in
+// frames that this clip and another both show.
+func layerOnClip(layerFrom, layerTo int, clip mosaicTimelineClip, clips []mosaicTimelineClip) (own, unclear bool) {
 	from, to := clip.Start, clip.End // the frames that show this clip alone
+	heldByOther := false
 	for _, other := range clips {
 		if other.Path == clip.Path || other.Track != clip.Track || other.End <= clip.Start || other.Start >= clip.End {
 			continue
 		}
+		heldByOther = heldByOther || other.Start <= layerFrom && layerTo <= other.End
 		if other.Start > clip.Start {
 			to = min(to, other.Start)
 		} else {
 			from = max(from, other.End)
 		}
 	}
+	if max(from, layerFrom) < min(to, layerTo) {
+		return true, false
+	}
+	held := clip.Start <= layerFrom && layerTo <= clip.End
+	return held && !heldByOther, held && heldByOther
+}
+
+// appliedLayers gives the project's layers, and marks the mosaics that lie over the window and belong to its clip.
+func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []checkedStep, clips []mosaicTimelineClip,
+	clip mosaicTimelineClip) []server.AppliedLayer {
 	var layers []server.AppliedLayer
 	for _, step := range steps {
 		if step.Op != "layer.add" {
@@ -321,9 +333,9 @@ func appliedLayers(window server.MosaicWindow, ops []map[string]any, steps []che
 				layer.Mosaic = hasMosaic(op["effects"])
 			}
 		}
-		inside := clip.Start <= step.From && step.To <= clip.End
-		layer.SameClip = layer.Mosaic && step.From < window.ToFrame && window.FromFrame < step.To &&
-			(inside || max(from, step.From) < min(to, step.To))
+		if layer.Mosaic && step.From < window.ToFrame && window.FromFrame < step.To {
+			layer.SameClip, layer.UnclearClip = layerOnClip(step.From, step.To, clip, clips)
+		}
 		layers = append(layers, layer)
 	}
 	return layers
