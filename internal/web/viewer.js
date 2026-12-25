@@ -266,6 +266,8 @@ function updatePreviewNavigation(c) {
 // renders go on. Code that acts on a seek later than in the same call checks its number against vw.seek.
 function newSeek(frame) {
   vw.seekTarget = frame;
+  // A new seek replaces one that failed. failProgressive keeps that frame and only then ends the seek.
+  if (frame !== null && vw.progressive) vw.progressive.failedSeek = null;
   if (vw.playback) vw.playback.pendingFrame = null;
   return ++vw.seek;
 }
@@ -980,7 +982,7 @@ function startFullPreview(c, at = null) {
   }
   // After an error the sections are asked for again, since the project's files may have changed. The position stays.
   const old = vw.progressive;
-  const watched = at ?? (old?.error && old.current && old.revision === c.revision ?
+  const watched = at ?? vw.seekTarget ?? (old?.error && old.current && old.revision === c.revision ?
     old.failedSeek ?? watchedFrame(old, c) : 0);
   const video = $("viewer-video");
   video.pause();
@@ -1137,6 +1139,7 @@ function startViewer() {
   });
   video.addEventListener("seeking", () => {
     if (!vw.shown?.clip) return;
+    if (vw.progressive) vw.progressive.failedSeek = null;
     if (vw.seekTarget !== null) newSeek(null); // the user moved on in the player's own bar
     followPlayback(true);
   });
