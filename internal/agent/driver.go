@@ -745,13 +745,17 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			var value struct {
 				Size float64 `json:"size"`
 				Mask struct {
-					Matte struct {
+					Invert bool `json:"invert"`
+					Matte  struct {
 						File string `json:"file"`
 					} `json:"matte"`
 				} `json:"mask"`
 			}
 			if json.Unmarshal(mosaic, &value) != nil || value.Mask.Matte.File == "" {
 				return false, nil, "A mosaic layer is missing its detector matte. Use the exact matte_file returned by detect_objects."
+			}
+			if value.Mask.Invert {
+				return false, nil, "A mosaic with an inverted matte covers everything except the detected subject. Leave invert out of the mask."
 			}
 			file := filepath.ToSlash(filepath.Clean(value.Mask.Matte.File))
 			detection, ok := byMatte[file]
