@@ -758,7 +758,11 @@ func mosaicOpsCoverDetections(ops []json.RawMessage, detections []mosaicDetectio
 			if !ok {
 				return false, nil, fmt.Sprintf("Mosaic layer uses unknown matte %q. Use a matte_file returned by detect_objects.", file)
 			}
-			if value.Size < detection.Block && value.Size != asked {
+			if asked != 0 && (value.Size != asked || asked < 8 || asked > 128) {
+				return false, nil, fmt.Sprintf("The plan has mosaic blocks of %g pixels and asked_block_size %g. Both must be the size "+
+					"the user asked for, from 8 to 128.", value.Size, asked)
+			}
+			if asked == 0 && value.Size < detection.Block {
 				return false, nil, fmt.Sprintf("Mosaic blocks of %g pixels are too small for the widest detection of matte %q. "+
 					"Use size %g or more. Only if the user asked for %g, set asked_block_size to it.", value.Size, file, detection.Block, value.Size)
 			}

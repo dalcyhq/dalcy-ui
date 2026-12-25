@@ -186,7 +186,16 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 	if json.Unmarshal(p.Check, &checked) != nil || checked.FPS <= 0 || checked.Width <= 0 || checked.Height <= 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current project does not expose frame-accurate clip timing"}}
 	}
-	tracks, err := a.timelineTracks()
+	// The transitions and effects come from one read of the file, at the revision that gave the clip times.
+	var live []byte
+	err := a.inRoot(func(root *os.Root) (err error) { live, _, err = projectBytes(root); return err })
+	if err == nil && projectRevision(live) != revision {
+		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project changed before the detector range could be aligned; detect again"}}
+	}
+	var tracks []timelineTrack
+	if err == nil {
+		tracks, err = timelineTracks(live)
+	}
 	if err != nil {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the current video tracks could not be checked"}}
 	}
@@ -222,7 +231,7 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			windows = append(windows, window)
 			continue
 		}
-		if reason := a.clipSpatialReason(clip.Path); reason != "" {
+		if reason := clipSpatialReason(live, clip.Path); reason != "" {
 			window.Reason = reason
 			windows = append(windows, window)
 			continue
@@ -256,16 +265,6 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 		}
 		windows = append(windows, window)
 	}
-	// The transitions and effects came from the file, the times from the check: both must be of this revision.
-	if a.inRoot(func(root *os.Root) error {
-		live, _, err := projectBytes(root)
-		if err == nil && projectRevision(live) != revision {
-			err = errProjectChanged
-		}
-		return err
-	}) != nil {
-		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the project changed while the detector range was aligned; detect again"}}
-	}
 	if len(windows) == 0 {
 		return []server.MosaicWindow{{Clip: file, Source: file, Reason: "the detected source is not used by an active video clip in this project"}}
 	}
@@ -282,20 +281,11 @@ type timelineTrack struct {
 	} `yaml:"clips"`
 }
 
-func (a *App) timelineTracks() ([]timelineTrack, error) {
-	root, err := os.OpenRoot(a.folder)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	b, _, err := readRegular(context.Background(), root, projectFile, 0)
-	if err != nil {
-		return nil, err
-	}
+func timelineTracks(project []byte) ([]timelineTrack, error) {
 	var doc struct {
 		Tracks []timelineTrack `yaml:"tracks"`
 	}
-	if err := yaml.Unmarshal(b, &doc); err != nil {
+	if err := yaml.Unmarshal(project, &doc); err != nil {
 		return nil, err
 	}
 	return doc.Tracks, nil
@@ -467,16 +457,7 @@ func clipPlace(path string) (track, index int, ok bool) {
 		track >= 0 && index >= 0
 }
 
-func (a *App) clipSpatialReason(path string) string {
-	root, err := os.OpenRoot(a.folder)
-	if err != nil {
-		return "the clip's spatial effects could not be checked"
-	}
-	defer func() { _ = root.Close() }()
-	data, _, err := readRegular(context.Background(), root, projectFile, 0)
-	if err != nil {
-		return "the clip's spatial effects could not be checked"
-	}
+func clipSpatialReason(data []byte, path string) string {
 	var doc struct {
 		Tracks []struct {
 			Clips []struct {
