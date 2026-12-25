@@ -144,8 +144,8 @@ func uncoveredBy(before, after mosaicProject) []string {
 }
 
 // lostFrames names, for each clip of the matte's source, the finished frames that the edit leaves without the matte. The
-// frames that the same clip showed without it before are left out. For a clip that the edit made or changed beyond
-// recognition, those are the source frames that no clip had covered.
+// frames that the same clip showed without it before are left out; a frame that a cut hid was not shown. For a clip that
+// the edit made or changed beyond recognition, those are the source frames that no clip had covered.
 func lostFrames(before, after mosaicProject, matte string, start matteStart) []string {
 	covered, bare := map[string][][2]int{}, map[string][][2]int{} // by clip key, and "" for all clips
 	for i, clip := range before.Clips {
@@ -154,6 +154,11 @@ func lostFrames(before, after mosaicProject, matte string, start matteStart) []s
 		}
 		on := before.covered(matte, start, clip)
 		off := without([][2]int{{clip.In, clip.In + clip.End - clip.Start}}, on)
+		for f := clip.Start; f < clip.End; f++ {
+			if server.AfterCuts(f, before.cuts) == server.AfterCuts(f+1, before.cuts) {
+				off = without(off, [][2]int{{clip.In + f - clip.Start, clip.In + f + 1 - clip.Start}})
+			}
+		}
 		for _, key := range []string{before.keys[i], ""} {
 			covered[key], bare[key] = append(covered[key], on...), append(bare[key], off...)
 		}
