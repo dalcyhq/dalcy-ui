@@ -136,7 +136,16 @@ dialog form { float: right; }
 .msg { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
 .msg.user { border-color: var(--text); }
 .msg.tool, .msg.notice { color: var(--muted); font-size: 13px; }
-.msg.partial::after { content: " …"; color: var(--muted); }
+.msg :is(p, ul, ol, pre, .table) { margin: 0 0 8px; }
+.msg :is(p, ul, ol, pre, .table):last-child, .msg li > :is(ul, ol) { margin-bottom: 0; }
+.msg :is(ul, ol) { padding-left: 22px; }
+.msg code { font-size: .9em; padding: 1px 4px; border-radius: 4px; background: var(--control); }
+.msg pre { overflow-x: auto; padding: 8px; border-radius: 6px; background: var(--control); }
+.msg pre code { white-space: pre; padding: 0; background: none; }
+.msg .table { overflow-x: auto; }
+.msg table { border-collapse: collapse; overflow-wrap: break-word; }
+.msg :is(th, td) { padding: 4px 8px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+.msg.partial:not(:has(> p:last-child))::after, .msg.partial > p:last-child::after { content: " …"; color: var(--muted); }
 .busy { color: var(--muted); font-size: 13px; padding: 8px 12px; }
 .busy::before { content: "●"; color: var(--accent); margin-right: 8px; animation: busy-pulse 1.2s ease-in-out infinite; }
 @keyframes busy-pulse { 50% { opacity: .25; } }

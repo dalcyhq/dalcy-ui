@@ -58,6 +58,7 @@ the installed Codex CLI instead. Ask about the preview time attaches
 the program position and project revision to the next message. Use × to remove that position before sending.
 Ctrl-K or / focuses the composer. The page clears an attached position when the project revision changes. Each
 message keeps the context it had when sent. Notices show when a tool is refused or the agent cannot start.
+Replies show the agent's Markdown for bold, inline code, code blocks, lists and simple tables.
 
 Either agent can edit the project YAML using the dalcy project guide. At the end of its turn, dalcy-ui checks the edit
 and sends errors back for correction. If the check passes and the live revision still matches, dalcy-ui
