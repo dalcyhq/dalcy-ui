@@ -1197,7 +1197,8 @@ func sharedWarnings(detections []mosaicDetection, layers []mosaicLayer) []string
 		for _, window := range detection.Windows {
 			for _, r := range window.Shared {
 				covered := slices.ContainsFunc(layers, func(l mosaicLayer) bool {
-					return l.clip == r.Clip && l.from <= r.FromFrame && r.ToFrame <= l.to
+					return l.clip == r.Clip && server.AfterCuts(l.from, window.Cuts) <= server.AfterCuts(r.FromFrame, window.Cuts) &&
+						server.AfterCuts(r.ToFrame, window.Cuts) <= server.AfterCuts(l.to, window.Cuts)
 				})
 				where := shownSpan(r.FromFrame, r.ToFrame, window.FPS, window.Cuts)
 				warning := fmt.Sprintf("In %s the transition also shows %s, which has no mosaic there.", where, r.Clip)

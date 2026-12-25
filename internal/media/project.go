@@ -249,12 +249,11 @@ func (a *App) MosaicWindows(s *server.Session, revision, file string, from, to f
 			window.Reason = "the detected range falls outside the active clip frames"
 		}
 		if window.Reason == "" {
-			shareFrames(&window, timeline.overlaps(clip), clip)
+			// An overlap that the cuts remove is not visible, so it does not limit the window.
+			shareFrames(&window, slices.DeleteFunc(timeline.overlaps(clip), func(r server.MosaicRange) bool {
+				return server.AfterCuts(r.FromFrame, cuts) == server.AfterCuts(r.ToFrame, cuts)
+			}), clip)
 		}
-		gone := func(r server.MosaicRange) bool {
-			return server.AfterCuts(r.FromFrame, cuts) == server.AfterCuts(r.ToFrame, cuts)
-		}
-		window.Shared, window.Bare = slices.DeleteFunc(window.Shared, gone), slices.DeleteFunc(window.Bare, gone)
 		if window.Reason == "" {
 			window.Layers = appliedLayers(window, layers, timeline.Clips, clip)
 		}
