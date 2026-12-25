@@ -59,6 +59,17 @@ func (a *App) ApplyAgentRemoval(ctx context.Context, s *server.Session, revision
 	return a.applyAgentEdit(ctx, s, revision, path, removalOnlyDiagnostic)
 }
 
+// AgentCopyChanged reports whether the agent's copy of the project at path is readable and is not the project at revision.
+func (a *App) AgentCopyChanged(ctx context.Context, revision, path string) bool {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	data, _, err := readOpened(ctx, file, projectFile)
+	return err == nil && projectRevision(data) != revision
+}
+
 // ApplyAgentEditAfterDetection is ApplyAgentEdit for a later turn of such a conversation. It refuses, with a diagnostic, a
 // staged file that adds or changes a layer with a matte.
 func (a *App) ApplyAgentEditAfterDetection(ctx context.Context, s *server.Session, revision, path string) (string, string, error) {

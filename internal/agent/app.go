@@ -61,6 +61,11 @@ type mosaicKeeper interface {
 	UncoveredNotes(s *server.Session, revision string) []string
 }
 
+// copyReader says whether the agent's copy of the project at path differs from the project at revision.
+type copyReader interface {
+	AgentCopyChanged(ctx context.Context, revision, path string) bool
+}
+
 type tightener interface {
 	Tighten(ctx context.Context, s *server.Session, revision, clip, language string) ([]byte, error)
 }
@@ -271,6 +276,10 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 		_, _ = w.Write(sel)
 	case "/agent/tool/propose_plan":
+		if !c.askReview(active) { // before the request is read, so that a malformed one counts too
+			http.Error(w, turnEnding, http.StatusConflict)
+			return
+		}
 		var plan mosaicPlanInput
 		if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
 			http.Error(w, "propose_plan takes revision and ops", http.StatusBadRequest)
@@ -306,6 +315,10 @@ func (a *App) ServeAgent(w http.ResponseWriter, r *http.Request, s *server.Sessi
 		}
 		_, _ = w.Write(b)
 	case "/agent/tool/tighten":
+		if !c.askReview(active) {
+			http.Error(w, turnEnding, http.StatusConflict)
+			return
+		}
 		var input struct { // the page reads these names in a request from Codex
 			Revision string `json:"revision"`
 			Clip     string `json:"clip"`
